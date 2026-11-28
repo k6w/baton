@@ -105,6 +105,27 @@ describe("A2A server", () => {
     expect((await rpc("CreateTaskPushNotificationConfig", { taskId: "x", url: "https://example.com/x" })).error?.code).toBe(-32001)
   })
 
+  test("a token-less endpoint refuses browser (cross-origin) requests and sends no CORS headers", async () => {
+    const body = JSON.stringify({ jsonrpc: "2.0", id: ++nextId, method: "tasks/get", params: { id: "missing" } })
+    const post = (server: A2AServer, headers: Record<string, string>) =>
+      fetch(`${server.url}/`, { method: "POST", headers: { "content-type": "text/plain", ...headers }, body })
+    const evil = await post(open, { origin: "https://evil.example" })
+    expect(evil.status).toBe(403)
+    expect(evil.headers.get("access-control-allow-origin")).toBeNull()
+    expect((await post(open, { origin: "null" })).status).toBe(403)
+    expect((await post(open, { "sec-fetch-site": "cross-site" })).status).toBe(403)
+    expect((await post(open, {})).status).toBe(200)
+    const pre = await fetch(`${open.url}/`, { method: "OPTIONS", headers: { origin: "https://evil.example" } })
+    expect(pre.headers.get("access-control-allow-origin")).toBeNull()
+    expect((await fetch(`${open.url}/.well-known/agent-card.json`)).headers.get("access-control-allow-origin")).toBeNull()
+    // with a token, browsers may call it (CORS) but only with the bearer
+    const withTok = await post(srv, { origin: "https://app.example", authorization: `Bearer ${TOKEN}` })
+    expect(withTok.status).toBe(200)
+    expect(withTok.headers.get("access-control-allow-origin")).toBeNull() // RPC replies carry no ACAO; the card does
+    expect((await post(srv, { origin: "https://app.example" })).status).toBe(401)
+    expect((await fetch(`${srv.url}/`, { method: "OPTIONS" })).headers.get("access-control-allow-origin")).toBe("*")
+  })
+
   test("message/send (v0.3, blocking) completes with the lead's answer; tasks/get returns history", async () => {
     const r = await rpc("message/send", { message: userMsg("summarize the repo") })
     expect(r.error).toBeUndefined()

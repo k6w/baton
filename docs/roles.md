@@ -6,7 +6,7 @@ instructions, the right know-how and what the team already learned.
 | | What it is | Where it lives | See them |
 |---|---|---|---|
 | **Roles** | What a worker *is*: tester, reviewer, security auditor, your own "api owner" | built in, `.baton/roles/*.md` | `/roles` · `baton roles` |
-| **Skills** | What a worker can *look up*: step-by-step know-how for one kind of work | `.baton/skills/<name>/SKILL.md`, `.claude/skills` | `/skills` · `baton skills` |
+| **Skills** | What a worker can *look up*: step-by-step know-how for one kind of work | built in, `.baton/skills/<name>/SKILL.md`, `.claude/skills` | `/skills` · `baton skills` |
 | **Team notes** | What the team *remembers*: facts about this project | `.baton/notes.md` | `/notes` · `baton notes` |
 
 The orchestrator knows about them and uses them when it spawns workers; you can use them directly
@@ -62,7 +62,12 @@ A role gives a worker:
 | `docs` | READMEs, guides, comments | write | small |
 | `security` | auditing for vulnerabilities, with severity and fixes | read-only | large |
 | `researcher` | answering a question about the code with evidence | read-only | small |
-| `frontend` | UI components, styles, accessibility | write | medium |
+| `frontend` | UI with a designer's eye, proven with screenshots at four widths (starts with `design-taste`, `ui-evidence`, `visual-qa`) | write | medium |
+| `visual-qa` | screenshots a UI at 1440/1024/768/390, reviews what it sees, answers with `submit_review` (starts with `visual-qa`, `design-taste`) | read-only | medium |
+
+A UI change works best as a pair: a `frontend` worker builds it and hands back screenshots, then a
+`visual-qa` worker reviews the running app. Its findings (severity, width, selector, screenshot
+path, fix) come back as the review notes; `approve` means nothing blocking or major is left.
 
 ### Using roles
 
@@ -151,6 +156,21 @@ description: How to deploy this service to staging and production
 1. `make build`, then `make deploy ENV=staging` …
 ```
 
+### Built-in skills
+
+Baton ships three skills, aimed at UI work:
+
+| Skill | What it covers |
+|---|---|
+| `design-taste` | Avoiding generic design: a concept taken from the subject, one anchor reference for the brand language, plain specific copy (with a list of banned filler words), the tells that make a UI look machine-made and what to do instead, real assets over filler, and interface craft rules for shape, type, colour, layout, motion and accessibility |
+| `visual-qa` | Screenshotting a web UI at 1440, 1024, 768 and 390 wide (Playwright, or headless Chrome / Edge on Windows, macOS and Linux), reading every image, the blockers to look for, root-cause fixes in at most two passes, and a findings + verdict report |
+| `ui-evidence` | What a worker that changed UI hands back: before/after screenshot paths per width, the commands it ran with results, and what it did not verify |
+
+They're embedded in Baton itself (nothing to install) and have the lowest precedence: a skill
+folder with the same name anywhere below replaces the built-in one, so you can write your own
+`.baton/skills/design-taste/SKILL.md` with your house style. `skills.builtin = false` hides them all.
+Screenshots go under `.baton/shots/`, which `baton init` keeps out of git.
+
 **How agents use them:**
 - Workers see each skill's name and one-line description. They load the full text with the
   `load_skill` tool when they reach the work it covers, which keeps their instructions short.
@@ -159,12 +179,15 @@ description: How to deploy this service to staging and production
 
 **Where Baton looks:**
 
+When two skills share a name, the lower row wins.
+
 | Folder | When |
 |---|---|
-| `.baton/skills/` | always (commit them to share) |
+| built in | `skills.builtin = true` (default) |
+| `~/.claude/skills/` (yours) | `skills.claude_user = true` |
 | `~/.config/baton/skills/` | always (yours, every project) |
 | `.claude/skills/` (the project's) | `skills.claude = true` (default) |
-| `~/.claude/skills/` (yours) | `skills.claude_user = true` |
+| `.baton/skills/` | always (commit them to share) |
 | any folder | `skills.dirs = ["tools/skills"]` |
 
 ## Team notes

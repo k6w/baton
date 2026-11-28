@@ -7,7 +7,8 @@ import type { AgentView, BatonEvent, BusMessageView, DiffHunkLine, PendingApprov
 
 export type FeedItem =
   | { kind: "message"; id: string; role: "assistant" | "thought"; text: string; done: boolean; ts: number }
-  | { kind: "user"; id: string; text: string; from?: string; ts: number }
+  /** `inputId`: typed by the user, delivered by the daemon (`input.delivered`) · `to`: set by views that merge feeds (who got it). */
+  | { kind: "user"; id: string; text: string; from?: string; inputId?: string; to?: string; ts: number }
   | {
       kind: "tool"
       id: string
@@ -27,6 +28,17 @@ export type FeedItem =
   | { kind: "permission"; id: string; title: string; resolved?: string; ts: number }
   | { kind: "error"; id: string; text: string; ts: number }
   | { kind: "note"; id: string; text: string; ts: number }
+
+/** The user's input the agent has not received yet (`input.pending` … `input.delivered`). */
+export interface PendingInput {
+  inputId: string
+  agentId: string
+  text: string
+  /** steer: handed to the running turn · queue: held by the daemon until the turn ends (cancellable). */
+  mode: "steer" | "queue"
+  author?: string
+  ts: number
+}
 
 export interface WorkspaceView {
   mode: "worktree" | "shared"
@@ -56,6 +68,9 @@ export const MAX_ITEM_OUTPUT = 32 * 1024
 /** Diff lines kept per file per tool call; counts stay exact. */
 const MAX_DIFF_LINES = 2000
 
+/** How long a delivered input's text may still turn up as a turn's prompt (a steer run as the next turn). */
+const ECHO_MS = 10 * 60_000
+
 const tailOf = (s: string) => (s.length > MAX_ITEM_OUTPUT ? s.slice(-MAX_ITEM_OUTPUT) : s)
 
 export class RunState {
@@ -71,6 +86,12 @@ export class RunState {
   /** agentId → person whose message starts that agent's next turn. */
   private pendingAuthor = new Map<string, { author: string; ts: number }>()
   orchestratorId: string | undefined
+  /** agentId → the user's inputs it has not received yet, oldest first. */
+  pendingInputs = new Map<string, PendingInput[]>()
+  /** Bumped on every input.* event (UIs that show pending inputs across agents key on it). */
+  inputVersion = 0
+  /** agentId → delivered input texts whose turn.started echo is not to be shown again. */
+  private echoes = new Map<string, { text: string; ts: number }[]>()
   agents = new Map<string, AgentView>()
   feeds = new Map<string, AgentFeed>()
   tasks = new Map<string, TaskView>()
@@ -136,6 +157,28 @@ export class RunState {
     }
   }
 
+  /** A turn's prompt is the text of inputs already shown as delivered (one, or several sent as one prompt). */
+  private isEcho(agentId: string, prompt: string, ts: number): boolean {
+    const echoes = (this.echoes.get(agentId) ?? []).filter((x) => ts - x.ts < ECHO_MS)
+    if (!echoes.length) return false
+    const want = prompt.trim()
+    const one = echoes.findIndex((x) => x.text === want)
+    if (one >= 0) echoes.splice(one, 1)
+    else if (echoes.map((x) => x.text).join("\n\n") === want) echoes.length = 0
+    else {
+      this.echoes.set(agentId, echoes)
+      return false
+    }
+    this.echoes.set(agentId, echoes)
+    return true
+  }
+
+  /** The user's pending inputs (queued first-come, first-served), for one agent or every agent. */
+  pending(agentId?: string): PendingInput[] {
+    if (agentId) return this.pendingInputs.get(agentId) ?? []
+    return [...this.pendingInputs.values()].flat().sort((a, b) => a.ts - b.ts)
+  }
+
   private bump(agentId?: string) {
     this.version++
     if (agentId) this.agentVersions.set(agentId, (this.agentVersions.get(agentId) ?? 0) + 1)
@@ -177,6 +220,49 @@ export class RunState {
       case "user.input":
         this.pendingAuthor.set(e.data.agentId, { author: e.data.author, ts: e.ts })
         break
+      case "input.pending": {
+        if (!aid) break
+        const list = this.pendingInputs.get(aid) ?? []
+        list.push({
+          inputId: e.data.inputId,
+          agentId: aid,
+          text: e.data.text,
+          mode: e.data.mode,
+          ts: e.ts,
+          ...(e.data.author ? { author: e.data.author } : {}),
+        })
+        this.pendingInputs.set(aid, list)
+        this.inputVersion++
+        break
+      }
+      case "input.updated": {
+        const p = aid ? this.pendingInputs.get(aid)?.find((x) => x.inputId === e.data.inputId) : undefined
+        if (p) {
+          if (e.data.text !== undefined) p.text = e.data.text
+          if (e.data.mode) p.mode = e.data.mode
+        }
+        this.inputVersion++
+        break
+      }
+      case "input.cancelled":
+      case "input.delivered": {
+        if (!aid) break
+        const list = this.pendingInputs.get(aid) ?? []
+        const i = list.findIndex((x) => x.inputId === e.data.inputId)
+        const p = i >= 0 ? list.splice(i, 1)[0] : undefined
+        if (!list.length) this.pendingInputs.delete(aid)
+        this.inputVersion++
+        if (e.type === "input.delivered" && p) {
+          // the message moves to where the agent received it, as a plain user line
+          this.push(aid, { kind: "user", id: `u_${p.inputId}`, text: p.text, inputId: p.inputId, ts: e.ts, ...(p.author ? { from: p.author } : {}) })
+          if (e.data.via !== "wait") {
+            const echoes = (this.echoes.get(aid) ?? []).filter((x) => e.ts - x.ts < ECHO_MS)
+            echoes.push({ text: p.text.trim(), ts: e.ts })
+            this.echoes.set(aid, echoes)
+          }
+        }
+        break
+      }
       case "agent.spawned": {
         const d = e.data
         this.agents.set(d.agentId, {
@@ -211,6 +297,7 @@ export class RunState {
           agent.turnStartedAt = undefined
         }
         for (const [k, p] of this.approvals) if (p.agentId === aid) this.approvals.delete(k)
+        if (aid && this.pendingInputs.delete(aid)) this.inputVersion++
         if (aid && this.trimExited) {
           const f = this.feeds.get(aid)
           if (f && f.items.length > MAX_FEED_EXITED) for (const r of f.items.splice(0, f.items.length - MAX_FEED_EXITED)) f.index.delete(r.id)
@@ -231,7 +318,9 @@ export class RunState {
           agent.turnStartedAt = e.ts
           agent.status = "busy"
         }
-        if (aid && e.data.prompt) {
+        if (aid && e.data.prompt && this.isEcho(aid, e.data.prompt, e.ts)) {
+          // already shown where the daemon delivered it (input.delivered)
+        } else if (aid && e.data.prompt) {
           const pa = this.pendingAuthor.get(aid)
           const from = pa && e.ts - pa.ts < 30_000 ? pa.author : undefined
           this.pendingAuthor.delete(aid)
@@ -369,6 +458,8 @@ export class RunState {
             title: e.data.title,
             kind: e.data.kind,
             detail: e.data.detail,
+            ...(e.data.command !== undefined ? { command: e.data.command } : {}),
+            ...(e.data.cwd !== undefined ? { cwd: e.data.cwd } : {}),
             options: e.data.options,
             ts: e.ts,
           })

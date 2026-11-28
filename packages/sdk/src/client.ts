@@ -221,6 +221,14 @@ export class BatonClient {
   submit(text: string) {
     return this.call("input.submit", { text })
   }
+  /** Withdraw a queued message before the agent gets it. */
+  cancelInput(inputId: string) {
+    return this.call("input.cancel", { inputId })
+  }
+  /** Change a queued message before the agent gets it. */
+  editInput(inputId: string, text: string) {
+    return this.call("input.edit", { inputId, text })
+  }
   spawn(p: ControlParams<"agent.spawn">) {
     return this.call("agent.spawn", p)
   }

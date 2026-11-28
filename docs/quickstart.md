@@ -67,7 +67,7 @@ changes are reviewed by an agent from a different vendor and merged into your pr
 your checks pass.
 
 What needs you shows up as ⚑ in the status bar. `ctrl+a` opens the inbox and `ctrl+y`
-approves the oldest request.
+opens it on the oldest request (`a` allows, `d` denies; Enter never approves).
 
 ## 5. Choose how much freedom they get
 

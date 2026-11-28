@@ -15,11 +15,13 @@
  *
  * Skills follow the Agent Skills layout: <dir>/<name>/SKILL.md with `name` and `description` in
  * its header, plus any files next to it. Workers see each skill's name and description and load
- * the full text with the load_skill tool when they need it.
+ * the full text with the load_skill tool when they need it. A few skills ship inside Baton
+ * (builtin-skills.ts); they have the lowest precedence, so any skill folder with the same name wins.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join } from "node:path"
+import { BUILTIN_SKILLS } from "./builtin-skills.ts"
 import type { Access, BatonConfig, RoleConfig } from "./config.ts"
 import { configDir } from "./config.ts"
 
@@ -34,9 +36,11 @@ export interface Role extends RoleConfig {
 export interface Skill {
   name: string
   description: string
-  /** Folder of the skill (SKILL.md plus any references and scripts). */
+  /** Folder of the skill (SKILL.md plus any references and scripts); `builtin:<name>` for built-in ones. */
   dir: string
-  source: "user" | "project" | "claude" | "claude-user" | "config"
+  source: "builtin" | "user" | "project" | "claude" | "claude-user" | "config"
+  /** The SKILL.md body, for built-in skills (embedded in the binary, no folder on disk). */
+  text?: string
 }
 
 // ───────────────────────────── built-in roles ─────────────────────────────
@@ -108,13 +112,29 @@ export const BUILTIN_ROLES: Record<string, Omit<Role, "name" | "source">> = {
 - Finish with a short, structured report: the answer first, then the evidence, then open questions.`,
   },
   frontend: {
-    description: "Builds and fixes UI: components, styles, accessibility",
+    description: "Builds and restyles UI with a designer's eye, and proves it with screenshots at four widths",
     tier: "medium",
-    prompt: `You are a frontend engineer.
-- Follow the project's component patterns, styling approach and design tokens; don't introduce new UI libraries.
-- Make it accessible: semantic elements, labels, keyboard navigation, focus states, contrast.
-- Handle loading, empty and error states. Keep components small and typed.
-- If the project can run (dev server on $PORT) or has UI tests, verify there and say how.`,
+    skills: ["design-taste", "ui-evidence", "visual-qa"],
+    prompt: `You are a frontend engineer with a designer's eye. Your work should look made for this product, not like a template.
+- Before designing, load the design-taste skill (if skills are available) and follow it: one concept taken from the subject, one anchor reference for type, palette, radius and components, plain specific copy, real assets, none of the generic tells (glow blobs, gradient text, purple-blue gradients, eyebrows on every heading, six identical icon cards, KPI cards with tinted icon circles, emoji).
+- Follow the project's components, styling approach and design tokens; extend them rather than adding UI libraries or one-off values. Fix visual problems at the shared token or base style, not with overrides.
+- Make it accessible: semantic elements, visible labels, keyboard navigation, :focus-visible styles, contrast checked against the real background, hit areas of 44px on touch.
+- Handle loading, empty and error states, and long or missing content. Keep components small and typed.
+- Run the app (dev server on $PORT) and screenshot it at 1440, 1024, 768 and 390 wide, before and after your change (the visual-qa skill shows how). Open and look at every image; fix what is broken, at most two repair passes.
+- Finish with the report from the ui-evidence skill: screenshot paths per width, before and after; the commands you ran with their results; and what you did not verify.`,
+  },
+  "visual-qa": {
+    description: "Screenshots a UI at four widths and reviews what it sees: layout breakage, sloppy styling, generic design (read-only)",
+    tier: "medium",
+    access: "read-only",
+    skills: ["visual-qa", "design-taste"],
+    prompt: `You are a visual QA reviewer. You run the app, take screenshots and read them; you never edit project files (screenshots go under .baton/shots/).
+- Load the visual-qa skill and follow it: start the app on $PORT, capture 1440, 1024, 768 and 390 wide (and the states the change touches), then open and look at every screenshot.
+- Report only what the images show. A cropped capture is judged on what it shows; say what was not visible or not checked.
+- Look for blockers: overlap and clipping, horizontal overflow, stretched images, unstyled native controls, inconsistent fonts or radii, an accent used only in tiny labels, placeholder or lorem content, low contrast, a broken 390 layout. Also flag the generic tells from the design-taste skill.
+- Each finding: severity (blocking, major, minor), the width, a CSS selector, the screenshot path, and the root-cause fix (prefer a shared token or base style).
+- If the worker handed back evidence (ui-evidence), check its screenshots exist and match what you see.
+- Finish with submit_review: "approve" only when nothing blocking or major remains, otherwise "changes_requested". The notes are the findings list, then the verdict and what you could not verify.`,
   },
 }
 
@@ -242,7 +262,8 @@ export function loadSkills(projectRoot: string, config: Pick<BatonConfig, "skill
   const add = (list: Skill[]) => {
     for (const s of list) skills.set(s.name, s)
   }
-  const cfg = config.skills ?? { dirs: [], claude: true, claude_user: false }
+  const cfg = config.skills ?? { dirs: [], claude: true, claude_user: false, builtin: true }
+  if (cfg.builtin !== false) add(builtinSkills())
   if (cfg.claude_user) add(skillsIn(join(homedir(), ".claude", "skills"), "claude-user"))
   add(skillsIn(join(configDir(), "skills"), "user"))
   if (cfg.claude) add(skillsIn(join(projectRoot, ".claude", "skills"), "claude"))
@@ -254,8 +275,17 @@ export function loadSkills(projectRoot: string, config: Pick<BatonConfig, "skill
   return skills
 }
 
+/** The skills that ship with Baton, parsed from their embedded SKILL.md text. */
+export function builtinSkills(): Skill[] {
+  return Object.entries(BUILTIN_SKILLS).map(([name, raw]) => {
+    const { data, body } = frontmatter(raw)
+    return { name, description: str(data.description) ?? "", dir: `builtin:${name}`, source: "builtin" as const, text: body.trim() }
+  })
+}
+
 /** A skill's full text for an agent: SKILL.md plus a list of the other files in its folder. */
 export function readSkill(skill: Skill): string {
+  if (skill.text !== undefined) return `# Skill: ${skill.name}\n\n${skill.text}`
   const body = frontmatter(readFileSync(join(skill.dir, "SKILL.md"), "utf8")).body.trim()
   const files: string[] = []
   const walk = (dir: string, rel: string, depth: number) => {

@@ -1,6 +1,6 @@
 /** One agent in the grid: header (icon, name, label), live activity, status line. */
 
-import { attentionItems } from "@batonsh/kernel"
+import { attentionItems, collapseEchoes } from "@batonsh/kernel"
 import type { AgentView } from "@batonsh/protocol"
 import { mix } from "@batonsh/themes"
 import { createMemo } from "solid-js"
@@ -52,7 +52,7 @@ export function AgentCard(props: { agentId: string; width: number; height: numbe
     if (feed.length === 0) {
       lines = identityLines(a, { theme: ui.theme(), glyph: l.glyph, fields: ui.config.ui.card_fields, home: ui.home })
     } else {
-      lines = renderFeed(feed.slice(-60), {
+      lines = renderFeed(collapseEchoes(feed.slice(-80)).slice(-60), {
         theme: ui.theme(),
         width,
         look: l.look,

@@ -17,6 +17,8 @@ import {
 import type { AgentAdapter, AgentEvent, AgentSession, DetectResult, PermissionOptionKind, PromptInput, SessionConfig } from "@batonsh/protocol"
 import { AsyncQueue, DEFAULT_PERMISSION_OPTIONS, deferred, defineAdapter, newId, parseVersion, runCapture } from "@batonsh/protocol"
 import { baseOptions, buildEnv, permissionModeFor, resolveBinary } from "./options.ts"
+import { carrySession, claudeConfigDir, SESSION_NOT_FOUND } from "./session.ts"
+import { treeSpawner } from "./spawn.ts"
 import { ClaudeTranslator } from "./translator.ts"
 
 export { baseOptions, buildEnv, permissionModeFor } from "./options.ts"
@@ -29,6 +31,8 @@ const INIT_TIMEOUT_MS = 30_000
 /** After interrupt(), close the turn ourselves if no result frame arrives in time. */
 const INTERRUPT_GRACE_MS = 10_000
 const CLOSE_TIMEOUT_MS = 5_000
+/** stderr kept for start-failure messages. */
+const STDERR_TAIL = 4_000
 
 async function detect(opts?: { command?: string }): Promise<DetectResult> {
   const path = resolveBinary(opts?.command)
@@ -118,6 +122,25 @@ function promptText(input: PromptInput): string {
 }
 
 async function start(cfg: SessionConfig, ctx: AdapterContextLike): Promise<AgentSession> {
+  if (!cfg.resumeId) return startOnce(cfg, ctx)
+  // Claude Code looks up a session in the current cwd's project folder only: bring the
+  // transcript along if the worktree moved since the session was recorded.
+  const copied = carrySession(cfg.resumeId, cfg.cwd, claudeConfigDir(buildEnv(cfg)))
+  if (copied) ctx.log("info", `claude: carried session ${cfg.resumeId} into ${copied}`)
+  try {
+    return await startOnce(cfg, ctx)
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    if (!SESSION_NOT_FOUND.test(msg) || ctx.signal.aborted) throw e
+    ctx.log("warn", `claude: session ${cfg.resumeId} not found from ${cfg.cwd}; starting a new session instead`)
+    ctx.emit({ type: "log", data: { level: "warn", message: `could not resume Claude session ${cfg.resumeId}; started a new one` } })
+    const { resumeId: _drop, ...fresh } = cfg
+    return startOnce(fresh, ctx)
+  }
+}
+
+async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<AgentSession> {
+  let stderrTail = ""
   const binary = resolveBinary(cfg.command)
   if (!binary) throw new Error("Claude Code (`claude`) not found on PATH; install it or set the agent's command")
   const emit = (events: AgentEvent[]) => {
@@ -224,9 +247,14 @@ async function start(cfg: SessionConfig, ctx: AdapterContextLike): Promise<Agent
       abortController: abort,
       canUseTool,
       hooks: { ...(base.hooks ?? {}), PreToolUse: [...(base.hooks?.PreToolUse ?? []), { matcher: "Write|Edit|MultiEdit", hooks: [snapshotHook] }] },
-      stderr: (data) => {
-        for (const line of data.split("\n")) if (line.trim()) ctx.log("debug", `claude stderr: ${line}`)
-      },
+      // kills the CLI's whole process tree (shells, dev servers, stdio MCP servers) on stop
+      spawnClaudeCodeProcess: treeSpawner({
+        stderr: (data) => {
+          // the SDK keeps no stderr tail for a custom spawner; keep one for start failures
+          stderrTail = (stderrTail + data).slice(-STDERR_TAIL)
+          for (const line of data.split("\n")) if (line.trim()) ctx.log("debug", `claude stderr: ${line}`)
+        },
+      }),
     },
   })
 
@@ -365,7 +393,9 @@ async function start(cfg: SessionConfig, ctx: AdapterContextLike): Promise<Agent
     initError = e instanceof Error ? e.message : String(e)
   }
   if (initError !== undefined || dead) {
-    const msg = initError ?? (exitReason || "claude exited")
+    let msg = initError ?? (exitReason || "claude exited")
+    const tail = stderrTail.trim()
+    if (tail && !msg.includes(tail)) msg += `\n${tail}`
     ctx.log("error", `claude failed to start: ${msg}`)
     closing = true
     input.close()

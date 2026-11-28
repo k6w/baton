@@ -26,33 +26,35 @@ export const REMOTE_PAGE = `<!doctype html>
 <body>
 ${ICON_SPRITE}
 <div class="app" id="app">
-  <aside class="side">
-    <div class="brand"><div class="mark">b</div><span class="wordmark">baton</span><span class="led warn" id="conn" title="Connecting…"></span></div>
+  <aside class="side" aria-label="Run">
+    <div class="brand"><div class="mark" aria-hidden="true">b</div><span class="wordmark">baton</span><span class="conn" id="conn"><span class="led warn"></span><span class="sr">Connecting…</span></span>
+      <button class="btn ghost icon mob-only close" type="button" data-menu aria-label="Close menu">${'<svg class="i"><use href="#i-x"/></svg>'}</button></div>
     <div class="project" id="proj"></div>
     <div class="switch" id="auto" role="radiogroup" aria-label="Autonomy"></div>
-    <nav class="nav" id="nav"></nav>
-    <div class="side-h"><span>Agents</span><button type="button" data-cmd="/spawn " title="Start agents">${'<svg class="i sm"><use href="#i-plus"/></svg>'}</button></div>
-    <div class="agents-nav" id="agentsNav"></div>
+    <nav class="nav" id="nav" aria-label="Views"></nav>
+    <div class="side-h"><span id="agentsH">Agents</span><button type="button" data-cmd="/spawn " title="Start agents" aria-label="Start agents">${'<svg class="i sm"><use href="#i-plus"/></svg>'}</button></div>
+    <nav class="agents-nav" id="agentsNav" aria-labelledby="agentsH"></nav>
     <div class="side-foot" id="foot"></div>
   </aside>
-  <section class="main">
+  <main class="main">
     <header class="bar" id="bar"></header>
-    <div id="banner"></div>
+    <div id="banner" role="status"></div>
     <div class="scroll" id="scroll"><div class="content" id="content"></div></div>
-    <button class="btn sm jump" id="jump" type="button" hidden>${'<svg class="i xs"><use href="#i-down"/></svg>'} Latest</button>
+    <button class="btn sm jump" id="jump" type="button" hidden>${'<svg class="i xs"><use href="#i-down"/></svg>'} Jump to latest</button>
     <form class="composer" id="composer" autocomplete="off">
-      <div class="suggest" id="suggest" hidden></div>
+      <div class="suggest" id="suggest" role="listbox" aria-label="Suggestions" hidden></div>
       <div class="cbox">
-        <textarea id="text" rows="1" placeholder="Give the lead a task…" aria-label="Message"></textarea>
+        <textarea id="text" rows="1" placeholder="Give the lead a task…" aria-label="Message" aria-describedby="to" enterkeyhint="send" autocapitalize="sentences"></textarea>
         <div class="crow"><span class="to" id="to"></span><span class="grow"></span><span class="hint"><kbd>Enter</kbd> send · <kbd>Shift Enter</kbd> new line · <kbd>@</kbd> agent · <kbd>/</kbd> command</span>
-          <button class="btn pri icon send" type="submit" title="Send">${'<svg class="i"><use href="#i-send"/></svg>'}</button></div>
+          <button class="btn pri icon send" type="submit" title="Send" aria-label="Send message">${'<svg class="i"><use href="#i-send"/></svg>'}</button></div>
       </div>
     </form>
-  </section>
-  <aside class="insp" id="insp"></aside>
+  </main>
+  <aside class="insp" id="insp" aria-label="Details"></aside>
 </div>
-<nav class="tabbar" id="tabbar"></nav>
-<div class="toasts" id="toasts" aria-live="polite"></div>
+<nav class="tabbar" id="tabbar" aria-label="Views"></nav>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+<div class="sr" id="announce" role="status" aria-live="polite"></div>
 <div id="layer"></div>
 <script>(${webClient.toString()})(${mdToHtml.toString()})</script>
 </body>

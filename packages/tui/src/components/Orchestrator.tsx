@@ -5,7 +5,7 @@
  */
 
 import type { FeedItem } from "@batonsh/kernel"
-import { formatCost } from "@batonsh/kernel"
+import { collapseEchoes, formatCost } from "@batonsh/kernel"
 import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js"
 import { agentLook, whoFn } from "../agent-style.ts"
@@ -13,7 +13,7 @@ import { AUTONOMY_INFO, currentAutonomy } from "../autonomy.ts"
 import { type Completion, completions } from "../completion.ts"
 import { useUi } from "../context.ts"
 import { clip, type Line, renderFeed, type Seg, statusLine, width as sw, wrap } from "../lines.ts"
-import { pendingSends, type SendView } from "../outbox.ts"
+import { directMessages, lastQueued, pendingSends, type SendView, sentLines } from "../outbox.ts"
 import { Frame, innerSize } from "../ui/Frame.tsx"
 import { MessageInput, setMessage } from "../ui/MessageInput.tsx"
 import { segs, toStyled } from "../ui/styled.ts"
@@ -145,16 +145,16 @@ export function Orchestrator(props: OrchestratorProps) {
     ]
   }
 
-  /** Lead thread + agent↔agent chatter, ordered by time. */
+  /** Lead thread + agent↔agent chatter + what I said to other agents directly, ordered by time. */
   const threadKey = createMemo(() => {
     ui.version()
     const id = ui.run.orchestratorId
-    return `${id}|${id ? (ui.run.agentVersions.get(id) ?? 0) : 0}|${ui.run.busVersion}`
+    return `${id}|${id ? (ui.run.agentVersions.get(id) ?? 0) : 0}|${ui.run.busVersion}|${ui.run.inputVersion}`
   })
   const thread = createMemo(() => {
     threadKey()
     const id = ui.run.orchestratorId
-    const items: FeedItem[] = id ? [...ui.run.feed(id).items] : []
+    const items: FeedItem[] = id ? [...collapseEchoes(ui.run.feed(id).items), ...directMessages(ui.run)] : [...directMessages(ui.run)]
     for (const m of ui.run.bus.slice(-300)) {
       if (m.kind === "heartbeat" || m.kind === "progress") continue
       if (m.from === id || m.to === id) continue // already in the lead's own feed
@@ -164,29 +164,35 @@ export function Orchestrator(props: OrchestratorProps) {
     return items
   })
 
-  /** What I sent that the daemon hasn't echoed yet (or never will: direct messages, steered input). */
+  /**
+   * Messages the agents haven't received yet (daemon state: the same in every client, kept across
+   * reconnects). Delivered ones are plain user lines in the thread, where the agent got them.
+   */
   const sent = createMemo<SendView[]>(() => {
     threadKey()
-    const id = ui.run.orchestratorId
-    return pendingSends(ui.sends(), id ? ui.run.feed(id).items : [], id ? ui.run.agents.get(id)?.turnStartedAt : undefined)
+    return pendingSends(ui.run)
   })
 
-  /** One of my messages as a user line (full text, multi-line kept) with its delivery marker underneath. */
-  const sentLines = (v: SendView, width: number): Line[] => {
-    const t = ui.theme()
-    const to = v.send.to ? `→ ${v.send.to.map((n) => `@${n}`).join(" ")} ` : ""
-    const lines = wrap(v.send.text, Math.max(4, width - 2 - sw(to)))
-    const out: Line[] = lines.slice(0, 12).map((l, i) => ({
-      segs: [
-        { text: i === 0 ? "> " : "  ", fg: t.textMuted },
-        ...(i === 0 && to ? [{ text: to, fg: t.accent }] : []),
-        { text: l, fg: v.marker === "queued" ? t.textMuted : t.text, bold: v.marker !== "queued" },
-      ],
-    }))
-    if (lines.length > 12) out.push({ segs: [{ text: `  … ${lines.length - 12} more lines`, fg: t.textSubtle }] })
-    if (v.marker === "queued") out.push({ segs: [{ text: "  ◌ queued — waits for the current turn to finish", fg: t.warning }] })
-    else if (v.marker === "steering") out.push({ segs: [{ text: "  ↳ steering — injected into the current turn", fg: t.info }] })
-    return out
+  /** ↑ on an empty input: take the newest queued message back to edit it (it leaves the queue). */
+  const editQueued = (): boolean => {
+    const v = lastQueued(sent())
+    if (!v || !ui.client) return false
+    void ui.client.cancelInput(v.input.inputId).then(
+      () => applyCompletion({ replace: v.input.text, label: "", detail: "" }),
+      (e: unknown) => ui.toast(e instanceof Error ? e.message : String(e), "warn"),
+    )
+    return true
+  }
+
+  /** ctrl+x: withdraw the newest queued message. */
+  const cancelQueued = (): boolean => {
+    const v = lastQueued(sent())
+    if (!v || !ui.client) return false
+    void ui.client.cancelInput(v.input.inputId).then(
+      () => ui.toast(`cancelled: ${clip(v.input.text.split("\n")[0]!, 40)}`),
+      (e: unknown) => ui.toast(e instanceof Error ? e.message : String(e), "warn"),
+    )
+    return true
   }
 
   const body = createMemo(() => {
@@ -206,19 +212,11 @@ export function Orchestrator(props: OrchestratorProps) {
       who: whoFn(ui),
       me: ui.me,
     }
-    // my own sends interleave by time; still-queued ones sit last (they happen after everything shown)
-    const items = thread().slice(-400)
+    // delivered messages are part of the thread; pending ones sit below it until the agent has them
+    lines.push(...renderFeed(thread().slice(-400), ctx))
     const mine = sent()
-    const done = mine.filter((v) => v.marker !== "queued")
-    let from = 0
-    for (const v of done) {
-      let to = from
-      while (to < items.length && items[to]!.ts <= v.send.ts) to++
-      lines.push(...renderFeed(items.slice(from, to), ctx), ...sentLines(v, width))
-      from = to
-    }
-    lines.push(...renderFeed(items.slice(from), ctx))
-    for (const v of mine) if (v.marker === "queued") lines.push(...sentLines(v, width))
+    const last = lastQueued(mine)
+    for (const v of mine) lines.push(...sentLines(v, width, t, { last: v === last, me: ui.me }))
     if (!o && thread().length === 0 && mine.length === 0) {
       lines.push({ segs: [{ text: "" }] })
       for (const l of wrap(
@@ -260,11 +258,13 @@ export function Orchestrator(props: OrchestratorProps) {
     }
     const queued = sent().filter((v) => v.marker === "queued")
     if (queued.length) {
+      const keys = " · ↑ edit · ctrl+x cancel"
       out.push({
         segs: [
           { text: "◌ ", fg: t.warning, bold: true },
           { text: `${queued.length} queued`, fg: t.warning, bold: true },
-          { text: ` — next: ${clip(queued[0]!.send.text.split("\n")[0]!, Math.max(8, inner().width - 24))}`, fg: t.textMuted },
+          { text: ` — next: ${clip(queued[0]!.input.text.split("\n")[0]!, Math.max(8, inner().width - 24 - keys.length))}`, fg: t.textMuted },
+          { text: keys, fg: t.textSubtle },
         ],
       })
     }
@@ -308,7 +308,7 @@ export function Orchestrator(props: OrchestratorProps) {
   }
 
   // keys that the input itself doesn't handle: completion + history
-  const onKey = (key: { name: string; preventDefault?: () => void }) => {
+  const onKey = (key: { name: string; ctrl?: boolean; preventDefault?: () => void }) => {
     const sug = suggestions()
     if (sug.length) {
       if (key.name === "tab") {
@@ -327,6 +327,15 @@ export function Orchestrator(props: OrchestratorProps) {
         key.preventDefault?.()
         return
       }
+    }
+    if (key.name === "x" && key.ctrl && cancelQueued()) {
+      key.preventDefault?.()
+      return
+    }
+    // ↑ in an empty input edits the newest queued message before it falls back to history
+    if (key.name === "up" && historyIdx < 0 && !ui.input().trim() && editQueued()) {
+      key.preventDefault?.()
+      return
     }
     // multi-line text: up/down move the cursor between rows; history only from the first/last row
     const cur = inputRef?.visualCursor

@@ -148,7 +148,7 @@ function collect(stream: ReadableStream<Uint8Array>): { done: Promise<void>; can
 export async function runCapture(
   cmd: string[],
   opts: { timeoutMs?: number; cwd?: string; env?: Record<string, string | undefined>; pipeGraceMs?: number } = {},
-): Promise<{ code: number | null; stdout: string; stderr: string }> {
+): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   const run = spawnable(cmd)
   const proc = Bun.spawn(run.cmd, {
     ...run.opts,
@@ -181,7 +181,7 @@ export async function runCapture(
     out.cancel()
     err.cancel()
   }
-  return { code, stdout: out.text(), stderr: err.text() }
+  return { code, stdout: out.text(), stderr: err.text(), timedOut }
 }
 
 export function parseVersion(s: string): string | undefined {

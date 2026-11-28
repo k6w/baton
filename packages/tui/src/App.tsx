@@ -30,7 +30,6 @@ import { ZoomView } from "./components/ZoomView.tsx"
 import { useUi } from "./context.ts"
 import type { KeyContext } from "./keymap.ts"
 import { loadOnboarding, saveOnboarding } from "./onboarding.ts"
-import { canSteer, mentionsOf, notDelivered } from "./outbox.ts"
 import type { Prefs } from "./state.ts"
 import { buildSystemTheme } from "./system-theme.ts"
 
@@ -338,7 +337,9 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         break
       }
       case "approvals.allow":
-        void call(ui.client?.submit("/approve"), (r) => r.output && ui.toast(r.output))
+        // never approve blind: open the inbox on the oldest request (it sorts first) so you see what you allow
+        if (!ui.run.approvals.size) ui.toast("No approvals waiting")
+        else ui.setOverlay("inbox")
         break
       case "theme.pick":
         ui.setOverlay("theme")
@@ -645,30 +646,10 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
 
   const submit = (text: string) => {
     if (localCommand(text)) return
-    // a message (not a /command or !interrupt): show it in the pane right away, with its delivery state
-    let sendId: number | undefined
-    if (!/^[/!]/.test(text.trim()) && !ui.replay) {
-      const id = ui.run.orchestratorId
-      const to = mentionsOf(text.trim())
-      const lead = to ? undefined : id ? ui.run.agents.get(id) : undefined
-      const busy = lead?.status === "busy" || lead?.status === "awaiting_approval"
-      sendId = ui.addSend({
-        text: text.trim(),
-        ...(to ? { to } : {}),
-        mode: !busy ? "sent" : canSteer(lead?.adapter) ? "steering" : "queued",
-        ...(busy ? { turn: lead?.turnStartedAt } : {}),
-      })
-    }
-    void call(
-      ui.client?.submit(text).catch((e) => {
-        if (sendId !== undefined) ui.dropSend(sendId) // never delivered: don't leave it in the history
-        throw e
-      }),
-      (r) => {
-        if (sendId !== undefined && notDelivered(r)) ui.dropSend(sendId)
-        if (r.output) ui.toast(r.output)
-      },
-    )
+    // a message shows up through the daemon's input.pending / input.delivered events (pending until the agent has it)
+    void call(ui.client?.submit(text), (r) => {
+      if (r.output) ui.toast(r.output)
+    })
   }
 
   // ───────────────────────────── keyboard ─────────────────────────────

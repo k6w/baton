@@ -267,9 +267,10 @@ export function renderItem(it: FeedItem, ctx: RenderCtx, out: Line[]): void {
         return
       }
       const prefix = claude ? "> " : "› "
-      const author = it.from && it.from !== ctx.me ? `${it.from}: ` : ""
+      const author = `${it.to ? `→ @${it.to} ` : ""}${it.from && it.from !== ctx.me ? `${it.from}: ` : ""}`
       const lines = wrap(it.text.replace(/^\[baton\]\s*/, ""), w - 2 - width(author))
-      lines.slice(0, ctx.compact ? 2 : 12).forEach((l, i) => {
+      const max = ctx.compact ? 2 : 12
+      lines.slice(0, max).forEach((l, i) => {
         out.push({
           segs: [
             { text: i === 0 ? prefix : "  ", fg: t.textMuted },
@@ -278,6 +279,7 @@ export function renderItem(it: FeedItem, ctx: RenderCtx, out: Line[]): void {
           ],
         })
       })
+      if (lines.length > max && !ctx.compact) out.push({ segs: [{ text: `  … ${lines.length - max} more lines`, fg: t.textSubtle }] })
       return
     }
     case "message": {

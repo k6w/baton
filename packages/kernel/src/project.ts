@@ -2,18 +2,20 @@ import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 
-/** Walk up from `start` looking for .baton/ then .git/; falls back to `start`. */
+/**
+ * Walk up from `start` to the nearest project: a folder with .baton/config.toml or a git repo (.git dir or file).
+ * The nearest one wins, so a stray .baton/ in a parent folder (e.g. the home folder) never swallows a repo below it.
+ * Falls back to `start`.
+ */
 export function findProjectRoot(start: string = process.cwd()): string {
   let dir = resolve(start)
-  let gitRoot: string | undefined
   while (true) {
-    if (existsSync(join(dir, ".baton", "config.toml"))) return dir
-    if (!gitRoot && existsSync(join(dir, ".git"))) gitRoot = dir
+    if (existsSync(join(dir, ".baton", "config.toml")) || existsSync(join(dir, ".git"))) return dir
     const parent = dirname(dir)
     if (parent === dir) break
     dir = parent
   }
-  return gitRoot ?? resolve(start)
+  return resolve(start)
 }
 
 export interface GitInfo {

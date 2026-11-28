@@ -16,6 +16,14 @@ let client: BatonClient
 let live: LiveRun
 const root = mkdtempSync(join(tmpdir(), "baton-tui-"))
 
+/** The user's message reached (or is pending for) that agent — direct messages are user inputs, not bus traffic. */
+function userSent(text: string, agentId?: string): boolean {
+  const s = live.state
+  if (s.pending().some((p) => p.text === text && (!agentId || p.agentId === agentId))) return true
+  for (const [id, f] of s.feeds) if ((!agentId || id === agentId) && f.items.some((i) => i.kind === "user" && !!i.inputId && i.text === text)) return true
+  return false
+}
+
 async function until(pred: () => boolean, ms = 8000) {
   const end = Date.now() + ms
   while (!pred()) {
@@ -184,9 +192,9 @@ describe("TUI", () => {
       console.log(
         "AFTER INPUT=",
         JSON.stringify(m.ui.input()),
-        live.state.bus.filter((b) => b.from === "user"),
+        live.state.pending(),
       )
-    await until(() => live.state.bus.some((b) => b.from === "user" && b.body === "pong"))
+    await until(() => userSent("pong"))
     f = await m.frame()
     expect(f).toContain("codex")
     m.dispose()
@@ -213,7 +221,7 @@ describe("TUI", () => {
     m.t.mockInput.pressEnter()
     await m.frame()
     expect(m.ui.input()).toBe("")
-    await until(() => live.state.bus.some((b) => b.from === "user" && b.body === "multiline-ping"))
+    await until(() => userSent("multiline-ping"))
     m.dispose()
   })
 
@@ -361,7 +369,7 @@ describe("TUI", () => {
     await m.frame()
     await m.t.mockInput.typeText("pong")
     m.t.mockInput.pressEnter()
-    await until(() => live.state.bus.some((b) => b.from === "user" && b.to === g.agentId && b.body === "pong"))
+    await until(() => userSent("pong", g.agentId))
     m.t.mockInput.pressEscape()
     m.dispose()
   })

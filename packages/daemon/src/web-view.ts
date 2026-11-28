@@ -9,7 +9,7 @@
  * - worktree and project paths shortened to the part that means something;
  * - command output without terminal escape codes.
  */
-import { type AttentionItem, attentionItems, type FeedItem, type RunState } from "@batonsh/kernel"
+import { type AttentionItem, attentionItems, collapseEchoes, type FeedItem, type RunState } from "@batonsh/kernel"
 import type { ToolKind } from "@batonsh/protocol"
 
 // ───────────────────────────── text ─────────────────────────────
@@ -361,9 +361,9 @@ export function buildView(s: RunState, opts: ViewOptions = {}) {
     if (opts.sent && opts.sent.get(a.agentId) === v) continue
     // recorded by the caller once the view is out (see ViewOptions.versions)
     opts.versions?.set(a.agentId, v)
-    feeds[a.agentId] = s
-      .feed(a.agentId)
-      .items.slice(-FEED_ITEMS)
+    // each notice once: the bus card stays, its relay prompt and "x reports: …" echo go
+    feeds[a.agentId] = collapseEchoes(s.feed(a.agentId).items.slice(-FEED_ITEMS - 30))
+      .slice(-FEED_ITEMS)
       .flatMap((it) => webItem(it, ctx))
   }
   const lead = s.orchestratorId

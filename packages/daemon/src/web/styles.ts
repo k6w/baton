@@ -148,8 +148,8 @@ svg.i.sm { width: 14px; height: 14px; } svg.i.xs { width: 12px; height: 12px; st
 .btn:disabled { opacity: .45; cursor: default; }
 .btn.pri { color: var(--accent-ink); background: linear-gradient(180deg in oklab, #ff955b, #f56a24);
   box-shadow: inset 0 1px 0 rgba(255,255,255,.35), inset 0 -1px 0 rgba(0,0,0,.18), 0 0 0 1px rgba(255,123,58,.6), 0 1px 2px rgba(0,0,0,.6), 0 2px 8px rgba(255,111,42,.18); }
-.btn.go { color: #032012; background: linear-gradient(180deg in oklab, #5ee6a2, #2fc477);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.35), inset 0 -1px 0 rgba(0,0,0,.18), 0 0 0 1px rgba(63,217,138,.55), 0 1px 2px rgba(0,0,0,.6), 0 2px 8px rgba(63,217,138,.14); }
+/* approve: the same flat button as the others, the approve colour as its accent (text + a faint ring) */
+.btn.go { color: var(--positive-text); box-shadow: var(--shadow-1), inset 0 0 0 1px var(--positive-line); }
 .btn.bad { color: var(--negative); }
 .btn.ghost { background: transparent; box-shadow: none; color: var(--fg-2); }
 .btn.sm { height: 28px; min-height: 28px; padding: 0 10px; font-size: 12.5px; border-radius: 7px; gap: 6px; }
@@ -451,7 +451,7 @@ button.task { width: 100%; border: 0; background: transparent; text-align: left;
   .side-h button:hover { color: var(--fg); background: var(--bg-hover); }
   .btn:hover:not(:disabled) { background: linear-gradient(180deg in oklab, #242428, #1a1a1d); }
   .btn.pri:hover:not(:disabled) { background: linear-gradient(180deg in oklab, #ffa16c, #ff732e); }
-  .btn.go:hover:not(:disabled) { background: linear-gradient(180deg in oklab, #6eeeae, #35cf80); }
+  .btn.go:hover:not(:disabled) { background: linear-gradient(180deg in oklab, #12261b, #0c1a12); }
   .btn.bad:hover:not(:disabled) { background: linear-gradient(180deg in oklab, #2a1312, #1c0d0c); }
   .btn.ghost:hover:not(:disabled) { background: var(--bg-hover); color: var(--fg); }
   .switch button:hover:not(.on) { color: var(--fg); }

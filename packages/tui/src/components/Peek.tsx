@@ -3,6 +3,7 @@
  * Pending approval → a/A/d/D answer it; otherwise type a reply (sent to that agent, injected
  * into its current turn when the agent supports steering).
  */
+import { collapseEchoes } from "@batonsh/kernel"
 import type { TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import { createMemo, createSignal, Show } from "solid-js"
@@ -74,7 +75,7 @@ export function PeekOverlay(props: { agentId: string; onClose: () => void; onZoo
     const look = agentLook(ui, a)
     const width = W() - 4
     const height = feedH()
-    const feed = renderFeed(ui.run.feed(props.agentId).items.slice(-80), {
+    const feed = renderFeed(collapseEchoes(ui.run.feed(props.agentId).items.slice(-100)).slice(-80), {
       theme: ui.theme(),
       width,
       look: look.look,

@@ -5,7 +5,7 @@
  */
 
 import type { FeedItem } from "@batonsh/kernel"
-import { formatCost } from "@batonsh/kernel"
+import { collapseEchoes, formatCost } from "@batonsh/kernel"
 import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js"
 import { agentLook, whoFn } from "../agent-style.ts"
@@ -154,7 +154,7 @@ export function Orchestrator(props: OrchestratorProps) {
   const thread = createMemo(() => {
     threadKey()
     const id = ui.run.orchestratorId
-    const items: FeedItem[] = id ? [...ui.run.feed(id).items, ...directMessages(ui.run)] : [...directMessages(ui.run)]
+    const items: FeedItem[] = id ? [...collapseEchoes(ui.run.feed(id).items), ...directMessages(ui.run)] : [...directMessages(ui.run)]
     for (const m of ui.run.bus.slice(-300)) {
       if (m.kind === "heartbeat" || m.kind === "progress") continue
       if (m.from === id || m.to === id) continue // already in the lead's own feed

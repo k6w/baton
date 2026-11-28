@@ -3,6 +3,46 @@
 All notable changes to Baton. Versions follow [semver](https://semver.org); the control protocol
 (`baton protocol`) and the event log format (BEP) carry their own version numbers.
 
+## Unreleased
+
+**New**
+- Built-in skills `design-taste`, `visual-qa` and `ui-evidence` ship inside the binary. A skill folder
+  with the same name replaces one; `skills.builtin = false` hides them. The `frontend` role starts with
+  them and asks for screenshots at four widths.
+- A read-only `visual-qa` role screenshots a UI at 1440, 1024, 768 and 390 wide, reviews what it sees
+  and answers with `submit_review`.
+- Steering in the web view and on the phone: messages show as queued or steering, like in the terminal,
+  with a delivery marker once the agent has them. The lead stops waiting on workers when you talk to it.
+- Secrets are redacted in notifications and exports. `baton export --no-redact` writes the raw run.
+- Approvals show the full command instead of a shortened title.
+- The web view is redesigned: clearer depth and status, a five-tab phone layout (Changes added) with a
+  composer that takes the tab bar's room while you type, larger touch targets and full keyboard and
+  screen-reader labels.
+- The website is redesigned, with a docs sidebar, on-page contents and search.
+
+**Changed**
+- The project is the nearest folder with a `.baton/` folder or a git repository. A stray
+  `~/.baton/config.toml` no longer turns every repository under your home folder into one project.
+- The orchestrator delegates only through `spawn_agent`. A Claude lead runs with Claude Code's own
+  Agent/Task tools turned off, so every worker is visible, isolated and on the budget.
+- Claude workers load your user, project and local settings explicitly (CLAUDE.md, allowlists, hooks)
+  and no longer connect to your IDE (`CLAUDE_CODE_AUTO_CONNECT_IDE=0` unless you set it).
+
+**Fixes**
+- An agent stopped while it was still starting no longer leaves its process running.
+- Setup and verify commands that time out kill their whole process tree, so a backgrounded server can't
+  hang the merge queue. Hung git calls time out too (60 s; 10 min for large adds).
+- Resuming a run uses each worktree's current base, so work that was already merged doesn't show up as
+  changes again.
+- Long results keep their beginning and end (the verdict is usually last), clipped in the middle to fit
+  `bus.max_body`.
+- A git repository an agent creates inside its worktree is left out of snapshots instead of breaking them.
+- Snapshots reuse the index's stat data instead of rehashing every file on each refresh.
+- A worktree folder deleted by hand no longer blocks the next agent with the same name.
+- Claude: stopping an agent kills the CLI's whole process tree; a plan's usage limit shows as an error
+  with its reset time instead of a stalled agent; a session resumes after its worktree moved; start
+  failures include the CLI's stderr.
+
 ## 0.4.0 — 2026-11-14
 
 **Changed**

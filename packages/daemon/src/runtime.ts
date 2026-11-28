@@ -546,7 +546,14 @@ export class Runtime {
           args: profile?.args,
           resumeId: params.resumeId,
           // the lead's directory also receives merges — don't attribute those to its own commands
-          options: { ...(params.isOrchestrator ? { shellDiffs: false } : {}), ...profile?.options, ...params.options },
+          options: {
+            ...(params.isOrchestrator ? { shellDiffs: false } : {}),
+            // the lead delegates through spawn_agent only: Claude Code's own subagents would run outside Baton
+            // (no worktree, budget, transcript or review), so the orchestrator session doesn't get them at all
+            ...(params.isOrchestrator && adapter.id === "claude" ? { disallowedTools: ["Agent", "Task"] } : {}),
+            ...profile?.options,
+            ...params.options,
+          },
         },
         {
           signal: ac.signal,

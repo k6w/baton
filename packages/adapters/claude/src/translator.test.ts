@@ -264,3 +264,63 @@ describe("turn queueing", () => {
     expect(tr.forceInterrupted()).toEqual([])
   })
 })
+
+describe("quota and error results", () => {
+  // the daemon's quota classifier (packages/daemon/src/runtime.ts), kept in sync by importing it
+  const { isQuotaError } = require("../../../daemon/src/runtime.ts") as { isQuotaError: (t: string) => boolean }
+  const rl = (info: Record<string, unknown>) => ({ type: "rate_limit_event", rate_limit_info: info, uuid: "u", session_id: "s" })
+  const errorResult = (errors: string[], subtype = "error_during_execution") => ({
+    type: "result",
+    subtype,
+    is_error: true,
+    stop_reason: null,
+    total_cost_usd: 0,
+    usage: {},
+    modelUsage: {},
+    errors,
+    session_id: "s",
+  })
+
+  test("a rejected rate_limit_event is an error the daemon classifies as quota, with resetsAt", () => {
+    const tr = new ClaudeTranslator({ cwd: "/w" })
+    const ev = tr.handle(rl({ status: "rejected", rateLimitType: "five_hour", resetsAt: 1_800_000_000 }))
+    expect(ev).toHaveLength(1)
+    const e = ev[0] as Ev<"error">
+    expect(e.type).toBe("error")
+    expect(() => parseEventData("error", e.data)).not.toThrow()
+    expect(e.data.message).toContain("usage limit")
+    expect(e.data.message).toContain(new Date(1_800_000_000_000).toISOString())
+    expect(isQuotaError(e.data.message)).toBe(true)
+    expect(JSON.parse(e.data.detail ?? "{}")).toEqual({ kind: "quota", rateLimitType: "five_hour", resetsAt: 1_800_000_000 })
+    // repeats of the same rejection are reported once; a new window is reported again
+    expect(tr.handle(rl({ status: "rejected", rateLimitType: "five_hour", resetsAt: 1_800_000_000 }))).toEqual([])
+    expect(tr.handle(rl({ status: "rejected", rateLimitType: "seven_day", resetsAt: 1_800_500_000 }))).toHaveLength(1)
+  })
+
+  test("allowed rate limits are not errors; a warning is logged", () => {
+    const tr = new ClaudeTranslator({ cwd: "/w" })
+    expect(tr.handle(rl({ status: "allowed", rateLimitType: "five_hour" }))).toEqual([])
+    const ev = tr.handle(rl({ status: "allowed_warning", rateLimitType: "five_hour", utilization: 0.93 }))
+    expect(ev).toEqual([{ type: "log", data: { level: "warn", message: "Claude usage at 93% of the five_hour limit" } }])
+  })
+
+  test("an error result surfaces its errors[] text and still ends the turn", () => {
+    const tr = new ClaudeTranslator({ cwd: "/w" })
+    tr.userPrompt("a", "x")
+    const ev = tr.handle(errorResult(["Claude AI usage limit reached|1800000000"]))
+    const err = ev.find((e) => e.type === "error") as Ev<"error"> | undefined
+    expect(err?.data).toEqual({ message: "Claude AI usage limit reached|1800000000", detail: "error_during_execution" })
+    expect(isQuotaError(err?.data.message ?? "")).toBe(true)
+    expect(ev.find((e) => e.type === "turn.completed")).toBeTruthy()
+    expect(tr.busy).toBe(false)
+  })
+
+  test("an interrupted turn's error result is not reported as an error", () => {
+    const tr = new ClaudeTranslator({ cwd: "/w" })
+    tr.userPrompt("a", "x")
+    tr.markInterrupting()
+    const ev = tr.handle(errorResult(["[ede_diagnostic] aborted"]))
+    expect(ev.some((e) => e.type === "error")).toBe(false)
+    expect(ev.some((e) => e.type === "turn.interrupted")).toBe(true)
+  })
+})

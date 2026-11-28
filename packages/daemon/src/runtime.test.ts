@@ -8,7 +8,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BatonConfig } from "@batonsh/kernel"
 import type { AdapterContext, AgentAdapter, AgentEvent, AgentSession, BatonEvent, PromptInput } from "@batonsh/protocol"
-import { isReadOnlyCommand, Runtime } from "./runtime.ts"
+import { clipMiddle, isReadOnlyCommand, Runtime } from "./runtime.ts"
 
 interface Fake {
   emit: (ev: AgentEvent) => void
@@ -98,6 +98,27 @@ function endTurn(f: Fake, text = "done") {
 }
 
 describe("runtime lifecycle", () => {
+  test("a long result keeps its ending (the verdict) and fits the bus body limit", async () => {
+    const { rt, fake } = setup()
+    const lead = await rt.spawn({ adapter: "fake", isOrchestrator: true })
+    await rt.spawn({ adapter: "fake", name: "w", parentId: lead.agentId, prompt: "work" })
+    endTurn(fake("w"), `START ${"x".repeat(20_000)} VERDICT: all tests pass`)
+    await Bun.sleep(30)
+    const all = [...fake("orchestrator").prompts.map((p) => p.text), ...(rt.agents.get(lead.agentId)?.inbox ?? []).map((m) => m.body)].join("\n")
+    expect(all).toContain("START")
+    expect(all).toContain("VERDICT: all tests pass")
+    expect(all).toContain("chars omitted")
+    expect(all).not.toContain("[truncated]")
+  })
+
+  test("clipMiddle keeps head and tail within the limit", () => {
+    expect(clipMiddle("short", 100)).toBe("short")
+    const c = clipMiddle(`${"a".repeat(500)}${"b".repeat(500)}`, 200)
+    expect(c.length).toBeLessThanOrEqual(200)
+    expect(c.startsWith("aaa")).toBe(true)
+    expect(c.endsWith("bbb")).toBe(true)
+  })
+
   test("killing an agent while its adapter is still starting closes the session once start returns", async () => {
     const { rt, fake } = setup()
     const spawning = rt.spawn({ adapter: "fake", name: "slow", options: { startDelayMs: 50 } })

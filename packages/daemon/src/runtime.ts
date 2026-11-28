@@ -175,6 +175,16 @@ export function isReadOnlyCommand(command: string): boolean {
  * A running command's output so far — nothing else. Agents send one per chunk with all the
  * output yet; storing each made logs of gigabytes, so these are shown live and not stored.
  */
+/** `text` cut to at most `max` characters: its first and last halves around an "… N chars omitted …" marker. */
+export function clipMiddle(text: string, max: number): string {
+  if (text.length <= max) return text
+  const marker = (n: number) => `\n… ${n} chars omitted …\n`
+  const keep = Math.max(0, max - marker(text.length).length)
+  const first = Math.ceil(keep / 2)
+  const last = keep - first
+  return `${text.slice(0, first)}${marker(text.length - keep)}${last ? text.slice(-last) : ""}`
+}
+
 function isOutputProgress(d: ToolUpdate): boolean {
   return (
     (d.status === undefined || d.status === "in_progress") &&
@@ -1153,7 +1163,11 @@ export class Runtime {
         worktree && (d.added || d.removed)
           ? `\n[changes are in ${rt.info.name}'s own worktree — call merge("${rt.info.name}") to bring them into the project]`
           : ""
-      const body = `result ${outcome}${diff}\n${text.length > 4000 ? `${text.slice(0, 4000)}…` : text}${check}${where}`
+      // the whole message must fit bus.max_body (send() cuts the end off otherwise — and the end of a
+      // summary is usually the verdict): the text keeps its beginning and its end
+      const head = `result ${outcome}${diff}\n`
+      const room = Math.max(1000, Math.min(12_000, this.config.bus.max_body - head.length - check.length - where.length))
+      const body = `${head}${clipMiddle(text, room)}${check}${where}`
       for (const t of targets) {
         if (!this.agents.get(t) || this.agents.get(t)?.closing) continue
         try {

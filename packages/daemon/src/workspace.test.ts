@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BatonConfig } from "@batonsh/kernel"
@@ -147,6 +147,15 @@ describe("WorkspaceManager", () => {
     expect((await wm2.refresh("a2"))?.files).toEqual([])
     // no pin ref (older runs): the recorded base is still used
     expect(wm2.adopt("a3", "x", ws.path, "baton/none/x", created).base).toBe(created)
+  })
+
+  test("a worktree folder deleted by hand doesn't block a new worktree at the same path", async () => {
+    const wm = new WorkspaceManager(root, cfg(), "run_prune1")
+    const ws = await wm.create("a1", "codex-1", "worktree")
+    rmSync(ws.root as string, { recursive: true, force: true })
+    const again = await wm.create("a2", "codex-1", "worktree")
+    expect(again.root).toBe(ws.root as string)
+    expect(existsSync(join(again.path, "README.md"))).toBe(true)
   })
 
   test("each worktree gets its own port block", async () => {

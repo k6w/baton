@@ -168,6 +168,8 @@ export class WorkspaceManager {
     // (committed + uncommitted) — only used to measure the agent's own changes and to merge three-way.
     const head = await headCommit(this.projectRoot)
     const base = await snapshotCommit(this.projectRoot, `baton base for ${agentName}`, head, exclude)
+    // a worktree folder deleted by hand stays registered ("missing but already registered worktree")
+    await git(this.projectRoot, ["worktree", "prune"], { allowFail: true })
     if (head) await git(this.projectRoot, ["worktree", "add", "-q", "-b", branch, wtRoot, head])
     else await git(this.projectRoot, ["worktree", "add", "-q", "--orphan", "-b", branch, wtRoot])
     await checkoutPaths(wtRoot, base, await rawChanges(this.projectRoot, head ?? (await emptyTree(this.projectRoot)), base))

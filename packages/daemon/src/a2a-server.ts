@@ -752,7 +752,9 @@ export function startA2AServer(rt: Runtime, opts: A2AServerOptions = {}): A2ASer
 
   // ───────────────────────────── HTTP ─────────────────────────────
 
-  const cors = { "access-control-allow-origin": "*" }
+  // Without a token the endpoint is open to anything that can reach it, so browsers must not be able to read it from
+  // another origin (a web page can POST a text/plain JSON-RPC body with no preflight). CORS only when a token guards it.
+  const cors: Record<string, string> = opts.token ? { "access-control-allow-origin": "*" } : {}
   const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
     new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...headers } })
   const rpcError = (id: unknown, code: number, message: string, data?: unknown) =>
@@ -826,6 +828,15 @@ export function startA2AServer(rt: Runtime, opts: A2AServerOptions = {}): A2ASer
       streams.add(done)
       signal.addEventListener("abort", done, { once: true })
     })
+
+  /** A token-less server refuses anything a browser sends cross-origin: any Origin header (incl. "null") or a
+   *  cross-site / same-site fetch. Non-browser clients send neither. */
+  const browserBlocked = (req: Request): boolean => {
+    if (opts.token) return false
+    if (req.headers.get("origin") !== null) return true
+    const site = req.headers.get("sec-fetch-site")
+    return site === "cross-site" || site === "same-site"
+  }
 
   const authed = (req: Request): boolean => {
     if (!opts.token) return true
@@ -1025,6 +1036,7 @@ export function startA2AServer(rt: Runtime, opts: A2AServerOptions = {}): A2ASer
       const isRpc = req.method === "POST" && (url.pathname === "/" || url.pathname === "/a2a")
       const route = isRpc ? undefined : matchRest(req.method, url.pathname)
       if (!isRpc && !route) return json({ error: "not found" }, 404)
+      if (browserBlocked(req)) return json({ error: "cross-origin requests need a token-protected endpoint" }, 403)
       if (!authed(req)) return json({ error: "unauthorized" }, 401, { "www-authenticate": 'Bearer realm="baton"' })
       if (isRpc) return handleRpc(req, url, srv)
       if (route === "method") return restJson(restErrorBody(ErrorCode.MethodNotFound, `${req.method} is not allowed on ${url.pathname}`).body, 405)

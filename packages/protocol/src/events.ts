@@ -205,6 +205,10 @@ export const EventSchemas = {
     title: z.string(),
     kind: ToolKind.optional(),
     detail: z.string().optional(),
+    /** The full command being approved (the title may be cut to one line). */
+    command: z.string().optional(),
+    /** Where the command runs. */
+    cwd: z.string().optional(),
     options: z.array(PermissionOption),
   }),
   "permission.resolved": z.object({

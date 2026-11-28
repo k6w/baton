@@ -127,7 +127,8 @@ describe("fixture: tools.synthetic.jsonl", () => {
     expect(r.update("toolu_edit1").map((u) => u.data.status)).toEqual(["in_progress", "completed"])
     expect(r.update("toolu_read1").map((u) => u.data.status)).toEqual(["completed"])
     const p = r.of("permission.requested").find((e) => e.data.toolCallId === "toolu_bash1")
-    expect(p?.data).toMatchObject({ title: "Bash(wc -l notes.txt)", kind: "execute" })
+    expect(p?.data).toMatchObject({ title: "Bash(wc -l notes.txt)", kind: "execute", command: "wc -l notes.txt", cwd: "/work" })
+    expect(r.of("permission.requested").find((e) => e.data.toolCallId === "toolu_edit1")?.data.command).toBeUndefined()
     expect(p?.data.options.map((o) => o.kind)).toEqual(["allow_once", "allow_always", "reject_once", "reject_always"])
   })
 

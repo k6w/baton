@@ -24,7 +24,7 @@ export const DEFAULT_COMMANDS: CommandDef[] = [
   { id: "app.shutdown", title: "Quit and stop all agents", context: "global", keys: ["ctrl+q"] },
   { id: "inbox.open", title: "Inbox: everything that needs you", context: "global", keys: ["ctrl+a"] },
   { id: "attention.next", title: "Jump to the next thing that needs you", context: "global", keys: ["ctrl+n"] },
-  { id: "approvals.allow", title: "Approve oldest request", context: "global", keys: ["ctrl+y"] },
+  { id: "approvals.allow", title: "Review the oldest approval request", context: "global", keys: ["ctrl+y"] },
   { id: "settings.open", title: "Settings…", context: "global", keys: ["ctrl+s", "f2"] },
   { id: "compare.open", title: "Compare candidates (best-of-N) and pick a winner", context: "global", keys: [] },
   { id: "history.open", title: "History: past runs — resume or export", context: "global", keys: ["ctrl+r"] },

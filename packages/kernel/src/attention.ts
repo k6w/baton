@@ -7,6 +7,8 @@ import type { RunState } from "./projection.ts"
 export type AttentionKind = "approval" | "plan" | "failed" | "conflict" | "merge" | "stalled" | "looping" | "scope" | "budget" | "ready"
 
 export interface AttentionItem {
+  /** Stable identity across re-sorts: the request id for approvals, `kind:agentId` otherwise. */
+  id: string
   kind: AttentionKind
   agentId?: string
   /** Approval request id (for approval items). */
@@ -19,7 +21,7 @@ export interface AttentionItem {
 const ORDER: AttentionKind[] = ["approval", "plan", "failed", "conflict", "merge", "budget", "stalled", "looping", "scope", "ready"]
 
 export function attentionItems(run: RunState): AttentionItem[] {
-  const out: AttentionItem[] = []
+  const out: Omit<AttentionItem, "id">[] = []
   const name = (id?: string) => (id ? (run.agents.get(id)?.name ?? "agent") : "baton")
   for (const p of run.approvals.values())
     out.push({ kind: "approval", agentId: p.agentId, requestId: p.requestId, title: `${name(p.agentId)}: ${p.title}`, detail: p.detail, ts: p.ts })
@@ -62,7 +64,30 @@ export function attentionItems(run: RunState): AttentionItem[] {
   }
   for (const b of run.budgetHits)
     out.push({ kind: "budget", agentId: b.agentId, title: `Budget reached (${b.scope}): $${b.usedUsd.toFixed(2)} of $${b.limitUsd}`, ts: b.ts })
-  return out.sort((x, y) => ORDER.indexOf(x.kind) - ORDER.indexOf(y.kind) || x.ts - y.ts)
+  const seen = new Map<string, number>()
+  const withIds = out.map((it): AttentionItem => {
+    const base = it.kind === "approval" && it.requestId ? it.requestId : `${it.kind}:${it.agentId ?? ""}`
+    const n = seen.get(base) ?? 0
+    seen.set(base, n + 1)
+    return { id: n ? `${base}#${n}` : base, ...it }
+  })
+  return withIds.sort((x, y) => ORDER.indexOf(x.kind) - ORDER.indexOf(y.kind) || x.ts - y.ts)
+}
+
+/** How long after the inbox list changes approve keys are ignored, so a keypress meant for one row can't land on
+ *  the row that just moved under the cursor. Deny is never held back. */
+export const APPROVE_GUARD_MS = 300
+
+/** May an approve key act now? `lastChange` = when the list of items last changed. */
+export function guardApprove(lastChange: number, now: number, windowMs = APPROVE_GUARD_MS): boolean {
+  return now - lastChange >= windowMs
+}
+
+/** Keep the selection on the same item across re-sorts: find `selId`; if it is gone, stay at the old index (clamped). */
+export function resolveSelection(items: readonly { id: string }[], selId: string | undefined, fallbackIndex: number): number {
+  if (!items.length) return 0
+  const i = selId === undefined ? -1 : items.findIndex((it) => it.id === selId)
+  return i >= 0 ? i : Math.max(0, Math.min(fallbackIndex, items.length - 1))
 }
 
 /** Items that should count toward the status-bar badge (everything except "ready to merge"). */

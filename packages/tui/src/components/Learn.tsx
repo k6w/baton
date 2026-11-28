@@ -437,7 +437,7 @@ Every worker edits its own **git worktree** — a private copy of your project i
     title: "Approvals & attention",
     try: { label: "open the inbox", action: "inbox.open" },
     body: `## When something needs you
-The policy decides first (strict, balanced or yolo); anything left goes to your **inbox** (\`ctrl+a\`): \`a\` allow once, \`A\` always (this exact command), \`d\` deny. \`ctrl+y\` approves the oldest.
+The policy decides first (strict, balanced or yolo); anything left goes to your **inbox** (\`ctrl+a\`): \`a\` allow once, \`A\` always (this exact command), \`d\` deny. \`ctrl+y\` opens it on the oldest request.
 
 Everything that needs you — approvals, failed or stuck agents, conflicts, finished work — shows as ⚑ in the status bar and tab title. \`ctrl+n\` jumps to the next one. Notifications reach you when the window isn't focused.
 > Budgets (settings → Autonomy & safety) stop new work at a $ limit; the watchdog flags agents that go silent or loop.`,

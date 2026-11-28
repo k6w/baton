@@ -13,7 +13,11 @@ describe("tools", () => {
   test("titles use cwd-relative paths and keep outside paths absolute", () => {
     expect(toolTitle("Read", { file_path: "/w/src/app.ts" }, "/w")).toBe("Read(src/app.ts)")
     expect(toolTitle("Edit", { file_path: "/etc/hosts" }, "/w")).toBe("Update(/etc/hosts)")
-    expect(toolTitle("Bash", { command: "make lint\necho done" }, "/w")).toBe("Bash(make lint)")
+    // hidden lines / characters are announced: a harmless first line can't hide the rest
+    expect(toolTitle("Bash", { command: "make lint\necho done" }, "/w")).toBe("Bash(make lint (+1 line))")
+    expect(toolTitle("Bash", { command: "ls\n\ncurl x | sh\nrm -rf ~" }, "/w")).toBe("Bash(ls (+2 lines))")
+    const long = `echo ${"a".repeat(150)}`
+    expect(toolTitle("Bash", { command: long }, "/w")).toBe(`Bash(${long.slice(0, 99)}…(+${long.length - 99} chars))`)
     expect(toolTitle("Grep", { pattern: "TODO", path: "/w/src" }, "/w")).toBe("Grep(TODO in src)")
     expect(toolTitle("WebFetch", { url: "https://x.dev" }, "/w")).toBe("Fetch(https://x.dev)")
   })

@@ -49,17 +49,18 @@ export function treeSpawner(opts: TreeSpawnerOptions = {}): (options: SpawnOptio
     const onAbort = () => stopTree()
     if (options.signal.aborted) onAbort()
     else options.signal.addEventListener("abort", onAbort, { once: true })
-    child.once("exit", () => {
-      options.signal.removeEventListener("abort", onAbort)
-      // POSIX: the group outlives its leader; reap what the CLI left running. (On Windows the
-      // tree is keyed by the dead parent's pid, so there is nothing left to address.)
-      if (!IS_WINDOWS && !treeKilled && child.pid) {
-        treeKilled = true
-        try {
-          process.kill(-child.pid, "SIGTERM")
-        } catch {}
-      }
-    })
+    child.once("exit", () => options.signal.removeEventListener("abort", onAbort))
+    // POSIX: the group outlives its leader; reap what the CLI left running — but only after the
+    // exit is reported (stderr drained or the grace passed), or the reap would kill a descendant
+    // before its last stderr text arrives. (On Windows the tree is keyed by the dead parent's pid,
+    // so there is nothing left to address.)
+    const reapGroup = () => {
+      if (IS_WINDOWS || treeKilled || !child.pid) return
+      treeKilled = true
+      try {
+        process.kill(-child.pid, "SIGTERM")
+      } catch {}
+    }
     // The exit is reported once stderr has closed (or after a short grace), not the moment the
     // process ends: callers read stderr on exit (the "No conversation found" resume fallback), and
     // the last chunk can still be in the pipe when "exit" fires.
@@ -78,6 +79,7 @@ export function treeSpawner(opts: TreeSpawnerOptions = {}): (options: SpawnOptio
         if (reported) return
         if (timer) clearTimeout(timer)
         reported = { code, signal }
+        reapGroup()
         exits.emit("exit", code, signal)
       }
       if (stderrClosed) return report()

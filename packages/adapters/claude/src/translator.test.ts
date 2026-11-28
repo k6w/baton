@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { AgentEvent, EventType } from "@batonsh/protocol"
 import { DEFAULT_PERMISSION_OPTIONS, parseEventData } from "@batonsh/protocol"
-import { ClaudeTranslator } from "./translator.ts"
+import { ClaudeTranslator, formatReset } from "./translator.ts"
 
 type Ev<T extends EventType> = Extract<AgentEvent, { type: T }>
 
@@ -290,12 +290,45 @@ describe("quota and error results", () => {
     expect(e.type).toBe("error")
     expect(() => parseEventData("error", e.data)).not.toThrow()
     expect(e.data.message).toContain("usage limit")
-    expect(e.data.message).toContain(new Date(1_800_000_000_000).toISOString())
+    expect(e.data.message).toContain("resets 2027-01-15 08:00 UTC")
     expect(isQuotaError(e.data.message)).toBe(true)
     expect(JSON.parse(e.data.detail ?? "{}")).toEqual({ kind: "quota", rateLimitType: "five_hour", resetsAt: 1_800_000_000 })
     // repeats of the same rejection are reported once; a new window is reported again
     expect(tr.handle(rl({ status: "rejected", rateLimitType: "five_hour", resetsAt: 1_800_000_000 }))).toEqual([])
     expect(tr.handle(rl({ status: "rejected", rateLimitType: "seven_day", resetsAt: 1_800_500_000 }))).toHaveLength(1)
+  })
+
+  test("a rejected window covered by extra usage is a warning, not a quota error", () => {
+    for (const cover of [{ isUsingOverage: true }, { overageInUse: true }, { overageStatus: "allowed" }, { overageStatus: "allowed_warning" }]) {
+      const tr = new ClaudeTranslator({ cwd: "/w" })
+      const ev = tr.handle(rl({ status: "rejected", rateLimitType: "five_hour", resetsAt: 1_800_000_000, ...cover }))
+      expect(ev).toHaveLength(1)
+      const e = ev[0] as Ev<"log">
+      expect(e.type).toBe("log")
+      expect(e.data.level).toBe("warn")
+      expect(e.data.message).toContain("extra usage")
+      expect(e.data.message).toContain("2027-01-15 08:00 UTC")
+      expect(isQuotaError(e.data.message)).toBe(false)
+    }
+  })
+
+  test("a rejection whose overage is also rejected (or is the overage window) is a quota error", () => {
+    for (const info of [
+      { status: "rejected", rateLimitType: "five_hour", overageStatus: "rejected", isUsingOverage: false },
+      { status: "rejected", rateLimitType: "overage", overageStatus: "allowed" },
+    ]) {
+      const ev = new ClaudeTranslator({ cwd: "/w" }).handle(rl(info))
+      expect(ev).toHaveLength(1)
+      expect(ev[0]!.type).toBe("error")
+      expect(isQuotaError((ev[0] as Ev<"error">).data.message)).toBe(true)
+    }
+  })
+
+  test("formatReset is human readable with a relative hint", () => {
+    const now = 1_800_000_000_000
+    expect(formatReset(1_800_000_000, now)).toBe("2027-01-15 08:00 UTC")
+    expect(formatReset(1_800_000_000 + 7500, now)).toBe("2027-01-15 10:05 UTC (in 2h 5m)")
+    expect(formatReset(1_800_000_000 + 3 * 86400 + 3600, now)).toContain("(in 3d 1h)")
   })
 
   test("allowed rate limits are not errors; a warning is logged", () => {

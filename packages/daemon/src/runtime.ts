@@ -426,6 +426,11 @@ export class Runtime {
       }
       detected = await this.registry.detect(adapterId)
     }
+    // a read-only role's instructions say "never edit": write access on top would contradict them
+    if (params.access === "write" && role?.access === "read-only")
+      throw new Error(
+        `role "${role.name}" is read-only (its instructions forbid edits) — drop access: "write", or give a writing role (or no role) with instructions for this work`,
+      )
     const access = params.access ?? role?.access ?? "write"
     const baseApproval = params.approval ?? profile?.approval ?? (params.isOrchestrator ? this.config.orchestrator.approval : this.config.defaults.approval)
     const approval = capApproval(effectiveApproval(baseApproval, this.autonomy), access)
@@ -439,7 +444,12 @@ export class Runtime {
     const catalog = this.skills()
     const wanted = [...new Set([...(role?.skills ?? []), ...(params.skills ?? [])].map((x) => x.toLowerCase()))]
     const skills = wanted.filter((x) => catalog.has(x))
-    const missingSkills = wanted.filter((x) => !catalog.has(x))
+    // only worth a warning when skills are on; a role's skills are often built-in ones, so with
+    // built-ins switched off their absence is expected (only the ones asked for by name are reported)
+    const asked = new Set((params.skills ?? []).map((x) => x.toLowerCase()))
+    const missingSkills = !this.config.features.skills
+      ? []
+      : wanted.filter((x) => !catalog.has(x) && (asked.has(x) || this.config.skills.builtin))
     const acceptance = this.config.features.acceptance ? params.acceptance?.trim() || role?.acceptance?.trim() || undefined : undefined
     const info: AgentInfo = {
       agentId,

@@ -43,7 +43,7 @@ markers in its worktree and fixes them), then merge it.
 2. **Plan, then delegate with a real brief.** A worker only knows what you tell it. Every spawn gets:
    - \`task\`: the objective in one or two sentences, the context it can't guess (where things are, what was tried),
      and what to report back;
-   - {{#roles}}\`role\` when one fits (tester, debugger, frontend, docs, security, researcher, refactorer, reviewer, or the
+   - {{#roles}}\`role\` when one fits (tester, debugger, frontend, docs, security, researcher, refactorer, reviewer, visual-qa for screenshots of a UI, or the
      project's own), {{/roles}}\`files\` it owns, {{#acceptance}}an \`acceptance\` command that proves it is done, {{/acceptance}}a 2–3 word \`label\`;
    - \`instructions\` only for what is specific to this worker{{#skills}}; \`skills\` when one covers the work{{/skills}}.
    Example: spawn_agent({{#roles}}role: "tester", {{/roles}}label: "auth tests", files: ["test/auth/**"], {{#acceptance}}acceptance: "bun test test/auth",{{/acceptance}}

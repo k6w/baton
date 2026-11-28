@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { addNote, BatonConfig, loadRoles, loadSkills, notesBlock, readNotes, readSkill, searchNotes } from "@batonsh/kernel"
-import type { AdapterContext, AgentAdapter, AgentEvent, AgentSession, SessionConfig } from "@batonsh/protocol"
+import type { AdapterContext, AgentAdapter, AgentEvent, AgentSession, BatonEvent, SessionConfig } from "@batonsh/protocol"
 import { buildMcpServer } from "./mcp.ts"
 import { applyFeatures, loadPlaybook } from "./playbooks.ts"
 import { PolicyEngine } from "./policy.ts"
@@ -227,6 +227,30 @@ describe("spawning with a spec", () => {
     expect(sp).toContain("- design-taste: ")
     expect(info).toMatchObject({ role: "visual-qa", access: "read-only", skills: ["visual-qa", "design-taste"] })
     expect(fake("qa").cfg.approval).toBe("ask")
+  })
+
+  test("explicit write access on a read-only role is an error, not silently mixed; read-only or no access is fine", async () => {
+    const { rt } = setup()
+    await expect(rt.spawn({ adapter: "fake", name: "sec", role: "security", access: "write" })).rejects.toThrow(/role "security" is read-only/)
+    expect(rt.findAgent("sec")).toBeUndefined()
+    expect((await rt.spawn({ adapter: "fake", name: "sec2", role: "security", access: "read-only" })).access).toBe("read-only")
+    expect((await rt.spawn({ adapter: "fake", name: "t", role: "tester", access: "write" })).access).toBeUndefined()
+  })
+
+  test("a role's skills missing because built-in skills are off aren't reported; skills asked for by name are", async () => {
+    const warnings = (rt: Runtime) =>
+      rt.store
+        .query({ runId: rt.runId, types: ["log"] })
+        .map((e) => (e as BatonEvent<"log">).data.message)
+        .filter((m) => m.includes("unknown skills"))
+    const off = setup({ skills: { builtin: false } }).rt
+    await off.spawn({ adapter: "fake", name: "qa", role: "visual-qa" })
+    expect(warnings(off)).toEqual([])
+    await off.spawn({ adapter: "fake", name: "qa2", role: "visual-qa", skills: ["nope"] })
+    expect(warnings(off)).toEqual([expect.stringContaining("unknown skills: nope")])
+    const none = setup({ features: { notes: true, skills: false } }).rt
+    await none.spawn({ adapter: "fake", name: "qa", role: "visual-qa", skills: ["nope"] })
+    expect(warnings(none)).toEqual([])
   })
 
   test("a role supplies the adapter, and files are claimed for the worker", async () => {

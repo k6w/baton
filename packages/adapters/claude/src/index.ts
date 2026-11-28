@@ -17,6 +17,7 @@ import {
 import type { AgentAdapter, AgentEvent, AgentSession, DetectResult, PermissionOptionKind, PromptInput, SessionConfig } from "@batonsh/protocol"
 import { AsyncQueue, DEFAULT_PERMISSION_OPTIONS, deferred, defineAdapter, newId, parseVersion, runCapture } from "@batonsh/protocol"
 import { baseOptions, buildEnv, permissionModeFor, resolveBinary } from "./options.ts"
+import { treeSpawner } from "./spawn.ts"
 import { ClaudeTranslator } from "./translator.ts"
 
 export { baseOptions, buildEnv, permissionModeFor } from "./options.ts"
@@ -224,9 +225,12 @@ async function start(cfg: SessionConfig, ctx: AdapterContextLike): Promise<Agent
       abortController: abort,
       canUseTool,
       hooks: { ...(base.hooks ?? {}), PreToolUse: [...(base.hooks?.PreToolUse ?? []), { matcher: "Write|Edit|MultiEdit", hooks: [snapshotHook] }] },
-      stderr: (data) => {
-        for (const line of data.split("\n")) if (line.trim()) ctx.log("debug", `claude stderr: ${line}`)
-      },
+      // kills the CLI's whole process tree (shells, dev servers, stdio MCP servers) on stop
+      spawnClaudeCodeProcess: treeSpawner({
+        stderr: (data) => {
+          for (const line of data.split("\n")) if (line.trim()) ctx.log("debug", `claude stderr: ${line}`)
+        },
+      }),
     },
   })
 

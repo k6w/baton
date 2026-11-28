@@ -84,6 +84,8 @@ export interface AgentRuntime {
   acceptanceTries?: number
   busy: boolean
   closing: boolean
+  /** Aborts an adapter.start still in flight (kill() during start). */
+  startAbort?: AbortController
   budgetWarned: boolean
   /** Per-agent budget exceeded: no new prompts until the budget is raised. */
   budgetStopped?: boolean
@@ -528,8 +530,10 @@ export class Runtime {
     }
 
     const ac = new AbortController()
+    rt.startAbort = ac
+    let session: AgentSession
     try {
-      rt.session = await adapter.start(
+      session = await adapter.start(
         {
           agentId,
           name,
@@ -562,14 +566,25 @@ export class Runtime {
         },
       )
     } catch (e) {
+      rt.startAbort = undefined
       rt.earlyAnswers = undefined
       const message = e instanceof Error ? e.message : String(e)
+      // killed while starting (the abort may be why start failed): kill() already reported the exit
+      if (rt.closing) throw new Error(`${name} was stopped while starting`)
       this.emit({ type: "error", data: { message: `failed to start ${name}: ${message}`, fatal: true } }, agentId)
       rt.closing = true
       this.emit({ type: "agent.exited", data: { code: null, reason: message } }, agentId)
       await this.onExited(rt, message)
       throw new Error(`failed to start ${name}: ${message}`)
     }
+    rt.startAbort = undefined
+    if (rt.closing) {
+      // killed (or exited) while the adapter was starting: nobody else would ever close this session
+      rt.earlyAnswers = undefined
+      await Promise.race([session.close().catch(() => {}), new Promise((r) => setTimeout(r, 5000))])
+      throw new Error(`${name} was stopped while starting`)
+    }
+    rt.session = session
     // approvals answered while the adapter was starting: deliver them now that there is a session
     for (const a of rt.earlyAnswers?.splice(0) ?? []) await this.resolvePermission(agentId, a.requestId, a.optionId, a.by, a.who)
     rt.earlyAnswers = undefined
@@ -829,6 +844,7 @@ export class Runtime {
     const rt = this.agents.get(agentId)
     if (!rt || rt.closing) return
     rt.closing = true
+    rt.startAbort?.abort()
     try {
       await Promise.race([rt.session?.close(), new Promise((r) => setTimeout(r, 5000))])
     } catch {}

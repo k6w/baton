@@ -16,6 +16,8 @@ interface Fake {
   failPrompts: boolean
   approvals: string[]
   responses: (string | null)[]
+  closed: boolean
+  startAborted: boolean
 }
 
 function fakeAdapter(sessions: Map<string, Fake>): AgentAdapter {
@@ -38,8 +40,11 @@ function fakeAdapter(sessions: Map<string, Fake>): AgentAdapter {
       models: [],
     }),
     async start(cfg, ctx: AdapterContext): Promise<AgentSession> {
-      const f: Fake = { emit: ctx.emit, prompts: [], failPrompts: false, approvals: [cfg.approval], responses: [] }
+      const f: Fake = { emit: ctx.emit, prompts: [], failPrompts: false, approvals: [cfg.approval], responses: [], closed: false, startAborted: false }
       sessions.set(cfg.name, f)
+      ctx.signal?.addEventListener("abort", () => (f.startAborted = true), { once: true })
+      // a slow start (a CLI still booting) that ignores the abort signal
+      if (typeof cfg.options?.startDelayMs === "number") await Bun.sleep(cfg.options.startDelayMs)
       // like codex: an approval asked before start() has returned (the session doesn't exist yet)
       if (cfg.options?.askOnStart) {
         ctx.emit({
@@ -64,7 +69,9 @@ function fakeAdapter(sessions: Map<string, Fake>): AgentAdapter {
           f.approvals.push(mode)
         },
         resumeId: () => undefined,
-        async close() {},
+        async close() {
+          f.closed = true
+        },
       }
     },
   }
@@ -91,6 +98,20 @@ function endTurn(f: Fake, text = "done") {
 }
 
 describe("runtime lifecycle", () => {
+  test("killing an agent while its adapter is still starting closes the session once start returns", async () => {
+    const { rt, fake } = setup()
+    const spawning = rt.spawn({ adapter: "fake", name: "slow", options: { startDelayMs: 50 } })
+    const caught = spawning.catch((e) => e as Error)
+    await Bun.sleep(10)
+    const id = [...rt.agents.values()].find((a) => a.info.name === "slow")?.info.agentId as string
+    await rt.kill(id)
+    expect(fake("slow").startAborted).toBe(true)
+    expect((await caught).message).toContain("stopped while starting")
+    expect(fake("slow").closed).toBe(true)
+    expect(rt.agents.get(id)?.session).toBeUndefined()
+    expect(rt.findAgent("slow")).toBeUndefined()
+  })
+
   test("a crashed worker reports a failed result to its dispatcher and fails its task", async () => {
     const { rt, fake } = setup()
     const lead = await rt.spawn({ adapter: "fake", isOrchestrator: true })

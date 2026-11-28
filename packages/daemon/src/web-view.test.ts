@@ -123,6 +123,28 @@ describe("the view", () => {
     expect(Object.keys(buildView(st, { sent: new Map() }).feeds).sort()).toEqual(["o", "w"])
   })
 
+  test("pending messages: in the view until delivered, then a prompt in that agent's feed", () => {
+    const { store, st, id } = run()
+    const pend = (agentId: string, inputId: string, text: string, mode: "steer" | "queue") =>
+      store.append(id, { type: "input.pending", data: { inputId, text, mode, author: "sam" } }, { agentId })
+    pend("o", "i1", "steer it", "steer")
+    pend("o", "i2", "then this", "queue")
+    pend("o", "i3", "and this", "queue")
+    pend("w", "i4", "use tabs", "queue")
+    let v = buildView(st)
+    expect(v.pending.map((p) => [p.id, p.mode, p.order, p.held, p.to, p.from])).toEqual([
+      ["i1", "steer", undefined, false, undefined, "sam"],
+      ["i2", "queue", 1, true, undefined, "sam"],
+      ["i3", "queue", 2, true, undefined, "sam"],
+      ["i4", "queue", 1, true, "codex-1", "sam"],
+    ])
+    store.append(id, { type: "input.cancelled", data: { inputId: "i3" } }, { agentId: "o" })
+    store.append(id, { type: "input.delivered", data: { inputId: "i4", via: "prompt" } }, { agentId: "w" })
+    v = buildView(st)
+    expect(v.pending.map((p) => p.id)).toEqual(["i1", "i2"])
+    expect(v.feeds.w?.at(-1)).toMatchObject({ k: "prompt", text: "use tabs", from: "sam" })
+  })
+
   test("agents, the lead and heartbeat-free bus", () => {
     const { store, st, id } = run()
     store.append(id, { type: "bus.message", data: { messageId: "b1", from: "o", to: "w", kind: "heartbeat", body: "♥", delivery: "queue" } })

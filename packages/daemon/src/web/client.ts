@@ -178,7 +178,8 @@ export function webClient(mdToHtml) {
   function act(path, body, ok) {
     return api(path, body).then(
       (r) => {
-        if (ok) toast(typeof ok === "function" ? ok(r) : ok)
+        const msg = typeof ok === "function" ? ok(r) : ok
+        if (msg) toast(msg)
         return r
       },
       (e) => {
@@ -554,7 +555,7 @@ export function webClient(mdToHtml) {
           h = `${who(it.ts)}<div class="msg md${long && !mo ? " clamp" : ""}">${md(it.text)}</div>${long ? `<button class="btn sm ghost more" type="button" data-toggle="${esc(mk)}" aria-expanded="${mo}">${mo ? "Show less" : "Show all"}</button>` : ""}`
         }
       } else if (it.k === "prompt") {
-        h = `<div class="prompt"><div class="ph"><b>${esc(it.from || "You")}</b>${owner && !owner.lead ? `→ ${esc(owner.name)}` : ""}${stamp(it.ts)}</div><div class="pt">${esc(it.text)}</div></div>`
+        h = `<div class="prompt"><div class="ph"><b>${esc(it.from && it.from !== (S.me || "web") ? it.from : "You")}</b>${owner && !owner.lead ? `→ ${esc(owner.name)}` : ""}${stamp(it.ts)}</div><div class="pt">${esc(it.text)}</div></div>`
         head = true
       } else if (it.k === "handoff") {
         h = handoff(it, it.to)
@@ -673,8 +674,37 @@ export function webClient(mdToHtml) {
       }),
     )
   }
+  /**
+   * What you said that this agent hasn't received yet (the lead's page also shows your @messages to
+   * others). Steering: it reads it at its next step. Queued: held until the turn ends, so it can
+   * still be edited or cancelled. Once delivered it is an ordinary prompt in the conversation.
+   */
+  function pendingFor(a) {
+    return (S.view.pending || []).filter((p) => p.agentId === a.id || (a.lead && p.to))
+  }
+  function pendingBubble(p, owner) {
+    const queued = p.mode === "queue"
+    const many = queued && (S.view.pending || []).filter((x) => x.agentId === p.agentId && x.held).length > 1
+    const who = p.from && p.from !== (S.me || "web") ? p.from : "You"
+    const to = p.to ? `<span class="to">→ ${esc(p.to)}</span>` : ""
+    const label = queued ? `Queued${many ? ` <span class="num">#${p.order}</span>` : ""}` : "Steering"
+    const reader = p.to || (owner?.lead ? "the lead" : owner?.name || "the agent")
+    const hint = queued ? `Sent when ${esc(reader)} finishes this turn` : `${esc(reader)} reads it at its next step`
+    return (
+      `<div class="prompt pending" data-mode="${queued ? "queue" : "steer"}">` +
+      `<div class="ph"><b>${esc(who)}</b>${to}<span class="pstate">${queued ? icon("wait", "xs") : icon("send", "xs")}${label}</span></div>` +
+      `<div class="pt">${esc(p.text)}</div>` +
+      `<div class="pa"><span class="hint">${hint}</span>` +
+      (p.held
+        ? `<button class="btn sm ghost" type="button" data-edit="${esc(p.id)}">Edit</button><button class="btn sm ghost" type="button" data-cancel="${esc(p.id)}" aria-label="Cancel queued message: ${esc(p.text.slice(0, 60))}">Cancel</button>`
+        : "") +
+      "</div></div>"
+    )
+  }
   function feedView(a) {
     const items = S.feeds[a.id] || []
+    const pend = pendingFor(a).map((p) => ({ k: `p:${p.id}:${p.mode}:${p.order || 0}:${p.text.length}`, h: `<div class="blk">${pendingBubble(p, a)}</div>` }))
+    if (!items.length && pend.length) return pend
     if (!items.length)
       return EMPTY(
         a.lead ? "lead" : "agents",
@@ -697,6 +727,8 @@ export function webClient(mdToHtml) {
           (a.status === "awaiting_approval" ? '<button class="btn sm" type="button" data-go="inbox">Open inbox</button>' : "") +
           "</div>",
       })
+    // not delivered yet: below everything that has happened, right above the composer
+    out.push(...pend)
     return out
   }
   const ORDER = { awaiting_approval: 0, error: 1, busy: 2, starting: 3, ready: 4, exited: 5 }
@@ -1336,7 +1368,8 @@ export function webClient(mdToHtml) {
     })
   }
   function submit(text) {
-    return act("/api/submit", { text: text }, (r) => r.output || `Sent to ${r.routedTo?.length ? r.routedTo.join(", ") : "the lead"}`)
+    // a message shows up as a pending bubble (then in the conversation): only commands need a toast
+    return act("/api/submit", { text: text }, (r) => r.output || (r.inputIds?.length ? "" : `Sent to ${r.routedTo?.length ? r.routedTo.join(", ") : "the lead"}`))
   }
   function dialog(opts) {
     const layer = $("layer")
@@ -1432,6 +1465,24 @@ export function webClient(mdToHtml) {
     }
     if (d.merge) return merge(d.merge)
     if (d.int) return act("/api/interrupt", { agentId: d.int }, "Interrupted")
+    if (d.cancel) {
+      t.disabled = true
+      return act("/api/cancel", { inputId: d.cancel }, "Message cancelled").then(() => (t.disabled = false))
+    }
+    if (d.edit) {
+      // back into the composer to change it: it leaves the queue, sending it again queues it again
+      const p = (S.view.pending || []).find((x) => x.id === d.edit)
+      if (!p) return
+      t.disabled = true
+      return act("/api/cancel", { inputId: p.id }).then((r) => {
+        t.disabled = false
+        if (!r) return
+        const a = S.route.name === "agent" ? agentById(S.route.id) : null
+        $("text").value = p.to && !(a && a.id === p.agentId) ? `@${p.to} ${p.text}` : p.text
+        grow()
+        $("text").focus()
+      })
+    }
     if (d.kill) return stopAgent(d.kill)
     if (d.cmd !== undefined) {
       if (d.cmd) $("text").value = d.cmd

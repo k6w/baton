@@ -206,6 +206,20 @@ kbd { font: 500 11px/1 var(--mono); color: var(--fg-muted); padding: 3px 5px; bo
 .prompt .ph b { color: var(--accent-text); font-weight: 650; }
 .prompt .ph time { margin-left: auto; color: var(--fg-faint); }
 .prompt .pt { white-space: pre-wrap; overflow-wrap: break-word; font-size: 14.5px; }
+/* not delivered yet: quieter than a sent prompt (no fill, dashed hairline), the marker says what happens next */
+.prompt.pending { margin: 10px 0 6px; background: transparent; box-shadow: inset 0 0 0 1px var(--border-2); outline: 1px dashed var(--border-3); outline-offset: -1px; }
+.prompt.pending .pt { color: var(--fg-2); }
+.prompt.pending .to { color: var(--fg-muted); white-space: nowrap; }
+.prompt.pending .pstate { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-weight: 600; font-size: 11.5px;
+  padding: 2px 8px 2px 7px; border-radius: 999px; }
+.prompt.pending .pstate .num { font-variant-numeric: tabular-nums; font-weight: 500; opacity: .85; }
+.prompt.pending[data-mode="queue"] .pstate { color: var(--caution-text); background: var(--caution-soft); box-shadow: inset 0 0 0 1px var(--caution-line); }
+.prompt.pending[data-mode="steer"] .pstate { color: var(--info); background: var(--info-soft); box-shadow: inset 0 0 0 1px var(--info-line); }
+.prompt.pending .pa { display: flex; align-items: center; gap: 4px; margin: 8px -6px -4px 0; min-width: 0; }
+.prompt.pending .pa .hint { flex: 1; min-width: 0; font-size: 12px; color: var(--fg-faint); text-wrap: pretty; }
+.prompt.pending .pa .btn { flex: none; }
+@media (pointer: coarse) { .prompt.pending .pa .btn { height: 40px; min-height: 40px; padding: 0 14px; } }
+@media (prefers-reduced-motion: no-preference) { .prompt.pending { animation: fade .18s var(--ease-out); } }
 .thought { margin: 4px 0; min-width: 0; }
 .thought > button { display: flex; align-items: center; gap: 6px; border: 0; background: none; color: var(--fg-muted); font-size: 12.5px; padding: 3px 0; min-height: var(--hit);
   width: 100%; max-width: 100%; min-width: 0; text-align: left; border-radius: var(--r-xs); }

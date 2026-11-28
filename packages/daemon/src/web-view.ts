@@ -397,8 +397,34 @@ export function buildView(s: RunState, opts: ViewOptions = {}) {
       .slice(-120)
       .map((m) => ({ id: m.messageId, from: name(m.from), to: name(m.to), kind: m.kind, h: parseBody(name(m.from), m.kind, clip(m.body, 4000)), ts: m.ts })),
     feeds,
+    pending: pendingOf(s, name),
     now: Date.now(),
   }
+}
+
+/**
+ * The user's messages no agent has received yet (input.pending … input.delivered), oldest first:
+ * the page shows them as pending bubbles; once delivered they are prompts in the feed.
+ * `order`: place in that agent's queue (queued ones only) · `held`: queued, so it can be cancelled.
+ */
+function pendingOf(s: RunState, name: (id: string) => string) {
+  const seen = new Map<string, number>()
+  return s.pending().map((p) => {
+    const held = p.mode === "queue"
+    const order = held ? (seen.get(p.agentId) ?? 0) + 1 : undefined
+    if (order) seen.set(p.agentId, order)
+    return {
+      id: p.inputId,
+      agentId: p.agentId,
+      to: p.agentId === s.orchestratorId ? undefined : name(p.agentId),
+      text: clip(p.text, MAX_TEXT),
+      mode: p.mode,
+      order,
+      held,
+      from: p.author,
+      ts: p.ts,
+    }
+  })
 }
 
 function agentOf(s: RunState, id: string) {

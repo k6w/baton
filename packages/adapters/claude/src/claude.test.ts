@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { chmodSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { AgentEvent, SessionConfig } from "@batonsh/protocol"
 import { contractSuite, LIVE, startHarness, tempWorkspace } from "../../testkit/src/index.ts"
 import { claudeAdapter } from "./index.ts"
+import { carrySession, projectSlug } from "./session.ts"
 
 describe("claude adapter contract", () => {
   contractSuite(claudeAdapter, { test, expect }, { model: "haiku" })
@@ -112,4 +113,93 @@ describe("claude adapter lifecycle (fake CLI)", () => {
     },
     20_000,
   )
+})
+
+describe("resume after the worktree moved", () => {
+  const ID = "0b9e3c7a-1111-4222-8333-944455556666"
+  const fake = join(import.meta.dir, "fixtures", "resume-fake.ts")
+
+  function setup(withTranscriptElsewhere: boolean) {
+    const config = tempWorkspace()
+    const cwd = tempWorkspace()
+    if (withTranscriptElsewhere) {
+      mkdirSync(join(config, "projects", "C--old-worktree"), { recursive: true })
+      writeFileSync(join(config, "projects", "C--old-worktree", `${ID}.jsonl`), '{"type":"user","sessionId":"x"}\n')
+    }
+    const argvLog = join(config, "argv.log")
+    const cfg = {
+      cwd,
+      approval: "ask" as const,
+      command: fake,
+      resumeId: ID,
+      env: { FAKE_DIALECT: "claude", CLAUDE_CONFIG_DIR: config, FAKE_ARGV_LOG: argvLog },
+    }
+    const argvs = () =>
+      readFileSync(argvLog, "utf8")
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as string[])
+    return { config, cwd, cfg, argvs }
+  }
+
+  test("carrySession copies the transcript into the new cwd's project folder, once", () => {
+    const { config, cwd } = setup(true)
+    const slug = projectSlug(cwd) as string
+    const copied = carrySession(ID, cwd, config)
+    expect(copied).toBe(join(config, "projects", slug, `${ID}.jsonl`))
+    expect(readFileSync(copied as string, "utf8")).toBe('{"type":"user","sessionId":"x"}\n')
+    expect(carrySession(ID, cwd, config)).toBeUndefined()
+    expect(carrySession("not-there", cwd, config)).toBeUndefined()
+    expect(carrySession("../../etc", cwd, config)).toBeUndefined()
+  })
+
+  test("projectSlug matches Claude Code's folder naming", () => {
+    const cwd = tempWorkspace()
+    expect(projectSlug(cwd)).toBe(realpathSync(cwd).replace(/[^a-zA-Z0-9]/g, "-"))
+  })
+
+  test("a transcript recorded under the old cwd is carried over and resumed", async () => {
+    const { cfg, argvs } = setup(true)
+    const h = await startHarness(claudeAdapter, cfg)
+    try {
+      expect(argvs()).toHaveLength(1)
+      expect(argvs()[0]).toContain(`--resume=${ID}`)
+      expect(h.session.resumeId()).toBe(ID)
+    } finally {
+      await h.close()
+    }
+  }, 30_000)
+
+  test("an unknown session falls back to a new session with a warning", async () => {
+    const { cfg, argvs } = setup(false)
+    const h = await startHarness(claudeAdapter, cfg)
+    try {
+      const runs = argvs()
+      expect(runs).toHaveLength(2)
+      expect(runs[0]).toContain(`--resume=${ID}`)
+      expect(runs[1]?.some((a) => a.startsWith("--resume"))).toBe(false)
+      expect(h.events.some((e) => e.type === "log" && e.data.level === "warn" && e.data.message.includes(ID))).toBe(true)
+      await h.session.prompt({ text: "ping" })
+      await h.waitTurn(10_000)
+      expect(h.ofType("turn.completed")[0]?.data.stopReason).toBe("end_turn")
+    } finally {
+      await h.close()
+    }
+  }, 30_000)
+
+  test("other start failures are not retried", async () => {
+    const { cfg, argvs } = setup(false)
+    const events: AgentEvent[] = []
+    await expect(
+      claudeAdapter.start(
+        { agentId: "a", name: "a", mcpServers: [], ...cfg, env: { ...cfg.env, FAKE_EXIT_ON_START: "3" }, resumeId: undefined } as unknown as SessionConfig,
+        {
+          emit: (e) => events.push(e),
+          log: () => {},
+          signal: new AbortController().signal,
+        },
+      ),
+    ).rejects.toThrow("failed to start")
+    expect(argvs()).toHaveLength(1)
+  }, 20_000)
 })

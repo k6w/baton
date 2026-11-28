@@ -52,6 +52,9 @@ export function buildEnv(
   for (const k of NESTED_SESSION_VARS) delete env[k]
   env.PATH = augmentedPath()
   env.CLAUDE_AGENT_SDK_CLIENT_APP = "baton"
+  // a worker must not attach to whatever IDE the user has open (diffs/diagnostics would go there);
+  // an explicit value in the user's environment or the agent's env still wins
+  if (env.CLAUDE_CODE_AUTO_CONNECT_IDE === undefined) env.CLAUDE_CODE_AUTO_CONNECT_IDE = "0"
   const p = cfg.provider
   if (p) {
     if (p.kind === "bedrock") {
@@ -108,6 +111,9 @@ export function baseOptions(cfg: SessionConfig, binary: string): Options {
     ...(cfg.resumeId ? { resume: cfg.resumeId } : {}),
     ...(cfg.args?.length ? { extraArgs: Object.fromEntries(argsToExtra(cfg.args)) } : {}),
     includePartialMessages: true,
+    // the CLI's own default and SDK 0.3's when omitted: workers obey CLAUDE.md,
+    // permission allowlists and hooks. Pinned so an SDK whose default is isolation can't drop them.
+    settingSources: ["user", "project", "local"],
     // `[agents.<name>.options]` passthrough: e.g. { forkSession: true, maxTurns: 50, effort: "high" }
     ...extra,
   }

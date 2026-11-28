@@ -48,6 +48,8 @@ export class ClaudeTranslator {
   /** Sent user messages not yet consumed by a turn: uuid → text, in send order. */
   private pending = new Map<string, string>()
   private interrupting = false
+  /** window|resetsAt of the last rejected rate_limit_event reported (dedupe). */
+  private rateLimitKey?: string
   private tools = new Map<string, ToolState>()
   /** Stream block index → BEP message id, for the message currently streaming. */
   private streamBlocks = new Map<number, { messageId: string; role: "assistant" | "thought" }>()
@@ -174,6 +176,8 @@ export class ClaudeTranslator {
         return typeof m.tool_use_id === "string" ? this.toolStarted(m.tool_use_id) : []
       case "command_lifecycle":
         return this.onLifecycle(m)
+      case "rate_limit_event":
+        return this.onRateLimit(m)
       default:
         return []
     }
@@ -198,6 +202,37 @@ export class ClaudeTranslator {
     // A queued send started executing while we thought we were idle (race with a result).
     if (m.state === "started" && !this.turn && this.pending.has(uuid)) return this.startTurn(uuid, this.pending.get(uuid) ?? "")
     return []
+  }
+
+  /**
+   * Subscription plan limits. A rejected window means requests fail until it resets: surface it
+   * as an error whose message contains "usage limit" (the daemon's quota check keys on that) and
+   * whose detail is JSON carrying the window and its reset time (epoch seconds).
+   */
+  private onRateLimit(m: Input): AgentEvent[] {
+    const info = (m.rate_limit_info ?? {}) as Input
+    const window = typeof info.rateLimitType === "string" ? info.rateLimitType : undefined
+    const resetsAt = typeof info.resetsAt === "number" ? info.resetsAt : undefined
+    if (info.status !== "rejected") {
+      this.rateLimitKey = undefined
+      const u = typeof info.utilization === "number" ? info.utilization : undefined
+      if (info.status === "allowed_warning" && u !== undefined)
+        return [{ type: "log", data: { level: "warn", message: `Claude usage at ${Math.round(u * 100)}%${window ? ` of the ${window} limit` : ""}` } }]
+      return []
+    }
+    // the CLI may repeat the event for every refused request; report each window/reset once
+    const key = `${window ?? ""}|${resetsAt ?? ""}`
+    if (key === this.rateLimitKey) return []
+    this.rateLimitKey = key
+    const when = resetsAt !== undefined ? new Date(resetsAt * 1000).toISOString() : undefined
+    const message = `Claude usage limit reached${window ? ` (${window.replace(/_/g, " ")} window)` : ""}${when ? `; resets at ${when}` : ""}`
+    const detail = JSON.stringify({
+      kind: "quota",
+      ...(window ? { rateLimitType: window } : {}),
+      ...(resetsAt !== undefined ? { resetsAt } : {}),
+      ...(typeof info.overageStatus === "string" ? { overageStatus: info.overageStatus } : {}),
+    })
+    return [{ type: "error", data: { message, detail } }]
   }
 
   private onSystem(m: Input): AgentEvent[] {
@@ -394,6 +429,11 @@ export class ClaudeTranslator {
     const out: AgentEvent[] = []
     const usage = this.usageFrom(m)
     if (usage) out.push({ type: "usage.updated", data: usage })
+    // Error results say why in errors[] (API/quota/startup failures). A stopped turn also ends
+    // as an error result; that is the expected outcome of an interrupt, not an error to show.
+    const errors = Array.isArray(m.errors) ? m.errors.filter((e): e is string => typeof e === "string" && e.trim() !== "") : []
+    if (m.is_error === true && errors.length && !this.interrupting)
+      out.push({ type: "error", data: { message: errors.join("\n"), detail: String(m.subtype ?? "error") } })
     if (!this.turn) {
       // A result with no turn we know of (e.g. a turn started by the CLI itself): still settle.
       this.pending.clear()

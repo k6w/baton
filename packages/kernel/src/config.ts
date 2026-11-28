@@ -167,8 +167,10 @@ export const BatonConfig = z.object({
       claude: z.boolean().default(true),
       /** Also offer your personal ~/.claude/skills. */
       claude_user: z.boolean().default(false),
+      /** Offer the skills that ship with Baton (design-taste, visual-qa, ui-evidence). */
+      builtin: z.boolean().default(true),
     })
-    .default({ dirs: [], claude: true, claude_user: false }),
+    .default({ dirs: [], claude: true, claude_user: false, builtin: true }),
   /**
    * Team features, each on its own switch. Off means the agents never hear of it: no tools, no
    * prompt text, and the matching spawn fields are ignored.

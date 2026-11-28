@@ -338,7 +338,9 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         break
       }
       case "approvals.allow":
-        void call(ui.client?.submit("/approve"), (r) => r.output && ui.toast(r.output))
+        // never approve blind: open the inbox on the oldest request (it sorts first) so you see what you allow
+        if (!ui.run.approvals.size) ui.toast("No approvals waiting")
+        else ui.setOverlay("inbox")
         break
       case "theme.pick":
         ui.setOverlay("theme")

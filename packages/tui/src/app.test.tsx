@@ -290,6 +290,13 @@ describe("TUI", () => {
     const order = (await m.frame()).split("\n").flatMap((l) => /(r-one|r-two|r-three):/.exec(l)?.[1] ?? [])
     m.t.mockInput.pressArrow("down")
     await m.frame()
+    // Enter never approves
+    m.t.mockInput.pressEnter()
+    await m.frame()
+    // (also outlasts the approve-key guard that follows any change to the list)
+    await Bun.sleep(350)
+    expect(waiting()).toContain(order[1])
+    expect(m.ui.overlay()).toBe("inbox")
     m.t.mockInput.pressKey("a")
     await until(() => !waiting().includes(order[1]))
     expect(waiting()).toContain(order[0])

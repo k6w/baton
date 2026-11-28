@@ -1,6 +1,6 @@
 /** Modal overlays: command palette, approvals inbox, help. */
 
-import { type AttentionItem, type AttentionKind, attentionItems } from "@batonsh/kernel"
+import { type AttentionItem, type AttentionKind, attentionItems, guardApprove, resolveSelection } from "@batonsh/kernel"
 import type { InputRenderable } from "@opentui/core"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import { createMemo, createSignal, For, type JSX, Show } from "solid-js"
@@ -171,16 +171,38 @@ export function attentionGlyph(kind: AttentionKind): { glyph: string; token: "wa
  */
 export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem) => void }) {
   const ui = useUi()
-  const [sel, setSel] = createSignal(0)
   const items = createMemo(() => {
     ui.version()
     return attentionItems(ui.run)
   })
-  const current = () => items()[Math.min(sel(), items().length - 1)]
-  const selClamped = () => Math.max(0, Math.min(sel(), items().length - 1))
+  // The selection follows the item, not the row: the list re-sorts on every event. It opens on the first item —
+  // the oldest approval when there is one (approvals sort first, oldest first).
+  const [selId, setSelId] = createSignal<string | undefined>(items()[0]?.id)
+  const idsOf = (its: AttentionItem[]) => its.map((i) => i.id).join(" ")
+  let lastIds = idsOf(items())
+  let lastIdx = 0
+  /** When the set or order of items last changed (approve keys wait a moment after that). */
+  let lastChange = 0
+  const selIndex = createMemo(() => {
+    const its = items()
+    const ids = idsOf(its)
+    if (ids !== lastIds) {
+      lastIds = ids
+      lastChange = Date.now()
+    }
+    lastIdx = resolveSelection(its, selId(), lastIdx)
+    return lastIdx
+  })
+  const current = () => items()[selIndex()]
+  const move = (d: 1 | -1) => {
+    const its = items()
+    if (its.length) setSelId(its[(selIndex() + d + its.length) % its.length]!.id)
+  }
   const respond = async (kind: "allow_once" | "allow_always" | "reject_once" | "reject_always") => {
     const it = current()
     if (it?.kind !== "approval" || !ui.client) return
+    // the row under the cursor just changed: an approve key may have been meant for something else (deny is instant)
+    if (kind.startsWith("allow") && !guardApprove(lastChange, Date.now())) return
     const p = ui.run.approvals.get(it.requestId!)
     if (!p) return
     const opt = p.options.find((o) => o.kind === kind) ?? p.options.find((o) => o.kind.startsWith(kind.split("_")[0]!))
@@ -193,19 +215,19 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     if (items().length <= 1 && ui.overlay() === "inbox") props.onClose()
   }
   useKeyboard((k) => {
-    const n = items().length
     const ks = keyString(k)
     const it = current()
     if (k.name === "escape") props.onClose()
-    else if (k.name === "down" || k.name === "j") setSel((s) => (n ? (s + 1) % n : 0))
-    else if (k.name === "up" || k.name === "k") setSel((s) => (n ? (s - 1 + n) % n : 0))
+    else if (k.name === "down" || k.name === "j") move(1)
+    else if (k.name === "up" || k.name === "k") move(-1)
     else if (!it) return
     else if (it.kind === "approval" && (ks === "a" || ks === "y")) void respond("allow_once")
     else if (it.kind === "approval" && ks === "shift+a") void respond("allow_always")
     else if (it.kind === "approval" && (ks === "d" || ks === "n")) void respond("reject_once")
     else if (it.kind === "approval" && ks === "shift+d") void respond("reject_always")
     else if (k.name === "return" || k.name === "enter") {
-      if (it.kind === "approval") void respond("allow_once")
+      // Enter never approves (too easy to press meaning something else): it only opens / jumps
+      if (it.kind === "approval") ui.toast("a allow · A always · d deny · D never")
       else {
         props.onClose()
         props.onJump(it)
@@ -243,7 +265,12 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     return lines
   })
   return (
-    <Modal title={`Inbox (${items().length})`} width={88} height={Math.max(24, Math.min(12, items().length) + detail().length + 4)} hint="↑↓ select · enter act · esc close">
+    <Modal
+      title={`Inbox (${items().length})`}
+      width={88}
+      height={Math.max(24, Math.min(12, items().length) + detail().length + 4)}
+      hint="↑↓ select · enter open · esc close"
+    >
       <Show when={items().length > 0} fallback={<Txt value={segs({ text: "All clear — nothing needs you right now.", fg: ui.theme().textMuted })} />}>
         <ListView
           items={items().map((it) => {
@@ -259,7 +286,7 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
               right: it.kind,
             }
           })}
-          selected={selClamped()}
+          selected={selIndex()}
           width={84}
           height={Math.min(12, Math.max(1, items().length))}
         />

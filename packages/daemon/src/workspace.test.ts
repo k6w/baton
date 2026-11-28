@@ -158,6 +158,28 @@ describe("WorkspaceManager", () => {
     expect(existsSync(join(again.path, "README.md"))).toBe(true)
   })
 
+  test("repositories an agent creates inside its worktree are left out of its changes", async () => {
+    const wm = new WorkspaceManager(root, cfg(), "run_nested1")
+    const ws = await wm.create("a1", "codex-1", "worktree")
+    await git(ws.path, ["init", "-q", "empty"]) // no commit: `add -A` used to fail outright
+    mkdirSync(join(ws.path, "vendor", "lib"), { recursive: true })
+    const lib = join(ws.path, "vendor", "lib")
+    await git(lib, ["init", "-q"])
+    writeFileSync(join(lib, "z.txt"), "z\n")
+    await git(lib, ["add", "z.txt"])
+    await git(lib, ["commit", "-q", "-m", "z"])
+    writeFileSync(join(ws.path, "new.ts"), "export {}\n")
+    const r = await wm.refresh("a1")
+    expect(r?.files.map((f) => f.path)).toEqual(["new.ts"])
+  })
+
+  test("a hung git call times out instead of blocking forever", async () => {
+    const started = Date.now()
+    const err = await git(root, ["-c", "alias.hang=!sleep 30", "hang"], { timeoutMs: 500, allowFail: true }).catch((e) => e as Error)
+    expect(String(err)).toContain("timed out")
+    expect(Date.now() - started).toBeLessThan(10_000)
+  })
+
   test("each worktree gets its own port block", async () => {
     const wm = new WorkspaceManager(root, cfg({ ports: 2, port_base: 5000 }), "run_x")
     await wm.create("a1", "codex-1", "worktree")

@@ -170,7 +170,7 @@ export class WorkspaceManager {
     const base = await snapshotCommit(this.projectRoot, `baton base for ${agentName}`, head, exclude)
     // a worktree folder deleted by hand stays registered ("missing but already registered worktree")
     await git(this.projectRoot, ["worktree", "prune"], { allowFail: true })
-    if (head) await git(this.projectRoot, ["worktree", "add", "-q", "-b", branch, wtRoot, head])
+    if (head) await git(this.projectRoot, ["worktree", "add", "-q", "-b", branch, wtRoot, head], { timeoutMs: 600_000 }) // checks out every file
     else await git(this.projectRoot, ["worktree", "add", "-q", "--orphan", "-b", branch, wtRoot])
     await checkoutPaths(wtRoot, base, await rawChanges(this.projectRoot, head ?? (await emptyTree(this.projectRoot)), base))
     // the agent works in the project's subdirectory of the worktree (monorepo package etc.)

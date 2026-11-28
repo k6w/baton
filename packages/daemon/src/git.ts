@@ -7,6 +7,7 @@
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { IS_WINDOWS, killProcessTree } from "@batonsh/protocol"
 
 const IDENTITY = {
   GIT_AUTHOR_NAME: "baton",
@@ -21,7 +22,14 @@ export interface GitResult {
   stderr: string
 }
 
-export async function git(cwd: string, args: string[], opts: { env?: Record<string, string>; input?: string; allowFail?: boolean } = {}): Promise<GitResult> {
+/** Longest a single git call may take: one hung call (a lock, a stuck hook) must not block the merge queue forever. */
+export const GIT_TIMEOUT_MS = 60_000
+
+export async function git(
+  cwd: string,
+  args: string[],
+  opts: { env?: Record<string, string>; input?: string; allowFail?: boolean; timeoutMs?: number } = {},
+): Promise<GitResult> {
   // byte-exact copies: no CRLF conversion (core.autocrlf=true is common on Windows) when Baton
   // snapshots the project, fills a worktree or merges back
   const proc = Bun.spawn(["git", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", ...args], {
@@ -31,9 +39,21 @@ export async function git(cwd: string, args: string[], opts: { env?: Record<stri
     stdin: opts.input !== undefined ? new TextEncoder().encode(opts.input) : "ignore",
     stdout: "pipe",
     stderr: "pipe",
+    // own process group: a timeout kills git and whatever it started (hooks, helpers)
+    detached: !IS_WINDOWS,
   })
-  const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
+  const timeoutMs = opts.timeoutMs ?? GIT_TIMEOUT_MS
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    killProcessTree(proc.pid, "SIGKILL", proc)
+  }, timeoutMs)
+  const output = Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
   const code = await proc.exited
+  clearTimeout(timer)
+  // killed: a surviving grandchild may still hold the pipes — don't wait on it
+  const [stdout, stderr] = timedOut ? await Promise.race([output, Bun.sleep(1000).then((): [string, string] => ["", ""])]) : await output
+  if (timedOut) throw new Error(`git ${args.join(" ")} timed out after ${Math.round(timeoutMs / 1000)}s`)
   if (code !== 0 && !opts.allowFail) throw new Error(`git ${args.join(" ")} failed (${code}): ${stderr.trim() || stdout.trim()}`)
   return { code, stdout, stderr }
 }
@@ -67,11 +87,27 @@ export async function snapshotTree(cwd: string, exclude: string[] = []): Promise
     // explicitly, but only where they aren't ignored already (git rejects pathspecs for ignored paths)
     const needed: string[] = []
     for (const e of exclude) if ((await git(cwd, ["check-ignore", "-q", e], { allowFail: true })).code !== 0) needed.push(e)
-    await git(cwd, ["add", "-A", "--", ".", ...needed.map((e) => `:(exclude)${e}`), ...CACHE_PATHSPECS], { env })
+    const nested = (await untrackedRepos(cwd, env)).map((p) => `:(exclude,literal)${p}`)
+    // reads (hashes) every changed file: a big tree may legitimately take longer than one git call usually does
+    await git(cwd, ["add", "-A", "--", ".", ...needed.map((e) => `:(exclude)${e}`), ...nested, ...CACHE_PATHSPECS], { env, timeoutMs: 600_000 })
     return (await git(cwd, ["write-tree"], { env })).stdout.trim()
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+}
+
+/**
+ * Untracked git repositories inside `cwd` (an agent ran `git init` / `git clone` there), relative
+ * to `cwd`. `add -A` would record them as gitlinks — or fail outright for one without a commit.
+ * `git ls-files -o` lists a nested repository as a single "dir/" entry instead of its files.
+ */
+async function untrackedRepos(cwd: string, env: Record<string, string>): Promise<string[]> {
+  const r = await git(cwd, ["ls-files", "-o", "--exclude-standard", "-z", "--", ".", ...CACHE_PATHSPECS], { env, allowFail: true, timeoutMs: 600_000 })
+  if (r.code !== 0) return []
+  return r.stdout
+    .split("\0")
+    .filter((p) => p.endsWith("/"))
+    .map((p) => p.replace(/\/+$/, ""))
 }
 
 export async function commitTree(cwd: string, tree: string, parents: string[], message: string, env?: Record<string, string>): Promise<string> {

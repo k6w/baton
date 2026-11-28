@@ -141,6 +141,7 @@ export class ClaudeTranslator {
     detail?: string,
   ): AgentEvent[] {
     const known = toolUseId ? this.tools.get(toolUseId) : undefined
+    const command = typeof input.command === "string" ? input.command : undefined
     return [
       {
         type: "permission.requested",
@@ -150,6 +151,7 @@ export class ClaudeTranslator {
           title: known?.title ?? toolTitle(toolName, input, this.opts.cwd),
           kind: known?.kind ?? toolKind(toolName),
           ...(detail ? { detail } : {}),
+          ...(command !== undefined ? { command, cwd: this.opts.cwd } : {}),
           options,
         },
       },

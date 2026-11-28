@@ -85,6 +85,9 @@ export interface PendingApproval {
   title: string
   kind?: ToolKind
   detail?: string
+  /** Full command text being approved (title may be cut). */
+  command?: string
+  cwd?: string
   options: PermissionOption[]
   ts: number
 }

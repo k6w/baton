@@ -61,6 +61,15 @@ function oneLine(s: string, max = 80): string {
   return t.length > max ? `${t.slice(0, max - 1)}…` : t
 }
 
+/** A command's first non-blank line, cut to `max`; anything hidden is announced so a harmless-looking title
+ *  can't pass for the whole command. */
+export function commandLine(s: string, max = 100): string {
+  const lines = s.split("\n").filter((l) => l.trim().length > 0)
+  const t = (lines[0] ?? "").trim()
+  const more = lines.length > 1 ? ` (+${lines.length - 1} line${lines.length === 2 ? "" : "s"})` : ""
+  return t.length > max ? `${t.slice(0, max - 1)}…(+${t.length - (max - 1)} chars)${more}` : `${t}${more}`
+}
+
 /** "mcp__baton__send_message" → "baton - send_message (MCP)" (Claude Code's own rendering). */
 function mcpLabel(name: string): string {
   const parts = name.split("__")
@@ -80,7 +89,7 @@ export function toolTitle(name: string, input: Input, cwd: string): string {
     case "NotebookEdit":
       return `NotebookEdit(${path})`
     case "Bash":
-      return `Bash(${oneLine(str(input.command) ?? "", 100)})`
+      return `Bash(${commandLine(str(input.command) ?? "")})`
     case "Glob":
       return `Glob(${str(input.pattern) ?? ""}${input.path ? ` in ${path}` : ""})`
     case "Grep":

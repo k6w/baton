@@ -220,6 +220,11 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     if (it.detail) for (const l of wrap(it.detail, 82).slice(0, 5)) lines.push([{ text: l, fg: t.textMuted }])
     if (it.kind === "approval") {
       const p = ui.run.approvals.get(it.requestId!)
+      // the whole command, every line: the title is cut, and what you approve must be what runs
+      if (p?.command !== undefined) {
+        for (const l of p.command.split("\n").flatMap((x) => wrap(x, 80))) lines.push([{ text: `  ${l}`, fg: t.text }])
+        if (p.cwd) lines.push([{ text: `in ${p.cwd}`, fg: t.textMuted }])
+      }
       if (p) lines.push([{ text: `options: ${p.options.map((o) => o.name).join(" · ")}`, fg: t.textSubtle }])
     }
     const hint: Partial<Record<AttentionKind, string>> = {
@@ -238,7 +243,7 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     return lines
   })
   return (
-    <Modal title={`Inbox (${items().length})`} width={88} height={24} hint="↑↓ select · enter act · esc close">
+    <Modal title={`Inbox (${items().length})`} width={88} height={Math.max(24, Math.min(12, items().length) + detail().length + 4)} hint="↑↓ select · enter act · esc close">
       <Show when={items().length > 0} fallback={<Txt value={segs({ text: "All clear — nothing needs you right now.", fg: ui.theme().textMuted })} />}>
         <ListView
           items={items().map((it) => {

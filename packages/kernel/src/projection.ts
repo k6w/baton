@@ -369,6 +369,8 @@ export class RunState {
             title: e.data.title,
             kind: e.data.kind,
             detail: e.data.detail,
+            ...(e.data.command !== undefined ? { command: e.data.command } : {}),
+            ...(e.data.cwd !== undefined ? { cwd: e.data.cwd } : {}),
             options: e.data.options,
             ts: e.ts,
           })

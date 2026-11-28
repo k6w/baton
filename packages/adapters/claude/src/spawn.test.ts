@@ -91,4 +91,44 @@ describe("treeSpawner", () => {
     await exited
     await until(() => !alive(gc), 5_000)
   }, 20_000)
+
+  test("exit is reported after stderr drains, so the last stderr text is seen on exit", async () => {
+    const dir = tempWorkspace()
+    const script = join(dir, "late-stderr.js")
+    // the CLI exits at once; a descendant sharing its stderr writes the error text 100 ms later
+    writeFileSync(
+      script,
+      `const { spawn } = require("node:child_process")
+spawn(process.execPath, ["-e", "setTimeout(() => process.stderr.write('No conversation found with session ID: x'), 100)"], { stdio: ["ignore", "ignore", "inherit"], detached: process.platform === "win32", windowsHide: true })
+process.exit(1)
+`,
+    )
+    const stderr: string[] = []
+    const p = treeSpawner({ stderr: (s) => stderr.push(s), stderrGraceMs: 3000 })({ command: process.execPath, args: [script], env: { ...process.env }, signal: new AbortController().signal })
+    expect(p.exitCode).toBeNull()
+    const seen = await new Promise<string>((r) => p.once("exit", () => r(stderr.join(""))))
+    expect(seen).toBe("No conversation found with session ID: x")
+    expect(p.exitCode).toBe(1)
+  }, 20_000)
+
+  test("exit is still reported when a descendant keeps stderr open (grace period)", async () => {
+    const dir = tempWorkspace()
+    const script = join(dir, "held-stderr.js")
+    writeFileSync(
+      script,
+      `const { spawn } = require("node:child_process")
+const c = spawn(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], { stdio: ["ignore", "ignore", "inherit"], detached: process.platform === "win32", windowsHide: true })
+require("node:fs").writeFileSync(${JSON.stringify(join(dir, "held.pid"))}, String(c.pid))
+process.exit(0)
+`,
+    )
+    const p = treeSpawner()({ command: process.execPath, args: [script], env: { ...process.env }, signal: new AbortController().signal })
+    const t0 = Date.now()
+    const code = await new Promise((r) => p.once("exit", (c) => r(c)))
+    expect(code).toBe(0)
+    expect(Date.now() - t0).toBeLessThan(3000)
+    try {
+      process.kill(Number(readFileSync(join(dir, "held.pid"), "utf8")), "SIGKILL")
+    } catch {}
+  }, 20_000)
 })

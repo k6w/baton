@@ -241,11 +241,14 @@ export class WorkspaceManager {
     return ws
   }
 
-  /** Recompute the agent's changes (files, +/-) and refresh its snapshot commit. */
-  async refresh(agentId: string): Promise<Workspace | undefined> {
+  /**
+   * Recompute the agent's changes (files, +/-) and refresh its snapshot commit. `exact` skips the
+   * stat-data fast path (every file is re-hashed): for snapshots whose content gets merged.
+   */
+  async refresh(agentId: string, opts: { exact?: boolean } = {}): Promise<Workspace | undefined> {
     const ws = this.byAgent.get(agentId)
     if (ws?.mode !== "worktree" || !ws.base || !existsSync(ws.path)) return ws
-    const tree = await snapshotTree(ws.path, ws.exclude)
+    const tree = await snapshotTree(ws.path, ws.exclude, { seed: !opts.exact })
     // nothing changed since the last refresh (same tree, same base): its stats and commit still hold
     if (ws.snapshot && ws.tree === tree && snapshotBase.get(ws) === ws.base) return ws
     ws.files = await diffStat(ws.path, ws.base, tree)
@@ -311,7 +314,7 @@ export class WorkspaceManager {
   /** Queue a merge of the agent's changes into the project working tree. */
   merge(agentId: string, opts: MergeOptions = {}): Promise<MergeOutcome> {
     const run = async (): Promise<MergeOutcome> => {
-      const ws = await this.refresh(agentId)
+      const ws = await this.refresh(agentId, { exact: true })
       if (!ws) return { status: "failed", files: [], detail: "no workspace" }
       if (ws.mode !== "worktree" || !ws.base || !ws.snapshot || !ws.tree)
         return { status: "failed", files: [], detail: "agent works directly in the project (shared workspace) — nothing to merge" }
@@ -324,7 +327,7 @@ export class WorkspaceManager {
         opts.onStage?.("verifying")
         const r = await runShell(this.cfg.verify, ws.path, 900_000)
         if (r.code !== 0) return { status: "failed", files: ws.files, detail: `verify \`${this.cfg.verify}\` failed:\n${tail(r.output)}` }
-        const after = await snapshotTree(ws.path, ws.exclude)
+        const after = await snapshotTree(ws.path, ws.exclude, { seed: false })
         if (after !== tree) return { status: "failed", files: ws.files, detail: "workspace changed during verify (agent still editing?); retry the merge" }
       }
       const wtRoot = ws.root ?? ws.path
@@ -491,7 +494,7 @@ export class WorkspaceManager {
     if (this.cfg.cleanup === "never") return { kept: true, reason: "cleanup = never" }
     try {
       if (this.cfg.cleanup === "merged" && existsSync(ws.path) && ws.base) {
-        const tree = await snapshotTree(ws.path, ws.exclude)
+        const tree = await snapshotTree(ws.path, ws.exclude, { seed: false }) // deciding whether work may be thrown away
         hasChanges = (await diffStat(ws.path, ws.base, tree)).length > 0
       }
     } catch (e) {

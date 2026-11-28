@@ -209,7 +209,8 @@ export class ClaudeTranslator {
   /**
    * Subscription plan limits. A rejected window means requests fail until it resets: surface it
    * as an error whose message contains "usage limit" (the daemon's quota check keys on that) and
-   * whose detail is JSON carrying the window and its reset time (epoch seconds).
+   * whose detail is JSON carrying the window and its reset time (epoch seconds). When extra usage
+   * (overage) is covering the rejected window the session keeps working, so that is only a warning.
    */
   private onRateLimit(m: Input): AgentEvent[] {
     const info = (m.rate_limit_info ?? {}) as Input
@@ -222,12 +223,16 @@ export class ClaudeTranslator {
         return [{ type: "log", data: { level: "warn", message: `Claude usage at ${Math.round(u * 100)}%${window ? ` of the ${window} limit` : ""}` } }]
       return []
     }
+    const covered = window !== "overage" && overageCovers(info)
     // the CLI may repeat the event for every refused request; report each window/reset once
-    const key = `${window ?? ""}|${resetsAt ?? ""}`
+    const key = `${covered ? "overage" : "quota"}|${window ?? ""}|${resetsAt ?? ""}`
     if (key === this.rateLimitKey) return []
     this.rateLimitKey = key
-    const when = resetsAt !== undefined ? new Date(resetsAt * 1000).toISOString() : undefined
-    const message = `Claude usage limit reached${window ? ` (${window.replace(/_/g, " ")} window)` : ""}${when ? `; resets at ${when}` : ""}`
+    const label = window ? ` (${window.replace(/_/g, " ")} window)` : ""
+    const when = resetsAt !== undefined ? `; resets ${formatReset(resetsAt)}` : ""
+    if (covered)
+      return [{ type: "log", data: { level: "warn", message: `Claude plan limit reached${label}; continuing on extra usage${when}` } }]
+    const message = `Claude usage limit reached${label}${when}`
     const detail = JSON.stringify({
       kind: "quota",
       ...(window ? { rateLimitType: window } : {}),
@@ -515,4 +520,23 @@ function stopReason(m: Input): string {
     default:
       return "error"
   }
+}
+
+/** Extra usage is paying for requests the plan window rejected: the session keeps working. */
+function overageCovers(info: Record<string, unknown>): boolean {
+  if (info.isUsingOverage === true || info.overageInUse === true) return true
+  return info.overageStatus === "allowed" || info.overageStatus === "allowed_warning"
+}
+
+/** "2027-01-15 08:00 UTC (in 2h 5m)" for an epoch-seconds reset time. */
+export function formatReset(epochSeconds: number, now = Date.now()): string {
+  const d = new Date(epochSeconds * 1000)
+  const abs = `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`
+  const mins = Math.round((d.getTime() - now) / 60_000)
+  if (mins <= 0) return abs
+  const days = Math.floor(mins / 1440)
+  const h = Math.floor((mins % 1440) / 60)
+  const m = mins % 60
+  const rel = days > 0 ? `${days}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`
+  return `${abs} (in ${rel})`
 }

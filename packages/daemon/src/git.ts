@@ -22,8 +22,31 @@ export interface GitResult {
   stderr: string
 }
 
-/** Longest a single git call may take: one hung call (a lock, a stuck hook) must not block the merge queue forever. */
+/** Longest a single read-only git call may take: one hung call (a lock, a stuck hook) must not block the merge queue forever. */
 export const GIT_TIMEOUT_MS = 60_000
+/**
+ * Default for calls that write into a repository (working tree, index, refs). Killing one of those
+ * midway can half-apply a patch or leave index.lock behind, so they get a much longer leash.
+ */
+export const GIT_WRITE_TIMEOUT_MS = 600_000
+
+const WRITE_COMMANDS = new Set([
+  "add", "apply", "branch", "checkout", "checkout-index", "clean", "commit", "gc", "merge", "mv", "prune", "push",
+  "read-tree", "reset", "restore", "rm", "stash", "switch", "symbolic-ref", "tag", "update-index", "update-ref", "worktree",
+])
+
+/** Whether `git <args>` may modify a repository (its working tree, index or refs). */
+export function isGitWrite(args: string[]): boolean {
+  let cmd: string | undefined
+  for (let i = 0; i < args.length && cmd === undefined; i++) {
+    const a = args[i] as string
+    if (a === "-c" || a === "-C") i++ // global option with a value
+    else if (!a.startsWith("-")) cmd = a
+  }
+  if (!cmd || !WRITE_COMMANDS.has(cmd)) return false
+  if (cmd === "apply" && args.includes("--check")) return false
+  return true
+}
 
 export async function git(
   cwd: string,
@@ -42,7 +65,9 @@ export async function git(
     // own process group: a timeout kills git and whatever it started (hooks, helpers)
     detached: !IS_WINDOWS,
   })
-  const timeoutMs = opts.timeoutMs ?? GIT_TIMEOUT_MS
+  const write = isGitWrite(args)
+  const timeoutMs = opts.timeoutMs ?? (write ? GIT_WRITE_TIMEOUT_MS : GIT_TIMEOUT_MS)
+  const started = Date.now()
   let timedOut = false
   const timer = setTimeout(() => {
     timedOut = true
@@ -53,9 +78,32 @@ export async function git(
   clearTimeout(timer)
   // killed: a surviving grandchild may still hold the pipes — don't wait on it
   const [stdout, stderr] = timedOut ? await Promise.race([output, Bun.sleep(1000).then((): [string, string] => ["", ""])]) : await output
-  if (timedOut) throw new Error(`git ${args.join(" ")} timed out after ${Math.round(timeoutMs / 1000)}s`)
+  if (timedOut) {
+    const lock = write ? await strandedIndexLock(cwd, opts.env, started) : undefined
+    const note = lock ? `; it left ${lock} behind: make sure no other git process is running, then delete that file` : ""
+    throw new Error(`git ${args.join(" ")} timed out after ${Math.round(timeoutMs / 1000)}s${note}`)
+  }
   if (code !== 0 && !opts.allowFail) throw new Error(`git ${args.join(" ")} failed (${code}): ${stderr.trim() || stdout.trim()}`)
   return { code, stdout, stderr }
+}
+
+/** index.lock created since `since` (by the git call we just killed), if one is still there. */
+async function strandedIndexLock(cwd: string, env: Record<string, string> | undefined, since: number): Promise<string | undefined> {
+  try {
+    let lock: string | undefined
+    if (env?.GIT_INDEX_FILE) lock = `${env.GIT_INDEX_FILE}.lock`
+    else {
+      const r = Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-path", "index.lock"], {
+        windowsHide: true, cwd, stdout: "pipe", stderr: "ignore", stdin: "ignore", timeout: 5000,
+      })
+      lock = r.exitCode === 0 ? r.stdout.toString().trim() || undefined : undefined
+    }
+    if (!lock || !existsSync(lock)) return undefined
+    // mtime resolution is coarse on some filesystems: allow a little slack
+    return statSync(lock).mtimeMs >= since - 2000 ? lock : undefined
+  } catch {
+    return undefined
+  }
 }
 
 export async function isGitRepo(cwd: string): Promise<boolean> {
@@ -77,6 +125,12 @@ export async function headCommit(cwd: string): Promise<string | undefined> {
 export const CACHE_DIRS = ["node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".turbo", ".parcel-cache", ".gradle", ".venv"]
 const CACHE_PATHSPECS = [...CACHE_DIRS.map((d) => `:(exclude,glob)**/${d}/**`), ":(exclude,glob)**/.DS_Store"]
 
+/**
+ * `seed` (default on) takes the fast path: start from the repository index's stat data, so only
+ * changed files are re-hashed. It trusts that stat data, which a same-size edit with the original
+ * mtime restored can fool (ctime is not checked on Windows): pass seed:false where missing content
+ * is unacceptable (the snapshot a merge lands), keep the default for live watching.
+ */
 export async function snapshotTree(cwd: string, exclude: string[] = [], opts: { seed?: boolean } = {}): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), "baton-idx-"))
   const env = { GIT_INDEX_FILE: join(dir, "index") }
@@ -107,7 +161,12 @@ export async function snapshotTree(cwd: string, exclude: string[] = [], opts: { 
  * The copy keeps the original's mtime, so git's racy-entry detection decides exactly as it would on
  * the original (racily clean entries are smudged, i.e. re-read, when the copy is rewritten).
  */
+/** Repositories (by cwd) where the seeded reset failed or timed out: they always take the plain path. */
+const seedBroken = new Set<string>()
+const SEED_RESET_TIMEOUT_MS = 15_000
+
 export async function seedIndex(cwd: string, head: string, to: string): Promise<boolean> {
+  if (seedBroken.has(cwd)) return false
   try {
     const origins = await git(cwd, ["config", "--show-origin", "-z", "--get-all", "core.autocrlf"], { allowFail: true })
     // "origin\0value\0" per setting, last one wins; ours (`-c core.autocrlf=false`) is the "command line:" one
@@ -128,7 +187,12 @@ export async function seedIndex(cwd: string, head: string, to: string): Promise<
     // every path back to head's version (index-only entries go), keeping the stat data of entries that
     // already match. The pathspec form only rewrites the index: HEAD and ORIG_HEAD stay untouched.
     // (`read-tree -m` would refuse any entry that isn't up to date with the working tree.)
-    if ((await git(cwd, ["reset", "-q", head, "--", ":/"], { env, allowFail: true })).code !== 0) return fail(to)
+    const reset = await git(cwd, ["reset", "-q", head, "--", ":/"], { env, allowFail: true, timeoutMs: SEED_RESET_TIMEOUT_MS }).catch(() => undefined)
+    if (reset?.code !== 0) {
+      // failed or timed out (thrown): it will again — stop paying for the attempt in this repository
+      seedBroken.add(cwd)
+      return fail(to)
+    }
     return true
   } catch {
     return fail(to)
@@ -176,8 +240,15 @@ export interface FileStat {
  * numstat between two tree-ish objects. Binary files count as 1/1. Limited to (and paths relative
  * to) `cwd` when it is a subdirectory of the repository. NUL-separated, so any path name works.
  */
+/**
+ * Env for content diffs between two objects: an index with no entries. With the real index, git
+ * reads the *working-tree file* instead of a blob whose index entry looks stat-clean (a diff speed-up),
+ * so a same-size edit with its mtime restored would diff as unchanged against the old blob.
+ */
+const NO_INDEX = { GIT_INDEX_FILE: join(tmpdir(), `baton-no-index-${process.pid}-never-written`) }
+
 export async function diffStat(cwd: string, from: string, to: string): Promise<FileStat[]> {
-  const r = await git(cwd, ["diff-tree", "-r", "-z", "--numstat", "--no-renames", "--relative", from, to])
+  const r = await git(cwd, ["diff-tree", "-r", "-z", "--numstat", "--no-renames", "--relative", from, to], { env: NO_INDEX })
   const out: FileStat[] = []
   for (const rec of r.stdout.split("\0")) {
     const m = /^(\S+)\t(\S+)\t([\s\S]+)$/.exec(rec)
@@ -193,7 +264,7 @@ export async function diffStat(cwd: string, from: string, to: string): Promise<F
  * Pathspecs in `paths` are relative to `cwd`.
  */
 export async function diffPatch(cwd: string, from: string, to: string, paths: string[] = [], relative = false): Promise<string> {
-  return (await git(cwd, ["diff", "--binary", "--no-color", ...(relative ? ["--relative"] : []), from, to, "--", ...paths])).stdout
+  return (await git(cwd, ["diff", "--binary", "--no-color", ...(relative ? ["--relative"] : []), from, to, "--", ...paths], { env: NO_INDEX })).stdout
 }
 
 /** Location of `cwd` inside its repository: `prefix` ("" or "sub/dir/") and `cdup` ("" or "../../"). */

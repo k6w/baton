@@ -7,6 +7,7 @@
  * detached so it leads its own group), `taskkill /T /F` on Windows.
  */
 import { spawn } from "node:child_process"
+import { EventEmitter } from "node:events"
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk"
 import { IS_WINDOWS, killProcessTree } from "@batonsh/protocol"
 
@@ -17,6 +18,8 @@ export interface TreeSpawnerOptions {
   stderr?: (chunk: string) => void
   /** Overridable for tests. */
   killTree?: TreeKill
+  /** Longest to hold back the exit for stderr to drain (default 200 ms). */
+  stderrGraceMs?: number
 }
 
 export function treeSpawner(opts: TreeSpawnerOptions = {}): (options: SpawnOptions) => SpawnedProcess {
@@ -57,25 +60,65 @@ export function treeSpawner(opts: TreeSpawnerOptions = {}): (options: SpawnOptio
         } catch {}
       }
     })
-    return {
+    // The exit is reported once stderr has closed (or after a short grace), not the moment the
+    // process ends: callers read stderr on exit (the "No conversation found" resume fallback), and
+    // the last chunk can still be in the pipe when "exit" fires.
+    const exits = new EventEmitter()
+    exits.on("error", () => {})
+    let reported: { code: number | null; signal: NodeJS.Signals | null } | undefined
+    let stderrClosed = false
+    let onStderrClosed: (() => void) | undefined
+    child.stderr.once("close", () => {
+      stderrClosed = true
+      onStderrClosed?.()
+    })
+    child.once("exit", (code, signal) => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const report = () => {
+        if (reported) return
+        if (timer) clearTimeout(timer)
+        reported = { code, signal }
+        exits.emit("exit", code, signal)
+      }
+      if (stderrClosed) return report()
+      onStderrClosed = report
+      timer = setTimeout(report, opts.stderrGraceMs ?? 200)
+    })
+    child.on("error", (e) => exits.emit("error", e))
+    type Listener = (...args: never[]) => void
+    const routed = (event: string) => event === "exit" || event === "error"
+    const handle: SpawnedProcess = {
       stdin: child.stdin,
       stdout: child.stdout,
       get killed() {
         return child.killed || treeKilled
       },
       get exitCode() {
-        return child.exitCode
+        return reported ? reported.code : null
       },
       get signalCode() {
-        return child.signalCode
+        return reported ? reported.signal : null
       },
       kill(signal) {
         stopTree(signal)
         return true
       },
-      on: child.on.bind(child) as SpawnedProcess["on"],
-      once: child.once.bind(child) as SpawnedProcess["once"],
-      off: child.off.bind(child) as SpawnedProcess["off"],
-    }
+      on(event: string, listener: Listener) {
+        if (routed(event)) exits.on(event, listener as (...a: unknown[]) => void)
+        else child.on(event, listener as (...a: unknown[]) => void)
+        return handle
+      },
+      once(event: string, listener: Listener) {
+        if (routed(event)) exits.once(event, listener as (...a: unknown[]) => void)
+        else child.once(event, listener as (...a: unknown[]) => void)
+        return handle
+      },
+      off(event: string, listener: Listener) {
+        if (routed(event)) exits.off(event, listener as (...a: unknown[]) => void)
+        else child.off(event, listener as (...a: unknown[]) => void)
+        return handle
+      },
+    } as SpawnedProcess
+    return handle
   }
 }

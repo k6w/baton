@@ -76,6 +76,9 @@ export interface MergeOutcome {
 
 type Cfg = BatonConfig["workspace"]
 
+/** The base each workspace's current `snapshot` commit was made on (its parent). */
+const snapshotBase = new WeakMap<Workspace, string>()
+
 export function worktreeRoot(projectRoot: string, cfg: Cfg): string {
   if (cfg.dir) return cfg.dir
   const h = createHash("sha1").update(projectRoot).digest("hex").slice(0, 8)
@@ -243,8 +246,11 @@ export class WorkspaceManager {
     const ws = this.byAgent.get(agentId)
     if (ws?.mode !== "worktree" || !ws.base || !existsSync(ws.path)) return ws
     const tree = await snapshotTree(ws.path, ws.exclude)
+    // nothing changed since the last refresh (same tree, same base): its stats and commit still hold
+    if (ws.snapshot && ws.tree === tree && snapshotBase.get(ws) === ws.base) return ws
     ws.files = await diffStat(ws.path, ws.base, tree)
     ws.snapshot = await commitTree(ws.path, tree, [ws.base], `baton snapshot ${ws.agentName}`)
+    snapshotBase.set(ws, ws.base)
     ws.tree = tree
     if (ws.files.length) ws.merged = false
     return ws

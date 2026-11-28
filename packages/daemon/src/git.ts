@@ -4,7 +4,7 @@
  * touched; commits are created with commit-tree and a fixed identity, so this works even
  * when the user has no git identity configured.
  */
-import { mkdtempSync, rmSync } from "node:fs"
+import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync, utimesSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { IS_WINDOWS, killProcessTree } from "@batonsh/protocol"
@@ -77,12 +77,12 @@ export async function headCommit(cwd: string): Promise<string | undefined> {
 export const CACHE_DIRS = ["node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".turbo", ".parcel-cache", ".gradle", ".venv"]
 const CACHE_PATHSPECS = [...CACHE_DIRS.map((d) => `:(exclude,glob)**/${d}/**`), ":(exclude,glob)**/.DS_Store"]
 
-export async function snapshotTree(cwd: string, exclude: string[] = []): Promise<string> {
+export async function snapshotTree(cwd: string, exclude: string[] = [], opts: { seed?: boolean } = {}): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), "baton-idx-"))
   const env = { GIT_INDEX_FILE: join(dir, "index") }
   try {
     const head = await headCommit(cwd)
-    if (head) await git(cwd, ["read-tree", head], { env })
+    if (head && !(opts.seed !== false && (await seedIndex(cwd, head, env.GIT_INDEX_FILE)))) await git(cwd, ["read-tree", head], { env })
     // symlinked dependency dirs are files to git (".gitignore: node_modules/" won't match) — exclude them
     // explicitly, but only where they aren't ignored already (git rejects pathspecs for ignored paths)
     const needed: string[] = []
@@ -94,6 +94,50 @@ export async function snapshotTree(cwd: string, exclude: string[] = []): Promise
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+}
+
+/**
+ * Fill the temporary index at `to` with `head`'s tree *plus the stat data* of the repository's own
+ * index, so the `add -A` that follows only re-reads files that actually changed (instead of hashing
+ * the whole tree on every snapshot). The result is the same index `read-tree head` would give;
+ * false (nothing usable written) whenever that can't be guaranteed — the caller falls back to read-tree:
+ * - the index's clean/dirty verdicts were made under different conversion settings (core.autocrlf
+ *   in the user's config; snapshots run with it off), or with a split index;
+ * - entries that `add` would skip (assume-unchanged, skip-worktree / sparse checkout).
+ * The copy keeps the original's mtime, so git's racy-entry detection decides exactly as it would on
+ * the original (racily clean entries are smudged, i.e. re-read, when the copy is rewritten).
+ */
+export async function seedIndex(cwd: string, head: string, to: string): Promise<boolean> {
+  try {
+    const origins = await git(cwd, ["config", "--show-origin", "-z", "--get-all", "core.autocrlf"], { allowFail: true })
+    // "origin\0value\0" per setting, last one wins; ours (`-c core.autocrlf=false`) is the "command line:" one
+    const parts = origins.stdout.split("\0")
+    let autocrlf: string | undefined
+    for (let i = 0; i + 1 < parts.length; i += 2) if (!parts[i]?.startsWith("command line:")) autocrlf = parts[i + 1]?.trim().toLowerCase()
+    if (autocrlf !== undefined && !["false", "no", "off", "0"].includes(autocrlf)) return false
+    if ((await git(cwd, ["config", "--type=bool", "core.splitIndex"], { allowFail: true })).stdout.trim() === "true") return false
+    const index = (await git(cwd, ["rev-parse", "--path-format=absolute", "--git-path", "index"])).stdout.trim()
+    if (!index || !existsSync(index)) return false
+    const st = statSync(index)
+    copyFileSync(index, to)
+    utimesSync(to, st.atime, st.mtime)
+    const env = { GIT_INDEX_FILE: to }
+    // `ls-files -v` tags: lowercase = assume-unchanged, S = skip-worktree
+    const tags = (await git(cwd, ["ls-files", "-v", "-z"], { env })).stdout.split("\0")
+    if (tags.some((t) => /^(?:[a-z]|S) /.test(t))) return fail(to)
+    // every path back to head's version (index-only entries go), keeping the stat data of entries that
+    // already match. The pathspec form only rewrites the index: HEAD and ORIG_HEAD stay untouched.
+    // (`read-tree -m` would refuse any entry that isn't up to date with the working tree.)
+    if ((await git(cwd, ["reset", "-q", head, "--", ":/"], { env, allowFail: true })).code !== 0) return fail(to)
+    return true
+  } catch {
+    return fail(to)
+  }
+}
+
+function fail(index: string): false {
+  rmSync(index, { force: true })
+  return false
 }
 
 /**

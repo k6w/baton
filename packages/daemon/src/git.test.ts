@@ -1,0 +1,89 @@
+import { describe, expect, setDefaultTimeout, test } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { git, headCommit, seedIndex, snapshotTree } from "./git.ts"
+
+setDefaultTimeout(60_000)
+
+/** The seeded snapshot (real index's stat data) must give exactly the tree the plain read-tree one does. */
+async function same(cwd: string, exclude: string[] = []) {
+  const fast = await snapshotTree(cwd, exclude)
+  const plain = await snapshotTree(cwd, exclude, { seed: false })
+  expect(fast).toBe(plain)
+  return fast
+}
+
+async function seeds(cwd: string): Promise<boolean> {
+  const dir = mkdtempSync(join(tmpdir(), "baton-seed-"))
+  try {
+    return await seedIndex(cwd, (await headCommit(cwd)) as string, join(dir, "index"))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+describe("snapshotTree seeded from the repository's index", () => {
+  test("gives the same tree as a plain read-tree snapshot", async () => {
+    const d = mkdtempSync(join(tmpdir(), "baton-snap-"))
+    await git(d, ["init", "-q", "-b", "main"])
+    await git(d, ["config", "core.autocrlf", "false"]) // this repo's index is made with conversion off
+    mkdirSync(join(d, "pkg", "src"), { recursive: true })
+    for (const f of ["a.txt", "b.txt", "c.txt", "pkg/src/x.ts", "pkg/y.ts"]) writeFileSync(join(d, f), `${f}\n`)
+    writeFileSync(join(d, ".gitignore"), "ignored/\n")
+    await git(d, ["add", "-A"])
+    await git(d, ["commit", "-q", "-m", "init"])
+    await git(d, ["status", "--porcelain"]) // refresh the index's stat data
+    expect(await seeds(d)).toBe(true)
+    const clean = await same(d)
+    expect(clean).toBe((await git(d, ["rev-parse", "HEAD^{tree}"])).stdout.trim())
+
+    writeFileSync(join(d, "a.txt"), "a.txt changed\n") // modified, unstaged
+    writeFileSync(join(d, "b.txt"), "staged\n")
+    await git(d, ["add", "b.txt"])
+    writeFileSync(join(d, "b.txt"), "staged, then edited again\n") // staged ≠ worktree
+    writeFileSync(join(d, "staged-gone.txt"), "x\n")
+    await git(d, ["add", "staged-gone.txt"])
+    rmSync(join(d, "staged-gone.txt")) // staged new file, deleted again
+    writeFileSync(join(d, "ita.txt"), "intent\n")
+    await git(d, ["add", "-N", "ita.txt"]) // intent-to-add
+    rmSync(join(d, "c.txt")) // deleted tracked file
+    writeFileSync(join(d, "untracked.txt"), "u\n")
+    mkdirSync(join(d, "node_modules", "dep"), { recursive: true })
+    writeFileSync(join(d, "node_modules", "dep", "i.js"), "x")
+    mkdirSync(join(d, "ignored"), { recursive: true })
+    writeFileSync(join(d, "ignored", "i.txt"), "i\n")
+    await git(join(d, "pkg"), ["init", "-q", "nested"]) // a repository an agent created
+    writeFileSync(join(d, "pkg", "src", "x.ts"), "export const x = 2\n")
+    writeFileSync(join(d, "pkg", ".env"), "SECRET=1\n")
+    expect(await seeds(d)).toBe(true)
+    await same(d)
+    await same(join(d, "pkg"), [".env"]) // a project in a subdirectory of its repo, with an excluded copy
+    await same(d, ["pkg"])
+
+    // a staged change outside what the snapshot adds must not leak in (seeding resets every path to HEAD)
+    await git(d, ["add", "pkg/src/x.ts"])
+    await same(join(d, "pkg"), ["src"])
+
+    // entries `add` would skip: not seeded, same result
+    await git(d, ["update-index", "--assume-unchanged", "pkg/y.ts"])
+    writeFileSync(join(d, "pkg", "y.ts"), "changed behind git's back\n")
+    expect(await seeds(d)).toBe(false)
+    await same(d)
+    await git(d, ["update-index", "--no-assume-unchanged", "pkg/y.ts"])
+  })
+
+  test("not seeded when the user's index was made with CRLF conversion on", async () => {
+    const d = mkdtempSync(join(tmpdir(), "baton-snap-"))
+    await git(d, ["init", "-q", "-b", "main"])
+    writeFileSync(join(d, "a.txt"), "one\ntwo\n")
+    await git(d, ["add", "-A"])
+    await git(d, ["commit", "-q", "-m", "init"])
+    await git(d, ["config", "core.autocrlf", "true"])
+    writeFileSync(join(d, "a.txt"), "one\r\ntwo\r\n") // clean for the user's git, different bytes for a snapshot
+    // the user's own git (autocrlf=true) refreshes the index: the CRLF file counts as unchanged there
+    Bun.spawnSync(["git", "status", "--porcelain"], { cwd: d, stdout: "ignore", stderr: "ignore" })
+    expect(await seeds(d)).toBe(false)
+    await same(d)
+  })
+})

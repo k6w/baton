@@ -52,6 +52,23 @@ describe("WorkspaceManager", () => {
     expect(r?.files).toEqual([])
   })
 
+  test("refresh reuses the snapshot commit while the tree and base are unchanged", async () => {
+    const wm = new WorkspaceManager(root, cfg(), "run_reuse")
+    const ws = await wm.create("a1", "codex-1", "worktree")
+    writeFileSync(join(ws.path, "new.ts"), "export {}\n")
+    const first = (await wm.refresh("a1"))?.snapshot
+    expect((await wm.refresh("a1"))?.snapshot).toBe(first as string)
+    expect(ws.files.map((f) => f.path)).toEqual(["new.ts"])
+    writeFileSync(join(ws.path, "new.ts"), "export const n = 1\n")
+    const second = (await wm.refresh("a1"))?.snapshot
+    expect(second).not.toBe(first as string)
+    // the base moves (sync with an edit the user made): a new snapshot on the new base
+    writeFileSync(join(root, "README.md"), "# demo\n\nuser edit\n")
+    await wm.sync("a1")
+    expect(ws.snapshot).not.toBe(second as string)
+    expect((await git(root, ["rev-parse", `${ws.snapshot}^`])).stdout.trim()).toBe(ws.base as string)
+  })
+
   test("tool caches (a reviewer running the tests) are not the agent's work", async () => {
     const wm = new WorkspaceManager(root, cfg(), "run_c")
     const ws = await wm.create("a1", "codex-1", "worktree")

@@ -85,6 +85,9 @@ export interface PendingApproval {
   title: string
   kind?: ToolKind
   detail?: string
+  /** Full command text being approved (title may be cut). */
+  command?: string
+  cwd?: string
   options: PermissionOption[]
   ts: number
 }
@@ -276,7 +279,7 @@ export interface ControlMethods {
       }[]
     }
   }
-  "run.export": { params: { runId: string; format: "md" | "jsonl" | "html" }; result: { text: string } }
+  "run.export": { params: { runId: string; format: "md" | "jsonl" | "html"; redact?: boolean }; result: { text: string } }
   "run.resume": { params: { runId: string }; result: { agents: string[] } }
   "plan.decide": { params: { approved: boolean; notes?: string }; result: { ok: boolean } }
   "task.edit": {

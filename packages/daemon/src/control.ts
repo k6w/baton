@@ -5,6 +5,7 @@
 
 import { existsSync, unlinkSync } from "node:fs"
 import net from "node:net"
+import { redactSecrets } from "@batonsh/kernel"
 import {
   BATON_VERSION,
   CONTROL_PROTOCOL_VERSION,
@@ -214,7 +215,11 @@ export function startControlServer(
       return { taskId }
     },
     "runs.list": (p) => ({ runs: listRunSummaries(rt, p?.limit ?? 30) }),
-    "run.export": (p) => ({ text: exportRun(rt, p.runId, p.format) }),
+    // exports get shared: secrets agents saw or printed are redacted unless asked not to
+    "run.export": (p) => {
+      const text = exportRun(rt, p.runId, p.format)
+      return { text: p.redact === false ? text : redactSecrets(text).text }
+    },
     "run.resume": async (p) => ({ agents: await resumeRun(rt, p.runId) }),
     "recipes.list": () => ({
       recipes: listRecipes(rt.projectRoot).map(({ template, ...r }) => ({

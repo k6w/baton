@@ -15,7 +15,7 @@
  *   baton history          past runs of this project (resume them from the TUI: ctrl+r)
  *   baton web [--lan]      web view for your phone: follow the run, approve, send tasks (QR code)
  *   baton mcp              Baton as an MCP server (stdio) for other agents and apps
- *   baton export <run>     a run as Markdown (--format html for a shareable page, jsonl for raw events)
+ *   baton export <run>     a run as Markdown (--format html for a shareable page, jsonl for raw events; secrets redacted unless --no-redact)
  *   baton daemon           run the daemon in the foreground (normally started automatically)
  */
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -878,10 +878,11 @@ async function cmdHistory() {
 
 async function cmdExport(args: Args) {
   const runId = args._[0]
-  if (!runId) throw new Error("usage: baton export <run-id> [--format md|html|jsonl]   (ids: baton history)")
+  if (!runId) throw new Error("usage: baton export <run-id> [--format md|html|jsonl] [--no-redact]   (ids: baton history)")
   const c = await daemonClient()
   const format = args.flags.format === "jsonl" ? "jsonl" : args.flags.format === "html" ? "html" : "md"
-  process.stdout.write((await c.call("run.export", { runId, format })).text)
+  // secrets are redacted unless --no-redact
+  process.stdout.write((await c.call("run.export", { runId, format, redact: !args.flags["no-redact"] })).text)
   c.close()
 }
 

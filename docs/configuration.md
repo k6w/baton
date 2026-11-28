@@ -125,6 +125,7 @@ skills = ["bun-testing"]          # skills it starts with
 dirs = []                         # extra folders of <name>/SKILL.md
 claude = true                     # offer the project's .claude/skills to every agent
 claude_user = false               # and your ~/.claude/skills
+builtin = true                    # the skills that ship with Baton (design-taste, visual-qa, ui-evidence)
 
 [notes]                           # used when features.notes = true
 max = 30                          # notes given to each new worker (all stay searchable with recall)

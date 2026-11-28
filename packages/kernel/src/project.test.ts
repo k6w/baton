@@ -37,5 +37,4 @@ describe("findProjectRoot", () => {
     writeFileSync(join(wt, ".git"), "gitdir: elsewhere\n")
     expect(findProjectRoot(wt)).toBe(wt)
   })
-
 })

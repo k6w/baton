@@ -394,6 +394,13 @@ export const SETTINGS: SettingDef[] = [
     help: "Also offer your personal ~/.claude/skills to every agent.",
     type: { kind: "bool" },
   },
+  {
+    key: "skills.builtin",
+    section: "Team features",
+    label: "Built-in skills",
+    help: "Offer the skills that ship with Baton (design-taste, visual-qa, ui-evidence). A project or personal skill with the same name replaces one.",
+    type: { kind: "bool" },
+  },
   // ── Workspaces
   {
     key: "workspace.isolation",

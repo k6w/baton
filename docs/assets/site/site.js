@@ -30,12 +30,17 @@
   }
 
   // ── hero: swap the still for the recording ──
-  for (const a of document.querySelectorAll("[data-gif]")) {
+  for (const a of document.querySelectorAll("[data-play]")) {
     a.addEventListener("click", (e) => {
+      const win = a.closest("figure")?.querySelector("[data-video]")
+      const img = win?.querySelector("img")
+      if (!win || !img) return
       e.preventDefault()
-      const img = a.closest(".term").querySelector("img")
-      img.src = a.dataset.gif
-      img.alt = "Recording of a Baton run: a lead agent splits a task across four workers, they message each other, ask for approval and report back"
+      const v = document.createElement("video")
+      Object.assign(v, { src: win.dataset.video, poster: img.src, muted: true, autoplay: true, controls: true, playsInline: true, width: img.width, height: img.height })
+      v.setAttribute("aria-label", "Recording of a Baton run: the lead splits a task across four workers, one asks for approval, they report back, and the autonomy dial is switched")
+      img.replaceWith(v)
+      v.focus()
       a.remove()
     })
   }

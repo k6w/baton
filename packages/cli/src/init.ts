@@ -268,7 +268,7 @@ export async function initProject(opts: InitOptions): Promise<{ created: string[
   const paths = projectPaths(root)
   mkdirSync(paths.dir, { recursive: true })
   const gi = join(paths.dir, ".gitignore")
-  if (!existsSync(gi)) writeFileSync(gi, "run/\nstate.db*\nworktrees/\nconfig.local.toml\n")
+  if (!existsSync(gi)) writeFileSync(gi, "run/\nstate.db*\nworktrees/\nshots/\nconfig.local.toml\n")
   if (!existsSync(paths.config)) {
     // the one opt-in feature: it writes a file into the project, so ask
     const notes =

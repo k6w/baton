@@ -2,7 +2,7 @@
  * Remote notifications (webhook / command) fired by the daemon, so you hear about approvals and
  * finished work even when no TUI is attached. Same events and rules as the TUI's notifications.
  */
-import { noticeFor, projectName } from "@batonsh/kernel"
+import { noticeFor, projectName, redactSecrets } from "@batonsh/kernel"
 import { shellCommand } from "@batonsh/protocol"
 import { approvalLinks } from "./remote.ts"
 import type { Runtime } from "./runtime.ts"
@@ -22,8 +22,9 @@ export function attachRemoteNotify(rt: Runtime): () => void {
     const payload = {
       ...(links ? { actions: links } : {}),
       kind: n.kind,
-      title: n.title,
-      body: n.body,
+      // notifications leave the machine (ntfy, Slack, a script): never with a secret an agent printed
+      title: redactSecrets(n.title).text,
+      body: redactSecrets(n.body).text,
       project: rt.state.projectName || projectName(rt.projectRoot),
       agent: e.agentId ? rt.state.agents.get(e.agentId)?.name : undefined,
       ts: e.ts,
@@ -82,7 +83,13 @@ export async function postWebhook(
 }
 
 const actionList = (a: NotifyActions): [string, string][] => [...(a.allow ? [["Allow", a.allow] as [string, string]] : []), ["Deny", a.deny]]
-const ntfyActions = (a: NotifyActions) => actionList(a).map(([label, url]) => `http, ${label}, ${url}, method=POST, clear=true`).join("; ")
-const slackActions = (a: NotifyActions) => actionList(a).map(([label, url]) => `<${url}|${label}>`).join(" · ")
+const ntfyActions = (a: NotifyActions) =>
+  actionList(a)
+    .map(([label, url]) => `http, ${label}, ${url}, method=POST, clear=true`)
+    .join("; ")
+const slackActions = (a: NotifyActions) =>
+  actionList(a)
+    .map(([label, url]) => `<${url}|${label}>`)
+    .join(" · ")
 /** Header values must be ASCII: non-ASCII text goes RFC 2047 encoded (ntfy decodes it). */
 export const headerText = (t: string) => (/^[ -~]*$/.test(t) ? t : `=?UTF-8?B?${Buffer.from(t, "utf8").toString("base64")}?=`)

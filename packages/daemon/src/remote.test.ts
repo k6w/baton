@@ -2,9 +2,10 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { BatonClient } from "@batonsh/sdk"
 import { type Daemon, startDaemon } from "./daemon.ts"
-import { postWebhook } from "./remote-notify.ts"
 import { approvalLinks, ensureRemote, qrLines, type RemoteServer, remoteSecrets, stopRemote } from "./remote.ts"
+import { postWebhook } from "./remote-notify.ts"
 
 let d: Daemon
 let web: RemoteServer
@@ -173,11 +174,72 @@ describe("web view", () => {
     }
     // slack text lists only the actions present
     const slack: string[] = []
-    const s2 = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => (slack.push(await req.text()), new Response(null, { status: 200 })) })
+    const s2 = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: async (req) => {
+        slack.push(await req.text())
+        return new Response(null, { status: 200 })
+      },
+    })
     await postWebhook(`http://127.0.0.1:${s2.port}/`, "slack", { title: "t", body: "b", kind: "approval", project: "p", actions: { deny: "https://d" } })
     s2.stop(true)
     expect(slack[0]).toContain("<https://d|Deny>")
     expect(slack[0]).not.toContain("Allow")
+  })
+
+  test("a secret an agent printed never reaches a notification or an export", async () => {
+    const secret = "sk-ant-api03-Zx9Yw8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0Fe"
+    const got: string[] = []
+    const hook = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: async (req) => {
+        got.push(await req.text())
+        return new Response(null, { status: 204 })
+      },
+    })
+    const cfg = d.runtime.config.notify
+    const saved = { webhook: cfg.webhook, format: cfg.webhook_format, events: cfg.events }
+    const w = [...d.runtime.agents.values()].find((a) => a.info.name === "w")!
+    try {
+      cfg.webhook = `http://127.0.0.1:${hook.port}/`
+      cfg.webhook_format = "json"
+      cfg.events = ["approval", "error"]
+      d.runtime.emit(
+        { type: "message.completed", data: { messageId: "m-secret", role: "assistant", text: `found ANTHROPIC_API_KEY=${secret}` } },
+        w.info.agentId,
+      )
+      d.runtime.emit(
+        { type: "permission.requested", data: { requestId: "rq6", title: `Bash(curl -H "x-api-key: ${secret}" api)`, kind: "execute", options: [] } },
+        w.info.agentId,
+      )
+      d.runtime.emit({ type: "error", data: { message: `auth failed for ${secret}`, fatal: true } }, w.info.agentId)
+      for (let i = 0; i < 100 && got.length < 2; i++) await Bun.sleep(10)
+      expect(got.length).toBe(2)
+      for (const g of got) {
+        expect(g).not.toContain(secret)
+        expect(g).toContain("[REDACTED]")
+      }
+      await d.runtime.resolvePermission(w.info.agentId, "rq6", null, "user")
+    } finally {
+      Object.assign(cfg, { webhook: saved.webhook, webhook_format: saved.format, events: saved.events })
+      hook.stop(true)
+    }
+    const c = await BatonClient.open(d.socketPath)
+    try {
+      for (const format of ["md", "html", "jsonl"] as const) {
+        const text = (await c.call("run.export", { runId: d.runtime.runId, format })).text
+        expect(text).not.toContain(secret)
+        expect(text).toContain("[REDACTED]")
+      }
+      // jsonl stays one valid JSON object per line
+      const jsonl = (await c.call("run.export", { runId: d.runtime.runId, format: "jsonl" })).text
+      for (const line of jsonl.trim().split("\n")) expect(() => JSON.parse(line)).not.toThrow()
+      expect((await c.call("run.export", { runId: d.runtime.runId, format: "md", redact: false })).text).toContain(secret)
+    } finally {
+      c.close()
+    }
   })
 
   test("the stream pushes a view right away", async () => {

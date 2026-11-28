@@ -2,7 +2,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { git, headCommit, seedIndex, snapshotTree } from "./git.ts"
+import { GIT_TIMEOUT_MS, GIT_WRITE_TIMEOUT_MS, git, headCommit, isGitWrite, seedIndex, snapshotTree } from "./git.ts"
 
 setDefaultTimeout(60_000)
 
@@ -85,5 +85,35 @@ describe("snapshotTree seeded from the repository's index", () => {
     Bun.spawnSync(["git", "status", "--porcelain"], { cwd: d, stdout: "ignore", stderr: "ignore" })
     expect(await seeds(d)).toBe(false)
     await same(d)
+  })
+})
+
+describe("git call timeouts", () => {
+  test("writes into a repository are classified apart from reads", () => {
+    expect(GIT_WRITE_TIMEOUT_MS).toBeGreaterThanOrEqual(10 * GIT_TIMEOUT_MS)
+    for (const a of [["apply", "--binary", "-"], ["reset", "-q", "HEAD"], ["worktree", "prune"], ["checkout-index", "-f", "--stdin"], ["update-ref", "HEAD", "x"], ["-c", "x=y", "read-tree", "HEAD"]])
+      expect(isGitWrite(a)).toBe(true)
+    for (const a of [["apply", "--check", "-"], ["rev-parse", "HEAD"], ["diff-tree", "-r", "a", "b"], ["merge-tree", "--write-tree"], ["ls-files", "-z"], ["write-tree"]])
+      expect(isGitWrite(a)).toBe(false)
+  })
+
+  test("a write killed by its timeout reports the index.lock it left behind", async () => {
+    const d = mkdtempSync(join(tmpdir(), "baton-lock-"))
+    try {
+      await git(d, ["init", "-q", "-b", "main"])
+      writeFileSync(join(d, "a.txt"), "a\n")
+      await git(d, ["add", "a.txt"])
+      // with -a, the pre-commit hook runs while commit holds index.lock
+      mkdirSync(join(d, ".git", "hooks"), { recursive: true })
+      writeFileSync(join(d, ".git", "hooks", "pre-commit"), "#!/bin/sh\nsleep 30\n", { mode: 0o755 })
+      const err = await git(d, ["commit", "-a", "-q", "-m", "x"], { timeoutMs: 1500 }).then(
+        () => undefined,
+        (e: Error) => e,
+      )
+      expect(err?.message).toContain("timed out after 2s")
+      expect(err?.message).toContain("index.lock")
+    } finally {
+      rmSync(d, { recursive: true, force: true })
+    }
   })
 })

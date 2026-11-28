@@ -22,8 +22,31 @@ export interface GitResult {
   stderr: string
 }
 
-/** Longest a single git call may take: one hung call (a lock, a stuck hook) must not block the merge queue forever. */
+/** Longest a single read-only git call may take: one hung call (a lock, a stuck hook) must not block the merge queue forever. */
 export const GIT_TIMEOUT_MS = 60_000
+/**
+ * Default for calls that write into a repository (working tree, index, refs). Killing one of those
+ * midway can half-apply a patch or leave index.lock behind, so they get a much longer leash.
+ */
+export const GIT_WRITE_TIMEOUT_MS = 600_000
+
+const WRITE_COMMANDS = new Set([
+  "add", "apply", "branch", "checkout", "checkout-index", "clean", "commit", "gc", "merge", "mv", "prune", "push",
+  "read-tree", "reset", "restore", "rm", "stash", "switch", "symbolic-ref", "tag", "update-index", "update-ref", "worktree",
+])
+
+/** Whether `git <args>` may modify a repository (its working tree, index or refs). */
+export function isGitWrite(args: string[]): boolean {
+  let cmd: string | undefined
+  for (let i = 0; i < args.length && cmd === undefined; i++) {
+    const a = args[i] as string
+    if (a === "-c" || a === "-C") i++ // global option with a value
+    else if (!a.startsWith("-")) cmd = a
+  }
+  if (!cmd || !WRITE_COMMANDS.has(cmd)) return false
+  if (cmd === "apply" && args.includes("--check")) return false
+  return true
+}
 
 export async function git(
   cwd: string,
@@ -42,7 +65,9 @@ export async function git(
     // own process group: a timeout kills git and whatever it started (hooks, helpers)
     detached: !IS_WINDOWS,
   })
-  const timeoutMs = opts.timeoutMs ?? GIT_TIMEOUT_MS
+  const write = isGitWrite(args)
+  const timeoutMs = opts.timeoutMs ?? (write ? GIT_WRITE_TIMEOUT_MS : GIT_TIMEOUT_MS)
+  const started = Date.now()
   let timedOut = false
   const timer = setTimeout(() => {
     timedOut = true
@@ -53,9 +78,32 @@ export async function git(
   clearTimeout(timer)
   // killed: a surviving grandchild may still hold the pipes — don't wait on it
   const [stdout, stderr] = timedOut ? await Promise.race([output, Bun.sleep(1000).then((): [string, string] => ["", ""])]) : await output
-  if (timedOut) throw new Error(`git ${args.join(" ")} timed out after ${Math.round(timeoutMs / 1000)}s`)
+  if (timedOut) {
+    const lock = write ? await strandedIndexLock(cwd, opts.env, started) : undefined
+    const note = lock ? `; it left ${lock} behind: make sure no other git process is running, then delete that file` : ""
+    throw new Error(`git ${args.join(" ")} timed out after ${Math.round(timeoutMs / 1000)}s${note}`)
+  }
   if (code !== 0 && !opts.allowFail) throw new Error(`git ${args.join(" ")} failed (${code}): ${stderr.trim() || stdout.trim()}`)
   return { code, stdout, stderr }
+}
+
+/** index.lock created since `since` (by the git call we just killed), if one is still there. */
+async function strandedIndexLock(cwd: string, env: Record<string, string> | undefined, since: number): Promise<string | undefined> {
+  try {
+    let lock: string | undefined
+    if (env?.GIT_INDEX_FILE) lock = `${env.GIT_INDEX_FILE}.lock`
+    else {
+      const r = Bun.spawnSync(["git", "rev-parse", "--path-format=absolute", "--git-path", "index.lock"], {
+        windowsHide: true, cwd, stdout: "pipe", stderr: "ignore", stdin: "ignore", timeout: 5000,
+      })
+      lock = r.exitCode === 0 ? r.stdout.toString().trim() || undefined : undefined
+    }
+    if (!lock || !existsSync(lock)) return undefined
+    // mtime resolution is coarse on some filesystems: allow a little slack
+    return statSync(lock).mtimeMs >= since - 2000 ? lock : undefined
+  } catch {
+    return undefined
+  }
 }
 
 export async function isGitRepo(cwd: string): Promise<boolean> {

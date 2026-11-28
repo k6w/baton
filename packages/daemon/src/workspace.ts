@@ -35,6 +35,7 @@ import {
   rawChanges,
   repoPrefix,
   repoPrefixSync,
+  resolveRefSync,
   snapshotCommit,
   snapshotTree,
   stagedPaths,
@@ -221,7 +222,12 @@ export class WorkspaceManager {
     if (ws.branch && ws.base) await git(this.projectRoot, ["update-ref", pinRef(ws.branch), ws.base], { allowFail: true })
   }
 
-  adopt(agentId: string, agentName: string, path: string, branch?: string, base?: string): Workspace {
+  /**
+   * Re-attach an existing worktree (resume). `base` is the one recorded when the workspace was
+   * created; merges, syncs and undos move it since, and the pin ref tracks the current one.
+   */
+  adopt(agentId: string, agentName: string, path: string, branch?: string, recordedBase?: string): Workspace {
+    const base = (branch && resolveRefSync(this.projectRoot, pinRef(branch))) || recordedBase
     const exclude = [...this.cfg.link, ...this.cfg.copy].filter((l) => existsSync(join(path, l)))
     const loc = existsSync(path) ? repoPrefixSync(path) : undefined
     const root = loc?.cdup ? resolve(path, loc.cdup) : path

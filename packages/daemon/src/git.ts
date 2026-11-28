@@ -130,6 +130,12 @@ export function repoPrefixSync(cwd: string): { prefix: string; cdup: string } | 
   return { prefix: prefix.trim(), cdup: cdup.trim() }
 }
 
+/** Commit a ref points at, or undefined (synchronous: for callers that can't await). */
+export function resolveRefSync(cwd: string, ref: string): string | undefined {
+  const r = Bun.spawnSync(["git", "rev-parse", "--verify", "-q", `${ref}^{commit}`], { windowsHide: true, cwd, stdout: "pipe", stderr: "ignore", stdin: "ignore" })
+  return r.exitCode === 0 ? r.stdout.toString().trim() || undefined : undefined
+}
+
 export async function branchExists(cwd: string, branch: string): Promise<boolean> {
   return (await git(cwd, ["show-ref", "--verify", "-q", `refs/heads/${branch}`], { allowFail: true })).code === 0
 }

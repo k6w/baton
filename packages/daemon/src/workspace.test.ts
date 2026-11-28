@@ -132,6 +132,23 @@ describe("WorkspaceManager", () => {
     expect((await wm.undoMerge()).ok).toBe(false)
   })
 
+  test("resume adopts the worktree with its current base (moved by a merge), not the one it was created with", async () => {
+    const c = cfg({ merge: "working-tree", cleanup: "never" })
+    const wm = new WorkspaceManager(root, c, "run_resume1")
+    const ws = await wm.create("a1", "codex-1", "worktree")
+    const created = ws.base as string
+    writeFileSync(join(ws.path, "new.ts"), "export {}\n")
+    expect((await wm.merge("a1")).status).toBe("merged")
+    expect(ws.base).not.toBe(created)
+    // a new daemon resumes the run: the workspace.created event still carries the original base
+    const wm2 = new WorkspaceManager(root, c, "run_resume1")
+    const adopted = wm2.adopt("a2", "codex-1", ws.path, ws.branch, created)
+    expect(adopted.base).toBe(ws.base as string)
+    expect((await wm2.refresh("a2"))?.files).toEqual([])
+    // no pin ref (older runs): the recorded base is still used
+    expect(wm2.adopt("a3", "x", ws.path, "baton/none/x", created).base).toBe(created)
+  })
+
   test("each worktree gets its own port block", async () => {
     const wm = new WorkspaceManager(root, cfg({ ports: 2, port_base: 5000 }), "run_x")
     await wm.create("a1", "codex-1", "worktree")

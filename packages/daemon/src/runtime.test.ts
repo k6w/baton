@@ -106,7 +106,7 @@ describe("runtime lifecycle", () => {
     const id = [...rt.agents.values()].find((a) => a.info.name === "slow")?.info.agentId as string
     await rt.kill(id)
     expect(fake("slow").startAborted).toBe(true)
-    expect((await caught).message).toContain("stopped while starting")
+    expect(String(await caught)).toContain("stopped while starting")
     expect(fake("slow").closed).toBe(true)
     expect(rt.agents.get(id)?.session).toBeUndefined()
     expect(rt.findAgent("slow")).toBeUndefined()

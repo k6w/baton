@@ -16,6 +16,14 @@ let client: BatonClient
 let live: LiveRun
 const root = mkdtempSync(join(tmpdir(), "baton-tui-"))
 
+/** The user's message reached (or is pending for) that agent — direct messages are user inputs, not bus traffic. */
+function userSent(text: string, agentId?: string): boolean {
+  const s = live.state
+  if (s.pending().some((p) => p.text === text && (!agentId || p.agentId === agentId))) return true
+  for (const [id, f] of s.feeds) if ((!agentId || id === agentId) && f.items.some((i) => i.kind === "user" && !!i.inputId && i.text === text)) return true
+  return false
+}
+
 async function until(pred: () => boolean, ms = 8000) {
   const end = Date.now() + ms
   while (!pred()) {
@@ -180,13 +188,8 @@ describe("TUI", () => {
     if (process.env.BATON_PRINT) console.log("INPUT=", JSON.stringify(m.ui.input()), "\n", (await m.frame()).split("\n").slice(0, 16).join("\n"))
     m.t.mockInput.pressEnter()
     await m.frame()
-    if (process.env.BATON_PRINT)
-      console.log(
-        "AFTER INPUT=",
-        JSON.stringify(m.ui.input()),
-        live.state.bus.filter((b) => b.from === "user"),
-      )
-    await until(() => live.state.bus.some((b) => b.from === "user" && b.body === "pong"))
+    if (process.env.BATON_PRINT) console.log("AFTER INPUT=", JSON.stringify(m.ui.input()), live.state.pending())
+    await until(() => userSent("pong"))
     f = await m.frame()
     expect(f).toContain("codex")
     m.dispose()
@@ -213,7 +216,7 @@ describe("TUI", () => {
     m.t.mockInput.pressEnter()
     await m.frame()
     expect(m.ui.input()).toBe("")
-    await until(() => live.state.bus.some((b) => b.from === "user" && b.body === "multiline-ping"))
+    await until(() => userSent("multiline-ping"))
     m.dispose()
   })
 
@@ -290,6 +293,13 @@ describe("TUI", () => {
     const order = (await m.frame()).split("\n").flatMap((l) => /(r-one|r-two|r-three):/.exec(l)?.[1] ?? [])
     m.t.mockInput.pressArrow("down")
     await m.frame()
+    // Enter never approves
+    m.t.mockInput.pressEnter()
+    await m.frame()
+    // (also outlasts the approve-key guard that follows any change to the list)
+    await Bun.sleep(350)
+    expect(waiting()).toContain(order[1])
+    expect(m.ui.overlay()).toBe("inbox")
     m.t.mockInput.pressKey("a")
     await until(() => !waiting().includes(order[1]))
     expect(waiting()).toContain(order[0])
@@ -361,7 +371,7 @@ describe("TUI", () => {
     await m.frame()
     await m.t.mockInput.typeText("pong")
     m.t.mockInput.pressEnter()
-    await until(() => live.state.bus.some((b) => b.from === "user" && b.to === g.agentId && b.body === "pong"))
+    await until(() => userSent("pong", g.agentId))
     m.t.mockInput.pressEscape()
     m.dispose()
   })
@@ -574,54 +584,95 @@ test("agent messages render Markdown (no raw ** or backticks on screen)", async 
   m.dispose()
 })
 
-describe("sent messages stay visible in the orchestrator pane", () => {
-  test("a message appears at once as a user line, multi-line preserved, and survives the daemon echo once", async () => {
+describe("the user's messages in the orchestrator pane: pending until delivered (daemon state)", () => {
+  /** A queued message held by the daemon for the lead, as if the lead were busy. */
+  const hold = (text: string) => {
+    const rt = daemon.runtime
+    const lead = rt.orchestrator()!
+    const inputId = `in_test_${Math.random().toString(36).slice(2)}`
+    lead.inputs.push({ inputId, text, mode: "queue", handed: false })
+    rt.emit({ type: "input.pending", data: { inputId, text, mode: "queue" } }, lead.info.agentId)
+    return inputId
+  }
+  const ensureLead = async () => {
+    if (!live.state.orchestratorId) await client.submit("hello")
+    await until(() => !!live.state.orchestratorId && !!daemon.runtime.orchestrator())
+    return live.state.orchestratorId as string
+  }
+
+  test("a sent message shows at once, multi-line preserved, and lands in the thread once", async () => {
     const m = await mount(120, 40, {}, { kittyKeyboard: true })
     await m.frame()
     await m.t.mockInput.typeText("first line of ask")
     m.t.mockInput.pressEnter({ shift: true })
     await m.t.mockInput.typeText("second line of ask")
     m.t.mockInput.pressEnter()
+    const id = await ensureLead()
+    const want = "first line of ask\nsecond line of ask"
+    await until(() => live.state.pending(id).some((p) => p.text === want) || live.state.feed(id).items.some((i) => i.kind === "user" && i.text === want))
     const f = await m.frame()
     expect(f).toContain("> first line of ask")
     expect(f).toContain("second line of ask")
-    expect(m.ui.sends().some((s) => s.text === "first line of ask\nsecond line of ask")).toBe(true)
+    // once in the lead's pane (the demo lead also hands it to workers, whose cards show it too)
+    const pane = f.slice(0, f.indexOf("\n╰"))
+    expect(pane.split("first line of ask").length - 1).toBe(1)
     m.dispose()
   })
 
-  test("queued messages are marked in the history and pinned above the input; steering is marked too", async () => {
+  test("queued: dimmed with its marker and place, pinned in the status line; ctrl+x cancels it, ↑ takes it back to edit", async () => {
+    await ensureLead()
+    // the lead can't take anything meanwhile (as if its result were still being checked): held stays held
+    const lead = daemon.runtime.orchestrator()!
+    lead.finishing = true
     const m = await mount(120, 40)
-    await m.frame()
-    m.ui.addSend({ text: "wait your turn please", mode: "queued" })
+    hold("wait your turn please")
+    hold("and then this one")
     let f = await m.frame()
     expect(f).toContain("wait your turn please")
-    expect(f).toContain("◌ queued — waits")
+    expect(f).toContain("◌ queued")
+    expect(f).toContain("◌ queued #2")
+    expect(f).toContain("2 queued — next: wait your turn please")
+    expect(f).toContain("ctrl+x cancel")
+    // ctrl+x withdraws the newest one
+    m.t.mockInput.pressKey("x", { ctrl: true })
+    await until(() => !live.state.pending().some((p) => p.text === "and then this one"))
+    f = await m.frame()
+    expect(f).not.toContain("◌ queued #2")
     expect(f).toContain("1 queued — next: wait your turn please")
+    // ↑ in the empty input takes the newest queued one back into the input
+    m.t.mockInput.pressArrow("up")
+    await until(() => !live.state.pending().some((p) => p.text === "wait your turn please"))
+    await until(() => m.ui.input() === "wait your turn please")
+    f = await m.frame()
+    expect(f).not.toContain("◌ queued")
+    lead.finishing = false
     m.dispose()
+  })
 
-    if (!live.state.orchestratorId) await client.submit("hello")
-    await until(() => !!live.state.orchestratorId)
-    const id = live.state.orchestratorId
-    const m2 = await mount(120, 40)
-    const turn = Date.now() + 1e9 // a "current turn" that never ends: the lead is busy with it
-    const lead = live.state.agents.get(id!)!
-    const prev = lead.turnStartedAt
-    lead.turnStartedAt = turn
-    m2.ui.addSend({ text: "change course now", mode: "steering", turn })
-    m2.ui.bump()
-    f = await m2.frame()
+  test("steering shows until the daemon reports delivery, then it is a plain line in the thread; reconnects see the same", async () => {
+    const id = await ensureLead()
+    const rt = daemon.runtime
+    const m = await mount(120, 40)
+    const inputId = "in_test_steer"
+    rt.emit({ type: "input.pending", data: { inputId, text: "change course now", mode: "steer" } }, id)
+    let f = await m.frame()
     expect(f).toContain("change course now")
     expect(f).toContain("↳ steering")
-    // the turn is over (a later one started): plain. Frames can lag the bump, so poll a few.
-    lead.turnStartedAt = turn + 1
+    // a client that connects now (a reconnect) sees it pending too: it is daemon state
+    const again = await BatonClient.open(daemon.socketPath, "test-2")
+    const run2 = await again.live()
+    expect(run2.state.pending(id).map((p) => p.text)).toContain("change course now")
+    rt.emit({ type: "input.delivered", data: { inputId, via: "steer" } }, id)
     for (let i = 0; i < 20; i++) {
-      m2.ui.bump()
-      f = await m2.frame()
+      f = await m.frame()
       if (!f.includes("↳ steering")) break
     }
-    lead.turnStartedAt = prev
     expect(f).toContain("change course now")
     expect(f).not.toContain("↳ steering")
-    m2.dispose()
+    await until(() => run2.state.pending(id).length === 0)
+    expect(run2.state.feed(id).items.some((i) => i.kind === "user" && i.inputId === inputId)).toBe(true)
+    await run2.stop()
+    again.close()
+    m.dispose()
   })
 })

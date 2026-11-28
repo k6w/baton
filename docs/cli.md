@@ -69,7 +69,7 @@ In the app: `/features [name on|off]`, `/roles`, `/skills`, `/notes [add <text>]
 | `baton resume [run]` | Resume a run: the agents that were still running when it ended come back with their conversations. The last run by default. |
 | `baton compact` | Shrink this project's event log (`.baton/state.db`). Logs from before 0.3.7 are compacted once automatically. Stop the daemon first (`baton stop`). |
 | `baton replay [run]` | Play a run back like a video: <kbd>space</kbd> pause, <kbd>,</kbd> <kbd>.</kbd> jump between moments, <kbd>-</kbd> <kbd>+</kbd> speed. |
-| `baton export <run> [--format md\|html\|jsonl]` | Write a run out as Markdown (default), a standalone HTML page, or raw events. |
+| `baton export <run> [--format md\|html\|jsonl] [--no-redact]` | Write a run out as Markdown (default), a standalone HTML page, or raw events. Secrets (API keys, tokens, private keys, passwords in URLs or `key=value`) are replaced with `[REDACTED]` unless `--no-redact`. |
 | `baton watch` | A plain, line-by-line view with typed input: screen-reader friendly, and good over slow connections. |
 
 ## From anywhere

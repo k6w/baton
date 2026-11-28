@@ -5,17 +5,9 @@
 <h1 align="center">Baton</h1>
 
 <p align="center">
-  <b>One terminal for all your coding agents.</b><br>
-  Claude Code, Codex, OpenCode, Gemini and more, working together as one team on your code.
-</p>
-
-<p align="center">
-  <a href="https://github.com/k6w/baton/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/k6w/baton?style=flat-square&color=1f6feb"></a>
-  <a href="https://github.com/k6w/baton/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/k6w/baton/ci.yml?branch=main&style=flat-square&label=tests"></a>
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-3fb950?style=flat-square"></a>
-  <a href="https://www.npmjs.com/package/batonsh"><img alt="npm" src="https://img.shields.io/npm/v/batonsh?style=flat-square&color=cb3837&label=npm"></a>
-  <a href="https://pypi.org/project/batonsh/"><img alt="PyPI" src="https://img.shields.io/pypi/v/batonsh?style=flat-square&color=3775a9&label=pypi"></a>
-  <img alt="macOS · Linux · Windows" src="https://img.shields.io/badge/macOS%20%C2%B7%20Linux%20%C2%B7%20Windows-8b949e?style=flat-square">
+  <b>Run your coding agents as one team, from one terminal.</b><br>
+  Claude Code, Codex, OpenCode, Gemini and others plan, build and review together, each in its own
+  copy of your project. Their work reaches your code only after your checks pass.
 </p>
 
 <p align="center">
@@ -23,31 +15,21 @@
   <a href="docs/quickstart.md">Quickstart</a> ·
   <a href="docs/concepts.md">How it works</a> ·
   <a href="https://k6w.github.io/baton/">Website</a> ·
-  <a href="docs/troubleshooting.md">Help</a>
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">
   <img src="docs/assets/demo.gif" alt="Baton running a lead agent and four workers from different vendors: they split a task, message each other, ask for approval, and report back" width="100%">
 </p>
 
----
+Baton is a terminal app and a local daemon. You describe a task; a lead agent splits it up and hands
+the pieces to worker agents from any vendor. Every worker edits a private git worktree, its result is
+checked by a command and reviewed by an agent from a different vendor, and only then is it merged
+into your branch. You watch every command, edit and message live, and anything that needs you waits
+in one inbox: in the terminal, the browser or on your phone.
 
-## What is Baton?
-
-You probably use one coding agent at a time: you open Claude Code *or* Codex, give it a task, and
-watch. Baton lets you use **several at once, as a team**, in one window.
-
-- You describe what you want, in plain words.
-- An **orchestrator** (one of your agents) plans the work and hands pieces to **workers**: other
-  agents, from any vendor, each in its own copy of your project.
-- The workers can **talk to each other**, and their work gets **reviewed by a different vendor**.
-  It lands in your project only after your tests pass.
-- You see everything live: every command, every edit and every message. Anything that needs you
-  waits in one inbox.
-
-Baton doesn't replace your agents or their logins. It runs the ones you already have, with your
-own accounts. It's free and open source (MIT), and nothing leaves your machine except the calls
-your agents already make.
+Baton runs the agents you already have, with your own logins and keys. It is free, MIT-licensed,
+has no server, and sends nothing anywhere except the calls your agents already make.
 
 ## Install
 
@@ -59,241 +41,200 @@ curl -fsSL https://raw.githubusercontent.com/k6w/baton/main/install.sh | sh    #
 irm https://k6w.github.io/baton/install.ps1 | iex                             # Windows (PowerShell)
 ```
 
-<details>
-<summary>Other ways: Homebrew, npm, from source</summary>
-
 ```sh
 brew install k6w/tap/baton        # Homebrew (macOS, Linux)
-npm install -g batonsh            # npm (any Node ≥ 18; macOS, Linux, Windows)
+npm install -g batonsh            # npm (Node 18 or newer, any OS)
 ```
 
-From source, with [Bun](https://bun.sh) ≥ 1.3:
+The installers download one binary for your system, check its SHA-256 against the release and put it
+on your PATH (`~/.local/bin`, or `%LOCALAPPDATA%\baton\bin`). `baton update` keeps it current. On
+Windows you also need [Git for Windows](https://git-scm.com/download/win); WSL works with the Linux
+installer.
+
+<details>
+<summary>From source</summary>
+
+With [Bun](https://bun.sh) 1.3 or newer:
 
 ```sh
 git clone https://github.com/k6w/baton && cd baton
 bun install && bun run build      # → dist/baton
 ```
-
-The installers download one file (`baton`, or `baton.exe`) for your system, check its SHA-256
-against the release, and put it on your PATH (`~/.local/bin`, or `%LOCALAPPDATA%\baton\bin`).
-`baton update` keeps it current.
 </details>
 
-## Your first five minutes
-
-**1. See what Baton found on your machine**
+## Quickstart
 
 ```sh
-baton doctor
-```
-
-It lists your agents (installed? signed in?), your terminal's features, and anything to fix. An
-agent that isn't signed in? `baton login claude` (or `codex`, `opencode`, …) runs that agent's
-own sign-in.
-
-**2. Try it with simulated agents (free, no tokens)**
-
-```sh
-baton demo
-```
-
-Type any task and press <kbd>Enter</kbd>. A pretend team plans, edits, chats and asks for
-approval, so you can learn the screen without spending anything. <kbd>?</kbd> shows every key,
-and `/guide` has short lessons.
-
-**3. Use it on your project**
-
-```sh
+baton doctor        # which agents are installed and signed in, and what to fix
+baton demo          # a simulated team: learn the screen without spending tokens
 cd my-project
-baton
+baton               # first run: finds your agents and test command, writes .baton/config.toml
 ```
 
-The first run sets the folder up: it finds your agents and your test command, and writes a small
-`.baton/config.toml`. Then just ask:
+Then type what you want and press <kbd>Enter</kbd>:
 
 > add rate limiting to the login endpoint, with tests
 
-Pick any agents you like. With two vendors (say Claude Code and Codex), each one reviews the
-other's work.
+An agent that isn't signed in? `baton login claude` (or `codex`, `opencode`, …) runs that agent's own
+sign-in. Press <kbd>?</kbd> for every key, or type `/guide` for short lessons. The full walkthrough is
+in the [quickstart](docs/quickstart.md).
 
-## How it works
+Baton works on the nearest folder that has a `.baton/` folder or is a git repository, so running it
+in a subfolder or a repository nested under another one picks the right project.
+
+## How a run works
 
 ```
-   you ──► orchestrator ──► claude-1 ─┐
-              (plans)       codex-1  ─┼─ each in its own git worktree
-                            gemini-1 ─┘   they message each other on the bus
-                               │
-                 review by a different vendor ─► your checks pass ─► merged into your project
+   you ──► lead ──► claude-1 ─┐
+          (plans)   codex-1  ─┼─ each in its own git worktree, messaging each other on the bus
+                    gemini-1 ─┘
+                       │
+        acceptance check ─► review by another vendor ─► your checks ─► merged into your branch
 ```
 
-| | |
-|---|---|
-| **Orchestrator** | The lead agent. It reads your request, plans it, picks agents and models, and lands their work. You can talk to it, or to any agent directly with `@name`. |
-| **Workers** | Every worker gets a **git worktree**: a private copy of your project, including your uncommitted changes. Workers can't step on each other or on you. |
-| **Bus** | Agents message each other ("I'm taking the API, can you do the CSS?"). Results flow back to whoever asked automatically. |
-| **Reviews** | Before a merge, an agent from *another* vendor reviews the diff. Two models catch more than one. |
-| **Merge** | A 3-way merge into your working tree, after your checks (`workspace.verify`) pass. Your branch and staged changes are never touched, and `/undo` reverts a merge. |
-| **Inbox** | Approvals, plans to confirm, stuck agents, conflicts: everything that needs you is in one place (<kbd>ctrl</kbd>+<kbd>a</kbd>). |
+1. **The lead plans.** One of your agents reads the request, writes a plan (<kbd>ctrl</kbd>+<kbd>g</kbd>,
+   editable) and starts workers with a role, a model size and a "done when" command. It delegates only
+   through Baton, so every worker is visible, budgeted and isolated.
+2. **Workers build in worktrees.** Each worker gets a private git worktree that starts at your HEAD and
+   includes your uncommitted changes. Workers claim files, message each other and report back.
+3. **Acceptance.** When a worker finishes, Baton runs its acceptance command (`bun test src/auth`). A
+   failure goes back to the worker with the output, up to two more tries.
+4. **Review.** An agent from a different vendor reviews the diff inside the author's worktree and
+   approves or asks for changes.
+5. **Merge.** After your checks (`workspace.verify`) pass, the work lands as one commit on your current
+   branch, with only the agent's files. `/undo` takes it back.
 
-The full tour, in plain words: **[How Baton works](docs/concepts.md)**.
+The full tour: [how Baton works](docs/concepts.md) and [workspaces & reviews](docs/workspaces.md).
 
-## Roles, skills and team memory
+## Features
 
-Workers are only as good as their brief, so Baton helps the lead write a good one:
-- **Roles:** tester, reviewer, debugger, refactorer, docs, security, researcher, frontend, or your
-  own in `.baton/roles/*.md`. Each brings instructions, an access level (read-only roles can't
-  edit, even in YOLO), a model size and a "done when" check. `/spawn tester` starts one.
-- **Acceptance checks:** the lead sets a command (`bun test src/auth`), and Baton runs it when the
-  worker finishes. The work counts only when it passes; the worker gets two more tries.
-- **Skills:** `.baton/skills/<name>/SKILL.md` (or your `.claude/skills`). Every agent sees what's
-  available and loads what it needs. Works with Codex, OpenCode and Gemini too, not just Claude.
-- **Team notes** (opt-in): facts agents learn ("tests need DB_URL") go into `.baton/notes.md`,
-  and every new worker starts with them.
+### Supervising
 
-Each one has its own switch: `baton features notes on`, or `/settings` → Team features. Switched
-off, the agents never hear of it. `/roles`, `/skills`, `/notes`, `/team <name>` in the app. All of it: [roles, skills and notes](docs/roles.md).
+<p align="center">
+  <img src="docs/assets/screenshot.png" alt="The Baton terminal app: the lead's conversation, worker panes with live tool calls, and the inbox" width="100%">
+</p>
 
-## How much freedom agents get
+- **Inbox** (<kbd>ctrl</kbd>+<kbd>a</kbd>): approvals, plans to confirm, stuck agents and conflicts in
+  one list. <kbd>ctrl</kbd>+<kbd>y</kbd> approves the oldest.
+- **Approvals show the full command**, not a shortened title, so you know exactly what you allow.
+- **Steering:** talk to the lead, or to any agent with `@name`. A message to a busy agent is marked
+  queued, or steering when it goes into the current turn, and the lead stops waiting on workers to
+  answer you. The same markers show in the terminal, the browser and on the phone.
+- **One autonomy dial** for every agent, live (<kbd>shift</kbd>+<kbd>tab</kbd>): `normal` (each
+  agent's defaults), `ask` (everything waits for you), `auto` (anything inside the project) and `yolo`
+  (no prompts, no sandbox). Your deny rules hold in every mode.
+- **Web and phone:** `baton web --lan` prints a QR code. Follow the run, approve, steer and send tasks
+  from a browser or phone, with one-tap approve and deny from ntfy or Slack notifications.
+- **Changes** (<kbd>ctrl</kbd>+<kbd>d</kbd>): every agent's diff, to merge or review by hand.
+- **Costs** (<kbd>ctrl</kbd>+<kbd>e</kbd>): spend per agent, against your budget.
 
-One dial controls **every** agent at once, the lead and the workers, even while they run.
-Press <kbd>shift</kbd>+<kbd>tab</kbd> to turn it.
+### Quality
 
-| Mode | What agents may do without asking you |
-|---|---|
-| ◆ **normal** | each agent's own defaults: reads and edits are fine, risky commands ask |
-| ↯ **auto** | anything inside your project; destructive commands still ask |
-| ▲ **yolo** | everything, no prompts, no sandbox. Your deny rules still apply |
-| ◇ **ask** | nothing: every edit and command waits for you |
+- **Acceptance checks:** work counts as done only when its command passes.
+- **Cross-vendor reviews:** a different model reads every diff before it merges.
+- **Roles:** tester, reviewer, debugger, refactorer, docs, security, researcher, frontend and
+  visual-qa, or your own in `.baton/roles/*.md`. Each sets instructions, an access level (read-only
+  roles can't edit, even in `yolo`), a model size and a "done when" check. `/spawn tester` starts one.
+- **Skills:** `.baton/skills/<name>/SKILL.md` (or `.claude/skills`), loaded on demand by any agent, not
+  only Claude. Three ship built in for UI work: `design-taste`, `visual-qa` (screenshots at four widths,
+  reviewed) and `ui-evidence`.
+- **Team notes** (opt-in): facts agents learn go into `.baton/notes.md`, and new workers start with them.
+- **Track record:** Baton learns which agent does what well in your project (`/scores`), and the lead
+  uses it to pick.
 
-Rules you write (for example "never `git push`") hold in every mode. Commands from untrusted repos
-need `baton trust` first.
+Each feature has its own switch: `baton features notes on`, or `/settings` → Team features. More in
+[roles, skills & notes](docs/roles.md).
 
-## Everyday keys
+### Safety
 
-| Key | What it does |
-|---|---|
-| <kbd>Enter</kbd> | send a message to the orchestrator (`@codex-1 …` talks to one agent) |
-| <kbd>ctrl</kbd>+<kbd>a</kbd> | inbox: everything that needs you (<kbd>ctrl</kbd>+<kbd>y</kbd> approves the oldest) |
-| <kbd>tab</kbd> | move to the agents, then <kbd>z</kbd> zoom · <kbd>space</kbd> peek & reply · <kbd>esc</kbd> back |
-| <kbd>ctrl</kbd>+<kbd>d</kbd> | changes: every agent's diff, merge or review it |
-| <kbd>ctrl</kbd>+<kbd>g</kbd> | the plan: tasks, owners, progress (editable) |
-| <kbd>ctrl</kbd>+<kbd>p</kbd> | command palette: search everything |
-| <kbd>ctrl</kbd>+<kbd>s</kbd> · <kbd>ctrl</kbd>+<kbd>t</kbd> | settings · themes |
-| <kbd>?</kbd> | all keys (every one can be changed) |
+- **Worktrees:** workers never touch your files. A merge commits only the agent's files, and is left
+  uncommitted if you have your own edits in them.
+- **Budgets:** `budget.run_usd` and `budget.per_agent_usd` stop work at a limit; `max_agents` and
+  `max_depth` cap how many agents spawn.
+- **Policy:** `[[policy.rules]]` allow, deny or ask per command, agent or tool. Commands from a new
+  repository need `baton trust` first.
+- **Redaction:** secrets are masked in notifications and exports. `baton export --no-redact` keeps them
+  when you need the raw run.
+- **History:** every run is saved. `baton --continue` (or <kbd>ctrl</kbd>+<kbd>r</kbd>) resumes it,
+  `baton replay` plays it back and `baton export` writes Markdown or HTML.
 
-Slash commands: `/merge all` · `/undo` · `/review codex-1` · `/spawn claude 2 tests` · `/style` ·
-`/costs` · `/history` · `/guide`. Press <kbd>/</kbd> to see them all.
+### Beyond the terminal
 
-## Works with the agents you already use
-
-| Agent | How Baton talks to it |
-|---|---|
-| **Claude Code** | Agent SDK (your Claude Code login or API key) |
-| **Codex** | `codex app-server` (your ChatGPT login or API key) |
-| **OpenCode** | `opencode serve` |
-| **Gemini, Cursor, Copilot, Goose, Kiro, Qwen, Cline, Kimi, Droid, …** | [Agent Client Protocol](https://agentclientprotocol.com) |
-| **Aider, Crush and any other CLI** | in a terminal session (PTY) |
-| **Remote agents** | [A2A](https://a2a-protocol.org) |
-| **Baton's own agent** | built in: any model provider, local models too |
-
-Each agent is driven through its real interface (not by scraping its screen), so you see proper
-tool calls, diffs, costs and approvals from all of them. Adding your own takes a few lines of
-config: [agents & providers](docs/agents.md).
-
-## Beyond the terminal
-
-- **Phone:** `baton web --lan` shows a QR code. Follow along, approve and send tasks from your
-  phone, with one-tap approve/deny from notifications (ntfy, Slack).
 - **Scripts and CI:** `baton run "update the changelog" --approve all --json`.
-- **From other tools:** `baton mcp` lets Claude Desktop, Cursor or any MCP client hand tasks
-  to your team. `baton a2a` serves it to other agents.
-- **GitHub:** `baton issue 42` starts from an issue, and `/pr` opens a draft pull request from
-  what was merged.
-- **History:** every run is saved. `baton --continue` (or `ctrl+r` in the app) resumes one, `baton replay` plays it back, and
-  `baton export` writes Markdown or HTML.
-- **Track record:** Baton learns which agent is good at what in *your* project (`/scores`),
-  and the orchestrator uses that to pick who does what.
+- **GitHub:** `baton issue 42` starts from an issue; `baton pr` (or `/pr`) opens a draft pull request
+  from what the run merged.
+- **Other tools:** `baton mcp` lets Claude Desktop, Cursor or any MCP client hand tasks to your team;
+  `baton a2a` serves it to other agents.
 
-## Make it yours
+## Supported agents
 
-- **Looks:** 11 styles (`/style`) and ~50 themes (<kbd>ctrl</kbd>+<kbd>t</kbd>), all meeting
-  WCAG contrast, and any combination works. `/background terminal` keeps your terminal's own
-  (even transparent) background.
-- **Layouts:** grid, list, focus, swarm, wide (<kbd>ctrl</kbd>+<kbd>l</kbd>).
-- **Everything else:** budgets, models per task size, approval rules, notifications, sounds, key
-  bindings. `ctrl+s` has it all with explanations, or edit `.baton/config.toml`
-  ([configuration](docs/configuration.md)).
+| Agent | How Baton drives it |
+|---|---|
+| **Claude Code** | Agent SDK, with your Claude Code login or API key |
+| **Codex** | `codex app-server`, with your ChatGPT login or API key |
+| **OpenCode** | `opencode serve` |
+| **Gemini, Cursor, Copilot, Goose, Kiro, Qwen, Cline, Kimi, Droid and others** | [Agent Client Protocol](https://agentclientprotocol.com) |
+| **Aider, Crush and any other CLI** | a terminal session (PTY) |
+| **Remote agents** | [A2A](https://a2a-protocol.org) |
+| **Baton's own agent** | built in, for any model provider, local models included |
+
+Baton uses each agent's real interface rather than scraping its screen, so tool calls, diffs, costs,
+approvals and usage-limit errors come through from all of them. You need only one: the lead can run
+several copies of the same agent, and a second vendor adds cross-reviews. Adding your own agent takes a
+few lines of config: [agents & providers](docs/agents.md).
+
+## Configuration
+
+Settings live in `.baton/config.toml` in your project, with your defaults in
+`~/.config/baton/config.toml`.
+<kbd>ctrl</kbd>+<kbd>s</kbd> edits them in the app, with explanations. From the shell:
+
+```sh
+baton config explain policy.autonomy    # the value and where it comes from
+baton config defaults                   # every setting with its default
+```
+
+Models per task size, budgets, approval rules, worktree setup, notifications, themes and key bindings
+are all covered in [configuration](docs/configuration.md). The look is yours too: 11 styles (`/style`),
+about 50 themes (<kbd>ctrl</kbd>+<kbd>t</kbd>) and five layouts (<kbd>ctrl</kbd>+<kbd>l</kbd>).
 
 ## Documentation
 
-| Start here | Go deeper | Reference |
+| Start here | Guides | Reference |
 |---|---|---|
-| [Quickstart](docs/quickstart.md) | [Roles, skills & notes](docs/roles.md) · [Workspaces & reviews](docs/workspaces.md) | [Configuration](docs/configuration.md) · [Command line](docs/cli.md) |
-| [How Baton works](docs/concepts.md) | [Agents & providers](docs/agents.md) | [Keybindings](docs/keybindings.md) |
-| [Troubleshooting & FAQ](docs/troubleshooting.md) | [Phone & web](docs/remote.md) · [Teams & GitHub](docs/integrations.md) | [Themes & styles](docs/themes.md) |
+| [Quickstart](docs/quickstart.md) | [Roles, skills & notes](docs/roles.md) | [Configuration](docs/configuration.md) |
+| [How Baton works](docs/concepts.md) | [Workspaces & reviews](docs/workspaces.md) | [Command line](docs/cli.md) |
+| [Troubleshooting & FAQ](docs/troubleshooting.md) | [Agents & providers](docs/agents.md) | [Keybindings](docs/keybindings.md) |
+| | [Phone & web](docs/remote.md) · [Teams & GitHub](docs/integrations.md) | [Themes & styles](docs/themes.md) |
 | | [The Baton agent](docs/native-agent.md) · [A2A](docs/a2a.md) | [SDK & protocol](docs/sdk.md) · [Changelog](CHANGELOG.md) |
 
-All of it is also on the website: **[k6w.github.io/baton](https://k6w.github.io/baton/)**.
-
-## FAQ
-
-<details>
-<summary><b>Does it cost anything?</b></summary>
-
-Baton is free. Your agents cost what they always do, on your own plans and keys. <kbd>ctrl</kbd>+<kbd>e</kbd>
-shows spend per agent, and budgets (`budget.run_usd`) stop work at a limit.
-</details>
-
-<details>
-<summary><b>Do I need several agents?</b></summary>
-
-No. One works fine: the orchestrator can run several copies of the same agent in parallel.
-Two vendors add cross-reviews.
-</details>
-
-<details>
-<summary><b>Is my code safe?</b></summary>
-
-- Workers edit private copies, and nothing reaches your files until a merge, which `/undo` reverts.
-- Risky commands ask first (unless you turn the dial up), and your deny rules always hold.
-- Baton has no server and no telemetry by default. It never reads or stores your agents' credentials.
-</details>
-
-<details>
-<summary><b>Windows?</b></summary>
-
-Yes: install with PowerShell (`irm https://k6w.github.io/baton/install.ps1 | iex`) and run `baton`
-in Windows Terminal. It needs [Git for Windows](https://git-scm.com/download/win). WSL works
-too, with the Linux installer.
-</details>
-
-More: [troubleshooting & FAQ](docs/troubleshooting.md).
+Everything is also on the website: [k6w.github.io/baton](https://k6w.github.io/baton/).
 
 ## Contributing
 
 ```sh
 bun install
-bun test                                    # ~480 tests
+bun test
 bunx tsc -p tsconfig.json --noEmit && bunx biome check .
 bun packages/cli/src/main.ts demo           # run from source
 ```
 
-The code is a Bun + TypeScript monorepo:
+Baton is a Bun + TypeScript monorepo:
 
-| Package | What it does |
+| Package | What it holds |
 |---|---|
 | `protocol` | events, the adapter contract, the control protocol |
-| `kernel` | config, the event store, state |
-| `daemon` | the runtime, bus, policy, worktrees |
+| `kernel` | config, the event store, state, built-in skills |
+| `daemon` | the runtime, bus, policy, worktrees, web view |
 | `adapters/*` | one package per agent family |
 | `tui` | the terminal UI (OpenTUI + Solid) |
 | `cli` | the `baton` command |
-| `sdk` | the TypeScript client |
+| `sdk` | the TypeScript client (the Python one is in `sdk-python/`) |
 
-There's also a Python SDK in `sdk-python`. Releases: `bun scripts/version.ts 0.2.0`, commit,
-then `git tag v0.2.0 && git push --follow-tags`. CI builds, signs and publishes everything.
+Releases: `bun scripts/version.ts 0.2.0`, commit, then `git tag v0.2.0 && git push --follow-tags`. CI
+builds, signs and publishes everything.
 
 ## License
 
-MIT. Agent logos come from [LobeHub Icons](https://github.com/lobehub/lobe-icons) (MIT); they're
+MIT. Agent logos come from [LobeHub Icons](https://github.com/lobehub/lobe-icons) (MIT); they are
 trademarks of their owners and only identify which agent is running.

@@ -14,7 +14,7 @@ import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, rmdirSync, rmSy
 import { basename, dirname, join, resolve } from "node:path"
 import type { BatonConfig } from "@batonsh/kernel"
 import { stateDir } from "@batonsh/kernel"
-import { shellCommand } from "@batonsh/protocol"
+import { runCapture, shellCommand } from "@batonsh/protocol"
 import {
   applyPatch,
   branchExists,
@@ -35,6 +35,7 @@ import {
   rawChanges,
   repoPrefix,
   repoPrefixSync,
+  resolveRefSync,
   snapshotCommit,
   snapshotTree,
   stagedPaths,
@@ -74,6 +75,9 @@ export interface MergeOutcome {
 }
 
 type Cfg = BatonConfig["workspace"]
+
+/** The base each workspace's current `snapshot` commit was made on (its parent). */
+const snapshotBase = new WeakMap<Workspace, string>()
 
 export function worktreeRoot(projectRoot: string, cfg: Cfg): string {
   if (cfg.dir) return cfg.dir
@@ -167,7 +171,10 @@ export class WorkspaceManager {
     // (committed + uncommitted) — only used to measure the agent's own changes and to merge three-way.
     const head = await headCommit(this.projectRoot)
     const base = await snapshotCommit(this.projectRoot, `baton base for ${agentName}`, head, exclude)
-    if (head) await git(this.projectRoot, ["worktree", "add", "-q", "-b", branch, wtRoot, head])
+    // a worktree folder deleted by hand stays registered ("missing but already registered worktree")
+    await git(this.projectRoot, ["worktree", "prune"], { allowFail: true })
+    if (head)
+      await git(this.projectRoot, ["worktree", "add", "-q", "-b", branch, wtRoot, head], { timeoutMs: 600_000 }) // checks out every file
     else await git(this.projectRoot, ["worktree", "add", "-q", "--orphan", "-b", branch, wtRoot])
     await checkoutPaths(wtRoot, base, await rawChanges(this.projectRoot, head ?? (await emptyTree(this.projectRoot)), base))
     // the agent works in the project's subdirectory of the worktree (monorepo package etc.)
@@ -221,7 +228,12 @@ export class WorkspaceManager {
     if (ws.branch && ws.base) await git(this.projectRoot, ["update-ref", pinRef(ws.branch), ws.base], { allowFail: true })
   }
 
-  adopt(agentId: string, agentName: string, path: string, branch?: string, base?: string): Workspace {
+  /**
+   * Re-attach an existing worktree (resume). `base` is the one recorded when the workspace was
+   * created; merges, syncs and undos move it since, and the pin ref tracks the current one.
+   */
+  adopt(agentId: string, agentName: string, path: string, branch?: string, recordedBase?: string): Workspace {
+    const base = (branch && resolveRefSync(this.projectRoot, pinRef(branch))) || recordedBase
     const exclude = [...this.cfg.link, ...this.cfg.copy].filter((l) => existsSync(join(path, l)))
     const loc = existsSync(path) ? repoPrefixSync(path) : undefined
     const root = loc?.cdup ? resolve(path, loc.cdup) : path
@@ -230,13 +242,19 @@ export class WorkspaceManager {
     return ws
   }
 
-  /** Recompute the agent's changes (files, +/-) and refresh its snapshot commit. */
-  async refresh(agentId: string): Promise<Workspace | undefined> {
+  /**
+   * Recompute the agent's changes (files, +/-) and refresh its snapshot commit. `exact` skips the
+   * stat-data fast path (every file is re-hashed): for snapshots whose content gets merged.
+   */
+  async refresh(agentId: string, opts: { exact?: boolean } = {}): Promise<Workspace | undefined> {
     const ws = this.byAgent.get(agentId)
     if (ws?.mode !== "worktree" || !ws.base || !existsSync(ws.path)) return ws
-    const tree = await snapshotTree(ws.path, ws.exclude)
+    const tree = await snapshotTree(ws.path, ws.exclude, { seed: !opts.exact })
+    // nothing changed since the last refresh (same tree, same base): its stats and commit still hold
+    if (ws.snapshot && ws.tree === tree && snapshotBase.get(ws) === ws.base) return ws
     ws.files = await diffStat(ws.path, ws.base, tree)
     ws.snapshot = await commitTree(ws.path, tree, [ws.base], `baton snapshot ${ws.agentName}`)
+    snapshotBase.set(ws, ws.base)
     ws.tree = tree
     if (ws.files.length) ws.merged = false
     return ws
@@ -297,7 +315,7 @@ export class WorkspaceManager {
   /** Queue a merge of the agent's changes into the project working tree. */
   merge(agentId: string, opts: MergeOptions = {}): Promise<MergeOutcome> {
     const run = async (): Promise<MergeOutcome> => {
-      const ws = await this.refresh(agentId)
+      const ws = await this.refresh(agentId, { exact: true })
       if (!ws) return { status: "failed", files: [], detail: "no workspace" }
       if (ws.mode !== "worktree" || !ws.base || !ws.snapshot || !ws.tree)
         return { status: "failed", files: [], detail: "agent works directly in the project (shared workspace) — nothing to merge" }
@@ -310,7 +328,7 @@ export class WorkspaceManager {
         opts.onStage?.("verifying")
         const r = await runShell(this.cfg.verify, ws.path, 900_000)
         if (r.code !== 0) return { status: "failed", files: ws.files, detail: `verify \`${this.cfg.verify}\` failed:\n${tail(r.output)}` }
-        const after = await snapshotTree(ws.path, ws.exclude)
+        const after = await snapshotTree(ws.path, ws.exclude, { seed: false })
         if (after !== tree) return { status: "failed", files: ws.files, detail: "workspace changed during verify (agent still editing?); retry the merge" }
       }
       const wtRoot = ws.root ?? ws.path
@@ -477,7 +495,7 @@ export class WorkspaceManager {
     if (this.cfg.cleanup === "never") return { kept: true, reason: "cleanup = never" }
     try {
       if (this.cfg.cleanup === "merged" && existsSync(ws.path) && ws.base) {
-        const tree = await snapshotTree(ws.path, ws.exclude)
+        const tree = await snapshotTree(ws.path, ws.exclude, { seed: false }) // deciding whether work may be thrown away
         hasChanges = (await diffStat(ws.path, ws.base, tree)).length > 0
       }
     } catch (e) {
@@ -501,7 +519,7 @@ export class WorkspaceManager {
   }
 }
 
-function runShell(cmd: string, cwd: string, timeoutMs: number): Promise<{ code: number; output: string }> {
+export function runShell(cmd: string, cwd: string, timeoutMs: number): Promise<{ code: number; output: string }> {
   return run(shellCommand(cmd), cwd, timeoutMs)
 }
 
@@ -514,13 +532,15 @@ function pinRef(branch: string): string {
   return `refs/baton/bases/${branch}`
 }
 
+/**
+ * Run a command (setup, verify, installs). On timeout the whole process tree is killed, and a
+ * backgrounded grandchild still holding the output pipes can't keep us waiting (the merge queue
+ * is serial: one hung verify would block every merge).
+ */
 async function run(argv: string[], cwd: string, timeoutMs: number): Promise<{ code: number; output: string }> {
-  const proc = Bun.spawn(argv, { windowsHide: true, cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore" })
-  const timer = setTimeout(() => proc.kill(), timeoutMs)
-  const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
-  const code = await proc.exited
-  clearTimeout(timer)
-  return { code, output: `${out}${err}` }
+  const r = await runCapture(argv, { cwd, timeoutMs })
+  const note = r.timedOut ? `\n(timed out after ${Math.round(timeoutMs / 1000)}s)` : ""
+  return { code: r.timedOut ? -1 : (r.code ?? -1), output: `${r.stdout}${r.stderr}${note}` }
 }
 
 type Runner = (argv: string[], cwd: string, timeoutMs: number) => Promise<{ code: number }>

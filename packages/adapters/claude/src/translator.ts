@@ -48,6 +48,8 @@ export class ClaudeTranslator {
   /** Sent user messages not yet consumed by a turn: uuid → text, in send order. */
   private pending = new Map<string, string>()
   private interrupting = false
+  /** window|resetsAt of the last rejected rate_limit_event reported (dedupe). */
+  private rateLimitKey?: string
   private tools = new Map<string, ToolState>()
   /** Stream block index → BEP message id, for the message currently streaming. */
   private streamBlocks = new Map<number, { messageId: string; role: "assistant" | "thought" }>()
@@ -139,6 +141,7 @@ export class ClaudeTranslator {
     detail?: string,
   ): AgentEvent[] {
     const known = toolUseId ? this.tools.get(toolUseId) : undefined
+    const command = typeof input.command === "string" ? input.command : undefined
     return [
       {
         type: "permission.requested",
@@ -148,6 +151,7 @@ export class ClaudeTranslator {
           title: known?.title ?? toolTitle(toolName, input, this.opts.cwd),
           kind: known?.kind ?? toolKind(toolName),
           ...(detail ? { detail } : {}),
+          ...(command !== undefined ? { command, cwd: this.opts.cwd } : {}),
           options,
         },
       },
@@ -174,6 +178,8 @@ export class ClaudeTranslator {
         return typeof m.tool_use_id === "string" ? this.toolStarted(m.tool_use_id) : []
       case "command_lifecycle":
         return this.onLifecycle(m)
+      case "rate_limit_event":
+        return this.onRateLimit(m)
       default:
         return []
     }
@@ -198,6 +204,41 @@ export class ClaudeTranslator {
     // A queued send started executing while we thought we were idle (race with a result).
     if (m.state === "started" && !this.turn && this.pending.has(uuid)) return this.startTurn(uuid, this.pending.get(uuid) ?? "")
     return []
+  }
+
+  /**
+   * Subscription plan limits. A rejected window means requests fail until it resets: surface it
+   * as an error whose message contains "usage limit" (the daemon's quota check keys on that) and
+   * whose detail is JSON carrying the window and its reset time (epoch seconds). When extra usage
+   * (overage) is covering the rejected window the session keeps working, so that is only a warning.
+   */
+  private onRateLimit(m: Input): AgentEvent[] {
+    const info = (m.rate_limit_info ?? {}) as Input
+    const window = typeof info.rateLimitType === "string" ? info.rateLimitType : undefined
+    const resetsAt = typeof info.resetsAt === "number" ? info.resetsAt : undefined
+    if (info.status !== "rejected") {
+      this.rateLimitKey = undefined
+      const u = typeof info.utilization === "number" ? info.utilization : undefined
+      if (info.status === "allowed_warning" && u !== undefined)
+        return [{ type: "log", data: { level: "warn", message: `Claude usage at ${Math.round(u * 100)}%${window ? ` of the ${window} limit` : ""}` } }]
+      return []
+    }
+    const covered = window !== "overage" && overageCovers(info)
+    // the CLI may repeat the event for every refused request; report each window/reset once
+    const key = `${covered ? "overage" : "quota"}|${window ?? ""}|${resetsAt ?? ""}`
+    if (key === this.rateLimitKey) return []
+    this.rateLimitKey = key
+    const label = window ? ` (${window.replace(/_/g, " ")} window)` : ""
+    const when = resetsAt !== undefined ? `; resets ${formatReset(resetsAt)}` : ""
+    if (covered) return [{ type: "log", data: { level: "warn", message: `Claude plan limit reached${label}; continuing on extra usage${when}` } }]
+    const message = `Claude usage limit reached${label}${when}`
+    const detail = JSON.stringify({
+      kind: "quota",
+      ...(window ? { rateLimitType: window } : {}),
+      ...(resetsAt !== undefined ? { resetsAt } : {}),
+      ...(typeof info.overageStatus === "string" ? { overageStatus: info.overageStatus } : {}),
+    })
+    return [{ type: "error", data: { message, detail } }]
   }
 
   private onSystem(m: Input): AgentEvent[] {
@@ -394,6 +435,11 @@ export class ClaudeTranslator {
     const out: AgentEvent[] = []
     const usage = this.usageFrom(m)
     if (usage) out.push({ type: "usage.updated", data: usage })
+    // Error results say why in errors[] (API/quota/startup failures). A stopped turn also ends
+    // as an error result; that is the expected outcome of an interrupt, not an error to show.
+    const errors = Array.isArray(m.errors) ? m.errors.filter((e): e is string => typeof e === "string" && e.trim() !== "") : []
+    if (m.is_error === true && errors.length && !this.interrupting)
+      out.push({ type: "error", data: { message: errors.join("\n"), detail: String(m.subtype ?? "error") } })
     if (!this.turn) {
       // A result with no turn we know of (e.g. a turn started by the CLI itself): still settle.
       this.pending.clear()
@@ -473,4 +519,23 @@ function stopReason(m: Input): string {
     default:
       return "error"
   }
+}
+
+/** Extra usage is paying for requests the plan window rejected: the session keeps working. */
+function overageCovers(info: Record<string, unknown>): boolean {
+  if (info.isUsingOverage === true || info.overageInUse === true) return true
+  return info.overageStatus === "allowed" || info.overageStatus === "allowed_warning"
+}
+
+/** "2027-01-15 08:00 UTC (in 2h 5m)" for an epoch-seconds reset time. */
+export function formatReset(epochSeconds: number, now = Date.now()): string {
+  const d = new Date(epochSeconds * 1000)
+  const abs = `${d.toISOString().slice(0, 16).replace("T", " ")} UTC`
+  const mins = Math.round((d.getTime() - now) / 60_000)
+  if (mins <= 0) return abs
+  const days = Math.floor(mins / 1440)
+  const h = Math.floor((mins % 1440) / 60)
+  const m = mins % 60
+  const rel = days > 0 ? `${days}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`
+  return `${abs} (in ${rel})`
 }

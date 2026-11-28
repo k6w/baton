@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { addNote, BatonConfig, loadRoles, loadSkills, notesBlock, readNotes, readSkill, searchNotes } from "@batonsh/kernel"
-import type { AdapterContext, AgentAdapter, AgentEvent, AgentSession, SessionConfig } from "@batonsh/protocol"
+import type { AdapterContext, AgentAdapter, AgentEvent, AgentSession, BatonEvent, SessionConfig } from "@batonsh/protocol"
 import { buildMcpServer } from "./mcp.ts"
 import { applyFeatures, loadPlaybook } from "./playbooks.ts"
 import { PolicyEngine } from "./policy.ts"
@@ -122,6 +122,55 @@ describe("catalog", () => {
     expect(loadSkills(root, BatonConfig.parse({ skills: { claude: false } })).has("deploy")).toBe(false)
   })
 
+  test("built-in skills ship embedded, sit below every folder, and can be switched off", () => {
+    const skills = loadSkills(root, BatonConfig.parse({}))
+    for (const name of ["design-taste", "visual-qa", "ui-evidence"]) {
+      const s = skills.get(name)
+      expect(s).toMatchObject({ source: "builtin", dir: `builtin:${name}` })
+      expect(s?.description.length).toBeGreaterThan(20)
+      // full text comes from the embedded markdown, without the frontmatter
+      const text = readSkill(s!)
+      expect(text.startsWith(`# Skill: ${name}\n\n`)).toBe(true)
+      expect(text).not.toContain("description:")
+    }
+    expect(readSkill(skills.get("design-taste")!)).toContain("seamless")
+    expect(readSkill(skills.get("visual-qa")!)).toContain("390")
+    expect(readSkill(skills.get("visual-qa")!)).toContain("changes_requested")
+    expect(readSkill(skills.get("ui-evidence")!)).toContain("Not verified")
+    expect(loadSkills(root, BatonConfig.parse({ skills: { builtin: false } })).has("design-taste")).toBe(false)
+  })
+
+  test("a project, personal or .claude skill with a built-in's name replaces it", () => {
+    writeSkill("design-taste", "Our house style", "Use the brand book.")
+    mkdirSync(join(process.env.BATON_CONFIG_DIR!, "skills", "visual-qa"), { recursive: true })
+    writeFileSync(join(process.env.BATON_CONFIG_DIR!, "skills", "visual-qa", "SKILL.md"), "---\ndescription: My QA\n---\nOnly 390.\n")
+    mkdirSync(join(root, ".claude", "skills", "ui-evidence"), { recursive: true })
+    writeFileSync(join(root, ".claude", "skills", "ui-evidence", "SKILL.md"), "---\ndescription: Claude evidence\n---\nPaths only.\n")
+    const skills = loadSkills(root, BatonConfig.parse({}))
+    expect(skills.get("design-taste")).toMatchObject({ source: "project", description: "Our house style" })
+    expect(readSkill(skills.get("design-taste")!)).toContain("Use the brand book.")
+    expect(readSkill(skills.get("design-taste")!)).not.toContain("seamless")
+    expect(skills.get("visual-qa")).toMatchObject({ source: "user", description: "My QA" })
+    expect(skills.get("ui-evidence")).toMatchObject({ source: "claude", description: "Claude evidence" })
+    // with .claude skills off the built-in one shows through again
+    expect(loadSkills(root, BatonConfig.parse({ skills: { claude: false } })).get("ui-evidence")?.source).toBe("builtin")
+  })
+
+  test("frontend starts with the UI skills; visual-qa is a read-only reviewer that answers with submit_review", () => {
+    const roles = loadRoles(root, BatonConfig.parse({}))
+    const fe = roles.get("frontend")!
+    expect(fe.skills).toEqual(["design-taste", "ui-evidence", "visual-qa"])
+    expect(fe.access).toBeUndefined()
+    expect(fe.prompt).toContain("1440, 1024, 768 and 390")
+    const qa = roles.get("visual-qa")!
+    expect(qa).toMatchObject({ access: "read-only", tier: "medium", source: "builtin", skills: ["visual-qa", "design-taste"] })
+    expect(qa.prompt).toContain("submit_review")
+    expect(qa.prompt).toContain("changes_requested")
+    // every skill a built-in role names exists as a built-in skill
+    const skills = loadSkills(root, BatonConfig.parse({}))
+    for (const r of roles.values()) for (const s of r.skills ?? []) expect(skills.get(s)?.source).toBe("builtin")
+  })
+
   test("team notes: append, dedupe, search, and the block new workers get", () => {
     expect(addNote(root, "codex-1", "The API uses snake_case")).toBe(true)
     expect(addNote(root, "claude-1", "the api uses SNAKE_CASE")).toBe(false)
@@ -166,6 +215,42 @@ describe("spawning with a spec", () => {
     await rt.setAutonomy("yolo")
     expect(fake("r").approvals.at(-1)).toBe("ask")
     expect(rt.state.feed(info.agentId).items.length >= 0).toBe(true)
+  })
+
+  test("a visual-qa worker is read-only and starts with its built-in skills", async () => {
+    const { rt, fake } = setup()
+    const info = await rt.spawn({ adapter: "fake", name: "qa", role: "visual-qa" })
+    const sp = fake("qa").cfg.systemPrompt ?? ""
+    expect(sp).toContain("## Your role: visual-qa")
+    expect(sp).toContain("## Read-only")
+    expect(sp).toContain("- visual-qa: Screenshot a web UI")
+    expect(sp).toContain("- design-taste: ")
+    expect(info).toMatchObject({ role: "visual-qa", access: "read-only", skills: ["visual-qa", "design-taste"] })
+    expect(fake("qa").cfg.approval).toBe("ask")
+  })
+
+  test("explicit write access on a read-only role is an error, not silently mixed; read-only or no access is fine", async () => {
+    const { rt } = setup()
+    await expect(rt.spawn({ adapter: "fake", name: "sec", role: "security", access: "write" })).rejects.toThrow(/role "security" is read-only/)
+    expect(rt.findAgent("sec")).toBeUndefined()
+    expect((await rt.spawn({ adapter: "fake", name: "sec2", role: "security", access: "read-only" })).access).toBe("read-only")
+    expect((await rt.spawn({ adapter: "fake", name: "t", role: "tester", access: "write" })).access).toBeUndefined()
+  })
+
+  test("a role's skills missing because built-in skills are off aren't reported; skills asked for by name are", async () => {
+    const warnings = (rt: Runtime) =>
+      rt.store
+        .query({ runId: rt.runId, types: ["log"] })
+        .map((e) => (e as BatonEvent<"log">).data.message)
+        .filter((m) => m.includes("unknown skills"))
+    const off = setup({ skills: { builtin: false } }).rt
+    await off.spawn({ adapter: "fake", name: "qa", role: "visual-qa" })
+    expect(warnings(off)).toEqual([])
+    await off.spawn({ adapter: "fake", name: "qa2", role: "visual-qa", skills: ["nope"] })
+    expect(warnings(off)).toEqual([expect.stringContaining("unknown skills: nope")])
+    const none = setup({ features: { notes: true, skills: false } }).rt
+    await none.spawn({ adapter: "fake", name: "qa", role: "visual-qa", skills: ["nope"] })
+    expect(warnings(none)).toEqual([])
   })
 
   test("a role supplies the adapter, and files are claimed for the worker", async () => {

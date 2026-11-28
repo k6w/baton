@@ -1,6 +1,8 @@
 /** Full-size view of one agent with its complete, scrollable history. */
+
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { collapseEchoes } from "@batonsh/kernel"
 import type { ScrollBoxRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer } from "@opentui/solid"
 import { createMemo, createSignal, onCleanup, Show } from "solid-js"
@@ -31,7 +33,7 @@ export function ZoomView(props: { agentId: string; width: number; height: number
     const l = look()
     if (!a || !l) return []
     const head = identityLines(a, { theme: ui.theme(), glyph: l.glyph, fields: ["version", "model", "dir", "approval", "role", "session"], home: ui.home })
-    const feed = renderFeed(ui.run.feed(props.agentId).items, {
+    const feed = renderFeed(collapseEchoes(ui.run.feed(props.agentId).items), {
       theme: ui.theme(),
       width: inner().width - 1,
       look: l.look,

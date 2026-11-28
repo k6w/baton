@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BatonConfig } from "@batonsh/kernel"
 import { git } from "./git.ts"
-import { cloneDir, installCommand, WorkspaceManager } from "./workspace.ts"
+import { cloneDir, installCommand, runShell, WorkspaceManager } from "./workspace.ts"
 
 // real git work: slow machines / busy CI need more than the 5s default
 setDefaultTimeout(30_000)
@@ -52,6 +52,23 @@ describe("WorkspaceManager", () => {
     expect(r?.files).toEqual([])
   })
 
+  test("refresh reuses the snapshot commit while the tree and base are unchanged", async () => {
+    const wm = new WorkspaceManager(root, cfg(), "run_reuse")
+    const ws = await wm.create("a1", "codex-1", "worktree")
+    writeFileSync(join(ws.path, "new.ts"), "export {}\n")
+    const first = (await wm.refresh("a1"))?.snapshot
+    expect((await wm.refresh("a1"))?.snapshot).toBe(first as string)
+    expect(ws.files.map((f) => f.path)).toEqual(["new.ts"])
+    writeFileSync(join(ws.path, "new.ts"), "export const n = 1\n")
+    const second = (await wm.refresh("a1"))?.snapshot
+    expect(second).not.toBe(first as string)
+    // the base moves (sync with an edit the user made): a new snapshot on the new base
+    writeFileSync(join(root, "README.md"), "# demo\n\nuser edit\n")
+    await wm.sync("a1")
+    expect(ws.snapshot).not.toBe(second as string)
+    expect((await git(root, ["rev-parse", `${ws.snapshot}^`])).stdout.trim()).toBe(ws.base as string)
+  })
+
   test("tool caches (a reviewer running the tests) are not the agent's work", async () => {
     const wm = new WorkspaceManager(root, cfg(), "run_c")
     const ws = await wm.create("a1", "codex-1", "worktree")
@@ -82,6 +99,20 @@ describe("WorkspaceManager", () => {
     expect((await git(root, ["log", "--oneline"])).stdout.trim().split("\n").length).toBe(1)
     // a second merge with no new work is a no-op
     expect((await wm.merge("a1")).status).toBe("empty")
+  })
+
+  test("merge never misses a same-size edit whose mtime was restored (stat data looks clean)", async () => {
+    const wm = new WorkspaceManager(root, cfg({ merge: "working-tree" }), "run_mtime")
+    const ws = await wm.create("a1", "codex-1", "worktree")
+    const file = join(ws.path, "a.ts")
+    const old = new Date("2020-01-01T00:00:00Z")
+    utimesSync(file, old, old)
+    await git(ws.path, ["update-index", "-q", "--refresh"]) // the worktree index records the old mtime (not racy)
+    writeFileSync(file, "export const a = 9\nexport const b = 2\nexport const c = 3\n") // same size
+    utimesSync(file, old, old)
+    const m = await wm.merge("a1")
+    expect(m.status).toBe("merged")
+    expect(readFileSync(join(root, "a.ts"), "utf8")).toContain("a = 9")
   })
 
   test("merges three-way on top of edits the user made meanwhile", async () => {
@@ -130,6 +161,54 @@ describe("WorkspaceManager", () => {
     expect(readFileSync(join(root, "a.ts"), "utf8")).toBe("export const a = 1\nexport const b = 2\nexport const c = 'mine'\n")
     expect((await wm.refresh("a1"))?.files.map((f) => f.path)).toEqual(["a.ts"])
     expect((await wm.undoMerge()).ok).toBe(false)
+  })
+
+  test("resume adopts the worktree with its current base (moved by a merge), not the one it was created with", async () => {
+    const c = cfg({ merge: "working-tree", cleanup: "never" })
+    const wm = new WorkspaceManager(root, c, "run_resume1")
+    const ws = await wm.create("a1", "codex-1", "worktree")
+    const created = ws.base as string
+    writeFileSync(join(ws.path, "new.ts"), "export {}\n")
+    expect((await wm.merge("a1")).status).toBe("merged")
+    expect(ws.base).not.toBe(created)
+    // a new daemon resumes the run: the workspace.created event still carries the original base
+    const wm2 = new WorkspaceManager(root, c, "run_resume1")
+    const adopted = wm2.adopt("a2", "codex-1", ws.path, ws.branch, created)
+    expect(adopted.base).toBe(ws.base as string)
+    expect((await wm2.refresh("a2"))?.files).toEqual([])
+    // no pin ref (older runs): the recorded base is still used
+    expect(wm2.adopt("a3", "x", ws.path, "baton/none/x", created).base).toBe(created)
+  })
+
+  test("a worktree folder deleted by hand doesn't block a new worktree at the same path", async () => {
+    const wm = new WorkspaceManager(root, cfg(), "run_prune1")
+    const ws = await wm.create("a1", "codex-1", "worktree")
+    rmSync(ws.root as string, { recursive: true, force: true })
+    const again = await wm.create("a2", "codex-1", "worktree")
+    expect(again.root).toBe(ws.root as string)
+    expect(existsSync(join(again.path, "README.md"))).toBe(true)
+  })
+
+  test("repositories an agent creates inside its worktree are left out of its changes", async () => {
+    const wm = new WorkspaceManager(root, cfg(), "run_nested1")
+    const ws = await wm.create("a1", "codex-1", "worktree")
+    await git(ws.path, ["init", "-q", "empty"]) // no commit: `add -A` used to fail outright
+    mkdirSync(join(ws.path, "vendor", "lib"), { recursive: true })
+    const lib = join(ws.path, "vendor", "lib")
+    await git(lib, ["init", "-q"])
+    writeFileSync(join(lib, "z.txt"), "z\n")
+    await git(lib, ["add", "z.txt"])
+    await git(lib, ["commit", "-q", "-m", "z"])
+    writeFileSync(join(ws.path, "new.ts"), "export {}\n")
+    const r = await wm.refresh("a1")
+    expect(r?.files.map((f) => f.path)).toEqual(["new.ts"])
+  })
+
+  test("a hung git call times out instead of blocking forever", async () => {
+    const started = Date.now()
+    const err = await git(root, ["-c", "alias.hang=!sleep 30", "hang"], { timeoutMs: 500, allowFail: true }).catch((e) => e as Error)
+    expect(String(err)).toContain("timed out")
+    expect(Date.now() - started).toBeLessThan(10_000)
   })
 
   test("each worktree gets its own port block", async () => {
@@ -442,6 +521,24 @@ describe("WorkspaceManager", () => {
 })
 
 void symlinkSync
+
+describe("setup / verify commands", () => {
+  test("a timed-out command returns even when a grandchild keeps its output pipes open", async () => {
+    const started = Date.now()
+    const r = await runShell("sleep 30 & sleep 30", root, 500)
+    expect(Date.now() - started).toBeLessThan(10_000)
+    expect(r.code).not.toBe(0)
+    expect(r.output).toContain("timed out")
+  })
+
+  test("a command that exits while a backgrounded child still holds its pipes returns", async () => {
+    const started = Date.now()
+    const r = await runShell("(sleep 30 &) ; echo ok", root, 60_000)
+    expect(Date.now() - started).toBeLessThan(10_000)
+    expect(r.code).toBe(0)
+    expect(r.output).toContain("ok")
+  })
+})
 
 describe("dependency folders: clone → install → symlink", () => {
   const tmp = () => mkdtempSync(join(tmpdir(), "baton-dep-"))

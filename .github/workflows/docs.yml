@@ -3,7 +3,7 @@ name: docs
 on:
   push:
     branches: [main]
-    paths: ["README.md", "CHANGELOG.md", "docs/**", "install.sh", "scripts/docs.ts", "packages/protocol/src/version.ts"]
+    paths: ["README.md", "CHANGELOG.md", "docs/**", "install.sh", "scripts/docs.ts", "scripts/site/**", "packages/protocol/src/version.ts"]
   workflow_dispatch:
 
 permissions:

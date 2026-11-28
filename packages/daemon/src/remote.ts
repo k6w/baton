@@ -218,9 +218,13 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
         // GET only shows a confirm button: link previews (Slack, chat apps) fetch URLs and must not approve anything
         if (req.method === "GET") {
           const p = rt.state.approvals.get(requestId)
-          const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c)
+          const esc = (t: string) => t.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c)
+          // the whole command (the title is cut to one line), so what you approve is what runs
+          const cmd = p?.command
+            ? `<pre style="white-space:pre-wrap;word-break:break-all;background:#0001;padding:.6em">${esc(p.command)}</pre>${p.cwd ? `<p style="opacity:.7">in ${esc(p.cwd)}</p>` : ""}`
+            : ""
           const page = p
-            ? `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body style="font:16px system-ui;margin:2em;max-width:36em"><p>${esc(rt.state.agents.get(agentId)?.name ?? "agent")} asks:</p><h3>${esc(p.title)}</h3><form method="post"><button style="font:inherit;padding:.6em 1.4em">${decision === "allow" ? "Allow" : "Deny"}</button></form>`
+            ? `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body style="font:16px system-ui;margin:2em;max-width:36em"><p>${esc(rt.state.agents.get(agentId)?.name ?? "agent")} asks:</p><h3>${esc(p.title)}</h3>${cmd}<form method="post"><button style="font:inherit;padding:.6em 1.4em">${decision === "allow" ? "Allow" : "Deny"}</button></form>`
             : "<!doctype html><p>Already answered.</p>"
           return new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "referrer-policy": "no-referrer" } })
         }
@@ -251,6 +255,12 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
             if (!text) return json({ error: "empty" }, 400)
             return json(await handleInput(rt, text, { who }))
           }
+          case "/api/cancel":
+            rt.cancelInput(String(body.inputId))
+            return json({ ok: true })
+          case "/api/edit":
+            rt.editInput(String(body.inputId), String(body.text ?? ""))
+            return json({ ok: true })
           case "/api/respond":
             return json({ ok: await respond(String(body.agentId), String(body.requestId), String(body.decision ?? body.optionId), who) })
           case "/api/autonomy": {

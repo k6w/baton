@@ -14,7 +14,7 @@ import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, rmdirSync, rmSy
 import { basename, dirname, join, resolve } from "node:path"
 import type { BatonConfig } from "@batonsh/kernel"
 import { stateDir } from "@batonsh/kernel"
-import { shellCommand } from "@batonsh/protocol"
+import { runCapture, shellCommand } from "@batonsh/protocol"
 import {
   applyPatch,
   branchExists,
@@ -501,7 +501,7 @@ export class WorkspaceManager {
   }
 }
 
-function runShell(cmd: string, cwd: string, timeoutMs: number): Promise<{ code: number; output: string }> {
+export function runShell(cmd: string, cwd: string, timeoutMs: number): Promise<{ code: number; output: string }> {
   return run(shellCommand(cmd), cwd, timeoutMs)
 }
 
@@ -514,13 +514,15 @@ function pinRef(branch: string): string {
   return `refs/baton/bases/${branch}`
 }
 
+/**
+ * Run a command (setup, verify, installs). On timeout the whole process tree is killed, and a
+ * backgrounded grandchild still holding the output pipes can't keep us waiting (the merge queue
+ * is serial: one hung verify would block every merge).
+ */
 async function run(argv: string[], cwd: string, timeoutMs: number): Promise<{ code: number; output: string }> {
-  const proc = Bun.spawn(argv, { windowsHide: true, cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore" })
-  const timer = setTimeout(() => proc.kill(), timeoutMs)
-  const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
-  const code = await proc.exited
-  clearTimeout(timer)
-  return { code, output: `${out}${err}` }
+  const r = await runCapture(argv, { cwd, timeoutMs })
+  const note = r.timedOut ? `\n(timed out after ${Math.round(timeoutMs / 1000)}s)` : ""
+  return { code: r.timedOut ? -1 : (r.code ?? -1), output: `${r.stdout}${r.stderr}${note}` }
 }
 
 type Runner = (argv: string[], cwd: string, timeoutMs: number) => Promise<{ code: number }>

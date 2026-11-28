@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BatonConfig } from "@batonsh/kernel"
 import { git } from "./git.ts"
-import { cloneDir, installCommand, WorkspaceManager } from "./workspace.ts"
+import { cloneDir, installCommand, runShell, WorkspaceManager } from "./workspace.ts"
 
 // real git work: slow machines / busy CI need more than the 5s default
 setDefaultTimeout(30_000)
@@ -442,6 +442,24 @@ describe("WorkspaceManager", () => {
 })
 
 void symlinkSync
+
+describe("setup / verify commands", () => {
+  test("a timed-out command returns even when a grandchild keeps its output pipes open", async () => {
+    const started = Date.now()
+    const r = await runShell("sleep 30 & sleep 30", root, 500)
+    expect(Date.now() - started).toBeLessThan(10_000)
+    expect(r.code).not.toBe(0)
+    expect(r.output).toContain("timed out")
+  })
+
+  test("a command that exits while a backgrounded child still holds its pipes returns", async () => {
+    const started = Date.now()
+    const r = await runShell("(sleep 30 &) ; echo ok", root, 60_000)
+    expect(Date.now() - started).toBeLessThan(10_000)
+    expect(r.code).toBe(0)
+    expect(r.output).toContain("ok")
+  })
+})
 
 describe("dependency folders: clone → install → symlink", () => {
   const tmp = () => mkdtempSync(join(tmpdir(), "baton-dep-"))

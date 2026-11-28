@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BatonConfig } from "@batonsh/kernel"
@@ -99,6 +99,20 @@ describe("WorkspaceManager", () => {
     expect((await git(root, ["log", "--oneline"])).stdout.trim().split("\n").length).toBe(1)
     // a second merge with no new work is a no-op
     expect((await wm.merge("a1")).status).toBe("empty")
+  })
+
+  test("merge never misses a same-size edit whose mtime was restored (stat data looks clean)", async () => {
+    const wm = new WorkspaceManager(root, cfg({ merge: "working-tree" }), "run_mtime")
+    const ws = await wm.create("a1", "codex-1", "worktree")
+    const file = join(ws.path, "a.ts")
+    const old = new Date("2020-01-01T00:00:00Z")
+    utimesSync(file, old, old)
+    await git(ws.path, ["update-index", "-q", "--refresh"]) // the worktree index records the old mtime (not racy)
+    writeFileSync(file, "export const a = 9\nexport const b = 2\nexport const c = 3\n") // same size
+    utimesSync(file, old, old)
+    const m = await wm.merge("a1")
+    expect(m.status).toBe("merged")
+    expect(readFileSync(join(root, "a.ts"), "utf8")).toContain("a = 9")
   })
 
   test("merges three-way on top of edits the user made meanwhile", async () => {

@@ -117,3 +117,26 @@ describe("git call timeouts", () => {
     }
   })
 })
+
+describe("seedIndex fallback", () => {
+  test("a failing seeded reset disables the fast path for that repository", async () => {
+    const d = mkdtempSync(join(tmpdir(), "baton-seedfail-"))
+    try {
+      await git(d, ["init", "-q", "-b", "main"])
+      writeFileSync(join(d, "a.txt"), "a\n")
+      await git(d, ["add", "a.txt"])
+      await git(d, ["config", "core.autocrlf", "false"]) // a system autocrlf=true disables seeding anyway
+      await git(d, ["commit", "-q", "-m", "init"])
+      expect(await seeds(d)).toBe(true)
+      const tmp = mkdtempSync(join(tmpdir(), "baton-seed-"))
+      // a head the reset can't resolve: the reset fails
+      expect(await seedIndex(d, "0".repeat(40), join(tmp, "index"))).toBe(false)
+      // the good head would seed fine, but the repository is now on the plain path
+      expect(await seeds(d)).toBe(false)
+      expect(await snapshotTree(d)).toBe(await snapshotTree(d, [], { seed: false }))
+      rmSync(tmp, { recursive: true, force: true })
+    } finally {
+      rmSync(d, { recursive: true, force: true })
+    }
+  })
+})

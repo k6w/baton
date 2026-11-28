@@ -176,9 +176,8 @@ ${installBox("top")}
 </div>
 </div>
 <figure class="shot">
-<div class="term"><div class="term-bar"><span>baton · ~/my-app</span><a class="play" href="assets/demo.gif" data-gif="assets/demo.gif"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z"/></svg>Play the recording</a></div>
-<img src="assets/screenshot.png" alt="Baton with a lead agent and four workers from different vendors: the lead splits a task, workers edit and message each other, one waits for approval" width="1206" height="819" fetchpriority="high"></div>
-<figcaption>A lead and four workers on one task. <code>baton demo</code> runs this on your machine with simulated agents: no account, no tokens.</figcaption>
+<div class="win" data-video="assets/media/demo.mp4"><img src="assets/screenshot.png" alt="Baton in Windows Terminal: the lead has split a task across Claude, Codex, Gemini and OpenCode workers; their cards show edits, diffs and tests, and the bus shows their messages" width="1400" height="788" fetchpriority="high"></div>
+<figcaption><a class="play" href="assets/media/demo.mp4" data-play><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z"/></svg>Play the recording <span>34 s</span></a><span>A real <code>baton demo</code> run in Windows Terminal: simulated agents, so no account and no tokens.</span></figcaption>
 </figure>
 </section>
 
@@ -191,6 +190,7 @@ ${score()}
 <section class="charge" aria-labelledby="charge-h">
 <div class="sec-head"><h2 id="charge-h">You stay in charge</h2><p>Agents ask before they do anything you haven’t allowed, and one switch sets how much that is.</p></div>
 <div class="charge-grid">${dial}${rows(CONTROL)}</div>
+<figure class="still"><img src="assets/media/tui-inbox.png" alt="The inbox open over the running team: codex-1 asks to run git diff --stat, with keys to allow once, always allow, deny or always deny" width="1400" height="788" loading="lazy"><figcaption><kbd>ctrl</kbd>+<kbd>n</kbd> opens the inbox over the running team. <kbd>a</kbd> allows this request once.</figcaption></figure>
 </section>
 
 <section class="team" aria-labelledby="team-h">
@@ -207,6 +207,10 @@ ${rows(TEAM)}
 
 <section class="reach" aria-labelledby="reach-h">
 <div class="sec-head"><h2 id="reach-h">Outside the terminal</h2><p>The same team, from other places.</p></div>
+<div class="web-shots">
+<figure><img src="assets/media/web-desktop.png" alt="The web view on a desktop browser: the activity feed with results and messages between agents, the agent list on the left, run totals on the right" width="1440" height="900" loading="lazy"><figcaption>The web view: what agents tell each other, newest first.</figcaption></figure>
+<figure><img src="assets/media/web-phone.png" alt="The web view on a phone: an approval card for codex-1 with Allow once, Allow always and Deny buttons" width="780" height="1688" loading="lazy"><figcaption>On a phone: one tap to allow.</figcaption></figure>
+</div>
 ${rows(REACH)}
 </section>
 

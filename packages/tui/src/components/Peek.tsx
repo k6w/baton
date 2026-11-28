@@ -10,6 +10,7 @@ import { agentLook, whoFn } from "../agent-style.ts"
 import { useUi } from "../context.ts"
 import { keyString } from "../keymap.ts"
 import { type Line, renderFeed, statusLine, workspaceLine } from "../lines.ts"
+import { pendingSends, sentLines } from "../outbox.ts"
 import { MessageInput, setMessage } from "../ui/MessageInput.tsx"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
@@ -84,6 +85,9 @@ export function PeekOverlay(props: { agentId: string; onClose: () => void; onZoo
       who: whoFn(ui),
       me: ui.me,
     })
+    // what I said that it hasn't read yet sits under its feed, marked, until it has
+    const mine = pendingSends(ui.run).filter((v) => v.input.agentId === props.agentId)
+    for (const v of mine) feed.push(...sentLines({ ...v, to: undefined }, width, ui.theme(), { me: ui.me }))
     return feed.slice(-height)
   })
 
@@ -134,7 +138,7 @@ export function PeekOverlay(props: { agentId: string; onClose: () => void; onZoo
             cols={W() - 6}
             onRows={setReplyRows}
             focused
-            placeholder={`message ${agent()?.name ?? "agent"} (injected into its current turn when possible) · shift+enter newline`}
+            placeholder={`message ${agent()?.name ?? "agent"} · read at its next step when it is busy · shift+enter newline`}
             onSubmit={(v) => {
               const text = v.trim()
               const a = agent()

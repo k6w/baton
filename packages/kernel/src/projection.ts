@@ -223,7 +223,14 @@ export class RunState {
       case "input.pending": {
         if (!aid) break
         const list = this.pendingInputs.get(aid) ?? []
-        list.push({ inputId: e.data.inputId, agentId: aid, text: e.data.text, mode: e.data.mode, ts: e.ts, ...(e.data.author ? { author: e.data.author } : {}) })
+        list.push({
+          inputId: e.data.inputId,
+          agentId: aid,
+          text: e.data.text,
+          mode: e.data.mode,
+          ts: e.ts,
+          ...(e.data.author ? { author: e.data.author } : {}),
+        })
         this.pendingInputs.set(aid, list)
         this.inputVersion++
         break

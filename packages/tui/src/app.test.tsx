@@ -188,12 +188,7 @@ describe("TUI", () => {
     if (process.env.BATON_PRINT) console.log("INPUT=", JSON.stringify(m.ui.input()), "\n", (await m.frame()).split("\n").slice(0, 16).join("\n"))
     m.t.mockInput.pressEnter()
     await m.frame()
-    if (process.env.BATON_PRINT)
-      console.log(
-        "AFTER INPUT=",
-        JSON.stringify(m.ui.input()),
-        live.state.pending(),
-      )
+    if (process.env.BATON_PRINT) console.log("AFTER INPUT=", JSON.stringify(m.ui.input()), live.state.pending())
     await until(() => userSent("pong"))
     f = await m.frame()
     expect(f).toContain("codex")

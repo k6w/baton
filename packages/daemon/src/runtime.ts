@@ -447,9 +447,7 @@ export class Runtime {
     // only worth a warning when skills are on; a role's skills are often built-in ones, so with
     // built-ins switched off their absence is expected (only the ones asked for by name are reported)
     const asked = new Set((params.skills ?? []).map((x) => x.toLowerCase()))
-    const missingSkills = !this.config.features.skills
-      ? []
-      : wanted.filter((x) => !catalog.has(x) && (asked.has(x) || this.config.skills.builtin))
+    const missingSkills = !this.config.features.skills ? [] : wanted.filter((x) => !catalog.has(x) && (asked.has(x) || this.config.skills.builtin))
     const acceptance = this.config.features.acceptance ? params.acceptance?.trim() || role?.acceptance?.trim() || undefined : undefined
     const info: AgentInfo = {
       agentId,
@@ -1239,8 +1237,7 @@ export class Runtime {
       return
     }
     const step =
-      (ev.type === "tool.call" && !ev.data.parentToolCallId) ||
-      ((ev.type === "message.delta" || ev.type === "message.completed") && ev.data.role !== "user")
+      (ev.type === "tool.call" && !ev.data.parentToolCallId) || ((ev.type === "message.delta" || ev.type === "message.completed") && ev.data.role !== "user")
     if (step && rt.openTools.size === 0) for (const i of rt.inputs.filter((x) => x.handed && x.boundary)) this.inputDelivered(rt, i, "steer")
   }
 

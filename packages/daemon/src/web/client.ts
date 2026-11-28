@@ -1369,7 +1369,11 @@ export function webClient(mdToHtml) {
   }
   function submit(text) {
     // a message shows up as a pending bubble (then in the conversation): only commands need a toast
-    return act("/api/submit", { text: text }, (r) => r.output || (r.inputIds?.length ? "" : `Sent to ${r.routedTo?.length ? r.routedTo.join(", ") : "the lead"}`))
+    return act(
+      "/api/submit",
+      { text: text },
+      (r) => r.output || (r.inputIds?.length ? "" : `Sent to ${r.routedTo?.length ? r.routedTo.join(", ") : "the lead"}`),
+    )
   }
   function dialog(opts) {
     const layer = $("layer")

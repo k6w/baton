@@ -55,6 +55,40 @@ describe("redactSecrets", () => {
     expect(redactSecrets("nothing to see").count).toBe(0)
   })
 
+  test("PGP private key blocks", () => {
+    const pgp = "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQOYBF0abc\n=Xyz1\n-----END PGP PRIVATE KEY BLOCK-----"
+    expect(r(`key:\n${pgp}\nafter`)).toBe(`key:\n${REDACTED}\nafter`)
+    // the public half is not a secret
+    const pub = "-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQINBF0abc\n-----END PGP PUBLIC KEY BLOCK-----"
+    expect(r(pub)).toBe(pub)
+  })
+
+  test("pass / pwd / passwd keys", () => {
+    expect(r("DB_PASS=hunter22x")).toBe(`DB_PASS=${REDACTED}`)
+    expect(r("pass: s3cretvalue")).toBe(`pass: ${REDACTED}`)
+    expect(r("PWD=hunter22x")).toBe(`PWD=${REDACTED}`)
+    expect(r("mysql_pwd='abc def ghi'")).toBe(`mysql_pwd='${REDACTED}'`)
+    expect(r("passwd=hunter22x")).toBe(`passwd=${REDACTED}`)
+    expect(r('{"pass": "hunter22x"}')).toBe(`{"pass": "${REDACTED}"}`)
+    // words that merely contain "pass" are not keys
+    for (const ok of ["bypass=enabled_all", "compass: northbound", "passenger=somebody"]) expect(r(ok)).toBe(ok)
+  })
+
+  test("code (calls, member access) under a secret-looking key is not redacted; literals are", () => {
+    for (const ok of [
+      "const token = getToken()",
+      "token = getToken(opts, 1)",
+      "password: readPassword(path)",
+      "apiKey = process.env.API_KEY",
+      "secret = this.config.secret",
+      "token = new TokenStore()",
+    ])
+      expect(r(ok)).toBe(ok)
+    expect(r('token = "abc123def456"')).toBe(`token = "${REDACTED}"`)
+    expect(r("token = abc123def456")).toBe(`token = ${REDACTED}`)
+    expect(r("PASSWORD=hunter22x")).toBe(`PASSWORD=${REDACTED}`)
+  })
+
   test("adversarial 100k inputs finish fast", () => {
     const inputs = [
       "a".repeat(100_000),

@@ -1,6 +1,6 @@
 /**
  * Secret redaction for text that leaves the machine (notifications, exports). Best effort: known token shapes,
- * private keys, credentials in URLs and secret-looking `key=value` pairs.
+ * private keys (PEM, PGP), credentials in URLs and secret-looking `key=value` pairs.
  *
  * Every pattern starts with a literal anchor and uses bounded quantifiers only (no nested `+`/`*`), so the cost
  * stays linear in the input even when it is hostile. Character classes never include `"` or `\`, so redacting
@@ -17,7 +17,15 @@ const keepFirst = (_m: string, a?: string) => `${a}${REDACTED}`
 
 /** Words that make a key look secret; the key may carry a short prefix (`my_api_key`, `GITHUB_TOKEN`). */
 const SECRET_KEY =
-  "[A-Za-z0-9_.-]{0,40}?(?:secret|token|passwd|password|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credentials?|auth[_-]?key|session[_-]?key|signing[_-]?key)"
+  "[A-Za-z0-9_.-]{0,40}?(?:secret|token|passwd|password|(?<![A-Za-z])(?:pass|pwd)|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credentials?|auth[_-]?key|session[_-]?key|signing[_-]?key)"
+
+/**
+ * Unquoted values that are code, not a literal: a call (`getToken()`, `auth.read(path`) or a member
+ * access (`process.env.TOKEN`, `this.token`). Bare identifiers stay redacted: in an env file that is
+ * what a password looks like.
+ */
+const IDENT = "[A-Za-z_$][A-Za-z0-9_$]{0,80}"
+const CODE_VALUE = new RegExp(`^${IDENT}(?:\\.${IDENT}){0,10}\\(|^${IDENT}(?:\\.${IDENT}){1,10}$`)
 
 /** Values that are not secrets even under a secret-looking key (counts, flags, placeholders). */
 const benign = (v: string) =>
@@ -51,20 +59,21 @@ const RULES: Rule[] = [
     re: new RegExp(`(\\b${SECRET_KEY}\\s{0,5}[=:]\\s{0,5})(?:"([^"\\\\\\r\\n]{6,500})"|'([^'\\\\\\r\\n]{6,500})'|([^\\s"'\\\\,;&<>]{6,500}))`, "gi"),
     to: (m, a, dq, sq, bare) => {
       const v = dq ?? sq ?? bare ?? ""
-      if (benign(v)) return m
+      if (benign(v) || (bare !== undefined && CODE_VALUE.test(bare))) return m
       return dq !== undefined ? `${a}"${REDACTED}"` : sq !== undefined ? `${a}'${REDACTED}'` : `${a}${REDACTED}`
     },
   },
 ]
 
-const PEM_BEGIN = /-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----/g
-const PEM_END = /-----END [A-Z ]{0,30}PRIVATE KEY-----/y
+// also PGP's "-----BEGIN PGP PRIVATE KEY BLOCK-----"
+const PEM_BEGIN = /-----BEGIN [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----/g
+const PEM_END = /-----END [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----/y
 const PEM_SPAN = 10_000
 
 /** Private key blocks: `BEGIN … PRIVATE KEY` up to the matching END within 10k chars. Scans with indexOf so a
  *  flood of BEGIN lines without an END stays linear. */
 function redactPem(text: string): { text: string; count: number } {
-  if (!text.includes("PRIVATE KEY-----")) return { text, count: 0 }
+  if (!text.includes("PRIVATE KEY")) return { text, count: 0 }
   let out = ""
   let last = 0
   let count = 0

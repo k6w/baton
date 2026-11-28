@@ -189,7 +189,11 @@ export interface ControlMethods {
     result: { events: BatonEvent[] }
   }
   /** Submit a line from the main input; handles @mentions, /commands and orchestrator routing. */
-  "input.submit": { params: { text: string }; result: { routedTo: string[]; command?: string; output?: string } }
+  "input.submit": { params: { text: string }; result: { routedTo: string[]; command?: string; output?: string; inputIds?: string[] } }
+  /** Withdraw a message the agent has not received yet (a queued one; a steer is already with the agent). */
+  "input.cancel": { params: { inputId: string }; result: { ok: true } }
+  /** Change the text of a message the agent has not received yet. */
+  "input.edit": { params: { inputId: string; text: string }; result: { ok: true } }
   "agent.spawn": { params: SpawnParams; result: AgentInfo }
   "agent.prompt": { params: { agentId: string; text: string; delivery?: Delivery; from?: string }; result: { ok: true } }
   "agent.interrupt": { params: { agentId: string }; result: { ok: true } }

@@ -51,6 +51,20 @@ function holdFor(adapter: string, progressToken: unknown, wantMs: number): numbe
   return long ? wantMs : Math.min(wantMs, waitTuning.shortHoldMs)
 }
 
+/**
+ * The user's messages that ended a wait (wait_for_results / read_inbox), put first in the tool
+ * result: the agent answers the user before it goes back to waiting. `following`: steered ones the
+ * agent reads right after this result. Empty string when the user sent nothing.
+ */
+export function userLines(u: { messages: { text: string; author?: string }[]; following: number }, again: string): string {
+  if (!u.messages.length && !u.following) return ""
+  const who = (a?: string) => (a ? `the user (${a})` : "the user")
+  const parts = u.messages.map((m) => `from ${who(m.author)}:\n${m.text}`)
+  const n = u.messages.length + u.following
+  const head = `[baton] The user sent you ${n === 1 ? "a message" : `${n} messages`} while you waited${u.following && !u.messages.length ? " (it arrives right after this result)" : ""}. Answer the user now, then call ${again} again if you still need to wait.`
+  return [head, ...parts].join("\n\n")
+}
+
 /** Send `notifications/progress` every waitTuning.progressMs while a long call is held (keeps the client's request alive). */
 function keepAlive(
   extra: { _meta?: { progressToken?: string | number }; sendNotification: (n: never) => Promise<void> } | undefined,
@@ -163,6 +177,8 @@ export function buildMcpServer(rt: Runtime, caller: AgentRuntime, signal?: Abort
         } finally {
           stop()
         }
+        const user = userLines(rt.takeInputsForWait(me), "read_inbox")
+        if (user) return ok([user, msgs.map((m) => `from ${m.fromName} [${m.kind}]:\n${m.body}`).join("\n\n---\n\n")].filter(Boolean).join("\n\n---\n\n"))
         if (msgs.length === 0) {
           const el = performance.now() - started
           return ok(
@@ -607,13 +623,13 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
       "wait_for_results",
       {
         description:
-          "Wait until the given agents (default: every agent you dispatched work to) report results, or until timeout_s. Returns their results plus anything already queued in your inbox. If it returns 'still waiting', call it again.",
+          "Wait until the given agents (default: every agent you dispatched work to) report results, or until timeout_s (default 120). Returns their results plus anything already queued in your inbox. Returns at once when the user sends you a message: answer them, then call it again if needed. If it returns 'still waiting', tell the user where things stand and call it again.",
         inputSchema: { agents: z.array(z.string()).optional(), timeout_s: z.number().min(1).max(1800).optional() },
       },
       (a, extra) =>
         guard(async () => {
           const started = performance.now()
-          const timeoutMs = (a.timeout_s ?? 600) * 1000
+          const timeoutMs = (a.timeout_s ?? 120) * 1000
           for (const n of a.agents ?? []) agentRef(n)
           const wanted = new Set(
             (
@@ -627,7 +643,10 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
           )
           const fmt = (msgs: { fromName: string; kind: string; body: string }[]) =>
             msgs.map((m) => `from ${m.fromName} [${m.kind}]:\n${m.body}`).join("\n\n---\n\n")
-          if (wanted.size === 0) return ok(fmt(rt.drainInbox(me)) || "(nothing pending: no agent is working for you)")
+          if (wanted.size === 0) {
+            const user = userLines(rt.takeInputsForWait(me), "wait_for_results")
+            return ok([user, fmt(rt.drainInbox(me))].filter(Boolean).join("\n\n---\n\n") || "(nothing pending: no agent is working for you)")
+          }
 
           // The readiness check runs synchronously against the inbox before the waiter is
           // registered, so results queued earlier and results arriving during the wait are both seen.
@@ -647,7 +666,9 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
           }
           const elapsed = performance.now() - started
           const pending = [...wanted].filter((w) => !msgs.some((m) => m.kind === "result" && m.fromName.toLowerCase() === w))
-          const text = fmt(msgs) || "(no results yet)"
+          // the user wrote while this waited: their message comes first, and this returns now
+          const user = userLines(rt.takeInputsForWait(me), "wait_for_results")
+          const text = [user, fmt(msgs) || (user ? "" : "(no results yet)")].filter(Boolean).join("\n\n---\n\n")
           if (!pending.length) return ok(text)
           const describe = (name: string) => {
             const t = rt.findAgent(name)
@@ -657,8 +678,9 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
             const ask = asks.length ? `, ${asks.length} approval(s) pending — list_approvals / answer_approval` : ""
             return `${t.info.name} (${view.status}${ask})`
           }
-          const why =
-            elapsed + 50 < timeoutMs
+          const why = user
+            ? " — returned early because the user sent you a message"
+            : elapsed + 50 < timeoutMs
               ? ` — returned early so your MCP client doesn't time out (~${secs(holdMs)}s per call); call wait_for_results again to keep waiting`
               : " — timeout reached; call wait_for_results again to keep waiting"
           return ok(

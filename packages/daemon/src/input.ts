@@ -13,6 +13,8 @@ import type { Runtime } from "./runtime.ts"
 
 export interface InputResult {
   routedTo: string[]
+  /** The pending inputs it created (see `input.pending`): cancel / edit them by id until delivered. */
+  inputIds?: string[]
   command?: string
   output?: string
 }
@@ -66,22 +68,21 @@ export async function handleInput(rt: Runtime, raw: string, opts: { who?: string
   }
   if (mentions.length) {
     if (!rest.trim()) throw new Error("message is empty")
-    const routed: string[] = []
+    const targets = new Map<string, { agentId: string; name: string }>()
     for (const mention of mentions) {
-      const to = mention === "all" ? "*" : mention
-      const recipients = rt.resolveRecipients(to)
+      const recipients = rt.resolveRecipients(mention === "all" ? "*" : mention)
       if (recipients.length === 0) throw new Error(`no agent matches @${mention}`)
-      if (opts.who) for (const r of recipients) rt.emit({ type: "user.input", data: { author: opts.who, agentId: r.info.agentId, text: rest } })
-      rt.send({ from: "user", to, body: rest, kind: "chat", delivery: "steer" })
-      routed.push(...recipients.map((r) => r.info.name))
+      for (const r of recipients) targets.set(r.info.agentId, { agentId: r.info.agentId, name: r.info.name })
     }
-    return { routedTo: [...new Set(routed)] }
+    // each agent gets it as the user's own input: pending until it reads it (input.* events)
+    const inputIds: string[] = []
+    for (const t of targets.values()) inputIds.push(await rt.userInput(t.agentId, rest, { who: opts.who }))
+    return { routedTo: [...targets.values()].map((t) => t.name), inputIds }
   }
 
   const orch = await rt.ensureOrchestrator()
-  if (opts.who) rt.emit({ type: "user.input", data: { author: opts.who, agentId: orch.info.agentId, text } })
-  await rt.promptAgent(orch.info.agentId, text, { from: "user", delivery: orch.busy && orch.caps.steer ? "steer" : "queue" })
-  return { routedTo: [orch.info.name] }
+  const inputId = await rt.userInput(orch.info.agentId, text, { who: opts.who })
+  return { routedTo: [orch.info.name], inputIds: [inputId] }
 }
 
 async function handleCommand(rt: Runtime, text: string, opts: { who?: string } = {}): Promise<InputResult> {

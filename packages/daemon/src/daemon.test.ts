@@ -205,6 +205,30 @@ describe("daemon", () => {
     }
   })
 
+  test.skipIf(process.platform === "win32")("wait_for_results returns as soon as the user writes to the lead, their message first", async () => {
+    const rt = daemon.runtime
+    const orch = rt.orchestrator()!
+    const mcp = new Client({ name: "lead", version: "1" })
+    await mcp.connect(new StreamableHTTPClientTransport(new URL(`${rt.mcpBaseUrl}/mcp/${orch.token}`)))
+    const wasBusy = orch.busy
+    orch.busy = true
+    try {
+      const t0 = Date.now()
+      const call = mcp.callTool({ name: "wait_for_results", arguments: { agents: ["alpha"], timeout_s: 60 } })
+      await Bun.sleep(200)
+      await rt.userInput(orch.info.agentId, "user-ping-77: how far along?")
+      const text = JSON.stringify((await call).content)
+      expect(Date.now() - t0).toBeLessThan(5000)
+      expect(text).toContain("user-ping-77")
+      expect(text).toContain("Answer the user now, then call wait_for_results again")
+      expect(text).toContain("returned early because the user sent you a message")
+      expect(rt.state.pending(orch.info.agentId)).toEqual([])
+    } finally {
+      orch.busy = wasBusy
+      await mcp.close()
+    }
+  })
+
   test.skipIf(process.platform === "win32")("wait_for_results: honest early return for short-timeout clients, keep-alive progress otherwise", async () => {
     const rt = daemon.runtime
     const orch = rt.orchestrator()!

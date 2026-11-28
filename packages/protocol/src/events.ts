@@ -318,6 +318,22 @@ export const EventSchemas = {
   "run.presence": z.object({ viewers: z.array(z.object({ name: z.string(), via: z.string() })) }),
   /** A named person sent text to an agent (shared runs): attributes that agent's next turn. */
   "user.input": z.object({ author: z.string(), agentId: z.string(), text: z.string() }),
+  /**
+   * The user's input to an agent (envelope agentId), accepted by the daemon but not yet seen by
+   * the agent. `steer`: handed to the running turn, the agent picks it up at its next step ·
+   * `queue`: held by the daemon until the turn ends (cancellable / editable until then).
+   * Clients show it as pending until `input.delivered`, then as a plain user message at that point.
+   */
+  "input.pending": z.object({ inputId: z.string(), text: z.string(), mode: z.enum(["steer", "queue"]), author: z.string().optional() }),
+  /** A pending input was edited, or switched between steer and queue. */
+  "input.updated": z.object({ inputId: z.string(), text: z.string().optional(), mode: z.enum(["steer", "queue"]).optional() }),
+  /**
+   * The agent received it: `prompt` (it started a turn), `steer` (taken up mid-turn), `wait`
+   * (returned inside its blocking wait_for_results / read_inbox call).
+   */
+  "input.delivered": z.object({ inputId: z.string(), via: z.enum(["prompt", "steer", "wait"]) }),
+  /** Withdrawn before delivery (by the user, or the agent went away). */
+  "input.cancelled": z.object({ inputId: z.string(), reason: z.string().optional() }),
   "orch.note": z.object({ text: z.string(), level: z.enum(["info", "warn", "error"]).default("info") }),
   /** A resumed agent's earlier conversation (feed items from the run it came from), shown above its new work. */
   "agent.history": z.object({ fromRun: z.string(), items: z.array(z.record(z.string(), z.unknown())) }),

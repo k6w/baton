@@ -251,6 +251,12 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
             if (!text) return json({ error: "empty" }, 400)
             return json(await handleInput(rt, text, { who }))
           }
+          case "/api/cancel":
+            rt.cancelInput(String(body.inputId))
+            return json({ ok: true })
+          case "/api/edit":
+            rt.editInput(String(body.inputId), String(body.text ?? ""))
+            return json({ ok: true })
           case "/api/respond":
             return json({ ok: await respond(String(body.agentId), String(body.requestId), String(body.decision ?? body.optionId), who) })
           case "/api/autonomy": {

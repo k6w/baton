@@ -49,6 +49,8 @@ export interface AgentRuntime {
   session?: AgentSession
   token: string
   inbox: InboxMessage[]
+  /** The user's inputs it has not received yet, oldest first (mirrors the `input.*` events). */
+  inputs: UserInput[]
   /** Agents waiting on this agent's next turn result (dispatchers). */
   resultTo: Set<string>
   /** Pending wait_for_results / read_inbox long-polls. */
@@ -195,6 +197,18 @@ function isOutputProgress(d: ToolUpdate): boolean {
     // native and ACP agents say "still running" with exitCode: null
     d.content[0]!.exitCode == null
   )
+}
+
+/** One message the user typed to an agent, from `input.pending` until `input.delivered`. */
+export interface UserInput {
+  inputId: string
+  text: string
+  mode: "steer" | "queue"
+  author?: string
+  /** Given to the adapter (a steer, or a prompt in flight): no longer cancellable. */
+  handed: boolean
+  /** A steer the agent has passed a step boundary since (all tools done): it reads it with its next step. */
+  boundary?: boolean
 }
 
 export interface InboxMessage {
@@ -449,6 +463,7 @@ export class Runtime {
       caps: adapter.capabilities(detected),
       token: newId("tok"),
       inbox: [],
+      inputs: [],
       resultTo: new Set(),
       waiters: new Set(),
       deliveries: [],
@@ -625,6 +640,7 @@ export class Runtime {
         if (!ev.data.content?.some((c) => c.type === "terminal")) ev = { ...ev, data: { ...ev.data, content: [...(ev.data.content ?? []), last.content] } }
       }
     }
+    if (rt.inputs.length) this.inputTriggers(rt, ev)
     let stored: BatonEvent
     try {
       stored = this.emit(ev, agentId)
@@ -640,6 +656,8 @@ export class Runtime {
     } else if (stored.type === "tool.update") {
       const done = stored.data.status === "completed" || stored.data.status === "failed"
       if (done) rt.openTools.delete(stored.data.toolCallId)
+      // every tool is back: a steer handed meanwhile goes into the agent's next step
+      if (done && rt.openTools.size === 0) for (const i of rt.inputs) if (i.handed) i.boundary = true
       this.loopProgress(rt, stored.data, done)
     }
     switch (stored.type) {
@@ -669,6 +687,8 @@ export class Runtime {
         rt.busy = false
         rt.openTools.clear()
         this.storeLiveOutput(rt)
+        // a steer the turn never got to: the agent has it now (adapters run it next, or folded it in)
+        for (const i of rt.inputs.filter((x) => x.handed)) this.inputDelivered(rt, i, "steer")
         {
           const outcome = stored.type === "turn.interrupted" ? "interrupted" : stored.data.stopReason === "error" ? "failed" : "ok"
           // what this turn said and changed: a follow-up turn starting meanwhile mustn't replace it
@@ -777,6 +797,8 @@ export class Runtime {
     for (const w of [...rt.waiters]) w()
     this.policy.forgetAgent(rt.info.agentId)
     for (const [id, ask] of this.asks) if (ask.agentId === rt.info.agentId) void this.resolvePermission(rt.info.agentId, id, "no", "cancelled")
+    for (const i of rt.inputs.splice(0))
+      if (!this.closed) this.emit({ type: "input.cancelled", data: { inputId: i.inputId, reason: `${rt.info.name} exited` } }, rt.info.agentId)
     if (wasBusy || rt.resultTo.size) {
       if (!rt.lastAssistantText.trim()) rt.lastAssistantText = `(${rt.info.name} exited: ${reason})`
       this.reportResult(rt, "failed")
@@ -1060,6 +1082,7 @@ export class Runtime {
   }
 
   private flushInbox(rt: AgentRuntime) {
+    if (this.flushInputs(rt)) return
     if (rt.busy || rt.finishing || rt.closing || !rt.session || rt.waiters.size > 0 || !rt.inbox.some((m) => !m.quiet)) return
     if (this.runStopped || rt.budgetStopped) return
     if (!this.allowAutoDelivery(rt)) return
@@ -1098,7 +1121,8 @@ export class Runtime {
   async waitInbox(agentId: string, timeoutMs: number, until?: (inbox: InboxMessage[]) => boolean, signal?: AbortSignal): Promise<InboxMessage[]> {
     const rt = this.agents.get(agentId)
     if (!rt) return []
-    const ready = () => rt.inbox.some((m) => !m.quiet) && (!until || until(rt.inbox) || rt.inbox.some((m) => m.urgent))
+    // the user's input ends any wait: the agent answers them first
+    const ready = () => rt.inputs.length > 0 || (rt.inbox.some((m) => !m.quiet) && (!until || until(rt.inbox) || rt.inbox.some((m) => m.urgent)))
     if (!ready()) {
       const d = deferred<void>()
       const w = () => {
@@ -1117,10 +1141,135 @@ export class Runtime {
       rt.blocked--
     }
     if (signal?.aborted) {
-      queueMicrotask(() => this.flushInbox(rt))
+      queueMicrotask(() => {
+        this.steerHeld(rt)
+        this.flushInbox(rt)
+      })
       return []
     }
     return this.drainInbox(agentId)
+  }
+
+  // ───────────────────────────── the user's input ─────────────────────────────
+
+  /**
+   * The user's message to an agent. Idle: it starts a turn. Blocked in wait_for_results /
+   * read_inbox: the wait returns with it (see takeInputsForWait). Busy: steered into the turn
+   * when the adapter can, else held until the turn ends (cancellable and editable until then).
+   * Every step is an `input.*` event, so any client can show what is still pending.
+   */
+  async userInput(agentId: string, text: string, opts: { who?: string; mode?: "steer" | "queue" } = {}): Promise<string> {
+    const rt = this.agents.get(agentId)
+    if (!rt?.session || rt.closing) throw new Error(`agent ${agentId} is not running`)
+    const canSteer = !!rt.caps.steer && !!rt.session.steer
+    const waiting = rt.waiters.size > 0
+    const idle = !rt.busy && !rt.finishing && !waiting
+    const mode: UserInput["mode"] = waiting ? "steer" : (opts.mode ?? (canSteer ? "steer" : "queue"))
+    const input: UserInput = { inputId: newId("in"), text, mode, handed: false, ...(opts.who ? { author: opts.who } : {}) }
+    rt.inputs.push(input)
+    this.emit({ type: "input.pending", data: { inputId: input.inputId, text, mode, ...(opts.who ? { author: opts.who } : {}) } }, agentId)
+    if (waiting) for (const w of [...rt.waiters]) w()
+    else if (idle) this.flushInputs(rt)
+    else if (mode === "steer" && canSteer) await this.handSteer(rt, input)
+    return input.inputId
+  }
+
+  /** Hand a steer to the running turn; if the adapter refuses, it waits for the turn to end instead. */
+  private async handSteer(rt: AgentRuntime, input: UserInput) {
+    input.handed = true
+    try {
+      await this.promptAgent(rt.info.agentId, input.text, { from: "user", delivery: "steer" })
+    } catch {
+      if (!rt.inputs.includes(input)) return
+      input.handed = false
+      input.mode = "queue"
+      this.emit({ type: "input.updated", data: { inputId: input.inputId, mode: "queue" } }, rt.info.agentId)
+      queueMicrotask(() => this.flushInbox(rt))
+    }
+  }
+
+  /** Steer inputs that were meant for a wait that went away (its request was cancelled). */
+  private steerHeld(rt: AgentRuntime) {
+    if (!rt.busy || rt.closing || rt.waiters.size > 0 || !rt.caps.steer || !rt.session?.steer) return
+    for (const i of rt.inputs) if (!i.handed && i.mode === "steer") void this.handSteer(rt, i)
+  }
+
+  /** Held inputs to an idle agent: one prompt (several queued messages go together). True if one was sent. */
+  private flushInputs(rt: AgentRuntime): boolean {
+    const held = rt.inputs.filter((i) => !i.handed)
+    if (!held.length || rt.busy || rt.finishing || rt.closing || !rt.session || rt.waiters.size > 0) return false
+    for (const i of held) i.handed = true
+    void this.promptAgent(rt.info.agentId, held.map((i) => i.text).join("\n\n"), { from: "user" }).then(
+      () => {
+        for (const i of held) this.inputDelivered(rt, i, "prompt")
+      },
+      (e) => {
+        for (const i of held)
+          if (rt.inputs.includes(i)) {
+            rt.inputs.splice(rt.inputs.indexOf(i), 1)
+            this.emit({ type: "input.cancelled", data: { inputId: i.inputId, reason: e instanceof Error ? e.message : String(e) } }, rt.info.agentId)
+          }
+      },
+    )
+    return true
+  }
+
+  /** Mark it received (once): clients move it to this point of the conversation. */
+  private inputDelivered(rt: AgentRuntime, input: UserInput, via: "prompt" | "steer" | "wait") {
+    const at = rt.inputs.indexOf(input)
+    if (at < 0) return
+    rt.inputs.splice(at, 1)
+    this.emit({ type: "input.delivered", data: { inputId: input.inputId, via } }, rt.info.agentId)
+  }
+
+  /** Before an agent event is stored: inputs it shows the agent has received are delivered first (so they sit above it). */
+  private inputTriggers(rt: AgentRuntime, ev: AgentEvent) {
+    if (ev.type === "turn.started") {
+      for (const i of rt.inputs.filter((x) => x.handed)) this.inputDelivered(rt, i, "prompt")
+      return
+    }
+    const step =
+      (ev.type === "tool.call" && !ev.data.parentToolCallId) ||
+      ((ev.type === "message.delta" || ev.type === "message.completed") && ev.data.role !== "user")
+    if (step && rt.openTools.size === 0) for (const i of rt.inputs.filter((x) => x.handed && x.boundary)) this.inputDelivered(rt, i, "steer")
+  }
+
+  /**
+   * For a wait that ended: the user's messages to return inside it (delivered now), and how many
+   * steered ones the agent will read right after the tool result.
+   */
+  takeInputsForWait(agentId: string): { messages: { text: string; author?: string }[]; following: number } {
+    const rt = this.agents.get(agentId)
+    if (!rt) return { messages: [], following: 0 }
+    const held = rt.inputs.filter((i) => !i.handed)
+    for (const i of held) this.inputDelivered(rt, i, "wait")
+    return { messages: held.map((i) => ({ text: i.text, ...(i.author ? { author: i.author } : {}) })), following: rt.inputs.length }
+  }
+
+  /** Withdraw a message the agent has not received yet (only while the daemon still holds it). */
+  cancelInput(inputId: string): void {
+    const { rt, input } = this.heldInput(inputId)
+    rt.inputs.splice(rt.inputs.indexOf(input), 1)
+    this.emit({ type: "input.cancelled", data: { inputId, reason: "cancelled" } }, rt.info.agentId)
+  }
+
+  /** Change a message the agent has not received yet. */
+  editInput(inputId: string, text: string): void {
+    const t = text.trim()
+    if (!t) throw new Error("message is empty")
+    const { rt, input } = this.heldInput(inputId)
+    input.text = t
+    this.emit({ type: "input.updated", data: { inputId, text: t } }, rt.info.agentId)
+  }
+
+  private heldInput(inputId: string): { rt: AgentRuntime; input: UserInput } {
+    for (const rt of this.agents.values()) {
+      const input = rt.inputs.find((i) => i.inputId === inputId)
+      if (!input) continue
+      if (input.handed) throw new Error(`${rt.info.name} already has that message, it can't be taken back`)
+      return { rt, input }
+    }
+    throw new Error("that message was already delivered")
   }
 
   /** Track a blocking tool call so the watchdog doesn't flag the agent as stalled. */

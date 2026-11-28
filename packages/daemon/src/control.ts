@@ -109,6 +109,14 @@ export function startControlServer(
     },
     "events.query": (p) => ({ events: rt.store.query({ ...p, runId: p.runId ?? rt.runId }) }),
     "input.submit": (p, conn) => handleInput(rt, p.text, { who: conn.user }),
+    "input.cancel": (p) => {
+      rt.cancelInput(p.inputId)
+      return { ok: true }
+    },
+    "input.edit": (p) => {
+      rt.editInput(p.inputId, p.text)
+      return { ok: true }
+    },
     "agent.spawn": (p) => rt.spawn(p),
     "agent.prompt": async (p) => {
       await rt.promptAgent(p.agentId, p.text, { from: p.from ?? "user", delivery: p.delivery })

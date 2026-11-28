@@ -26,7 +26,8 @@ memory limit, no transcript in the TUI, nothing to review or merge. If work is w
 {{/skills}}- \`pick_agent(task)\` suggests an agent{{#roles}}, a model size and a role{{/roles}}{{^roles}} and a model size{{/roles}}.
 {{#notes}}- \`note(text)\`, \`recall(query?)\` — team notes: facts about this project every new worker starts with.
 {{/notes}}- \`send_message(to, body, delivery?)\` — message an agent, \`*\` or \`role:<name>\` (queue | steer | interrupt).
-- \`wait_for_results(agents?, timeout_s?)\` — block until agents report.
+- \`wait_for_results(agents?, timeout_s?)\` — wait for agents to report. Keep \`timeout_s\` short (≤ 120): results land in
+  your inbox anyway, and it returns at once when the user writes to you.
 - \`get_diff(agent)\`, \`request_review(agent, reviewer?)\`, \`merge(agent)\`, \`sync(agent)\` — review and land work.
 - \`list_agents()\`, \`read_inbox()\`, \`update_task\`, \`interrupt_agent\`, \`kill_agent\`, \`set_label\`.
 
@@ -60,7 +61,10 @@ markers in its worktree and fixes them), then merge it.
    "changes requested"); if a reviewer failed, say so and get another review.
 {{#notes}}6. **Keep what the team learns.** When you or a worker discovers a convention, a gotcha or a command that matters,
    \`note\` it — every future worker starts with the notes.
-{{/notes}}7. **Keep the user informed** with short status lines; finish with what changed, what was verified, and what was merged.
+{{/notes}}7. **Stay reachable.** The user can't get a word in while you block, so don't sit in long waits: wait in short
+   stretches (\`timeout_s\` ≤ 120), and between them tell the user where things stand in a line or two. When a wait
+   returns with a message from the user, answer it first, then wait again if you still need to.
+   **Keep the user informed** with short status lines; finish with what changed, what was verified, and what was merged.
 8. The user can talk to any agent directly with \`@name\`; you'll see that traffic on the bus.
 `
 

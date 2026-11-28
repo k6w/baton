@@ -17,6 +17,7 @@ interface Fake {
   emit: (ev: AgentEvent) => void
   prompts: PromptInput[]
   steers: PromptInput[]
+  options?: Record<string, unknown>
 }
 
 function fakeAdapter(id: string, steer: boolean, sessions: Map<string, Fake>): AgentAdapter {
@@ -28,7 +29,7 @@ function fakeAdapter(id: string, steer: boolean, sessions: Map<string, Fake>): A
     detect: async () => ({ installed: true, auth: "ok", protocols: ["exec"] }),
     capabilities: () => ({ steer, interrupt: true, resume: false, fork: false, diff: false, usage: true, cost: true, permissions: true, mcp: true, models: [] }),
     async start(cfg, ctx: AdapterContext): Promise<AgentSession> {
-      const f: Fake = { emit: ctx.emit, prompts: [], steers: [] }
+      const f: Fake = { emit: ctx.emit, prompts: [], steers: [], options: cfg.options }
       sessions.set(cfg.name, f)
       return {
         async prompt(input) {
@@ -56,12 +57,13 @@ afterEach(async () => {
   for (const r of runtimes.splice(0)) await r.close()
 })
 
-function setup() {
+function setup(over: Record<string, unknown> = {}) {
   const sessions = new Map<string, Fake>()
-  const config = BatonConfig.parse({ bus: { heartbeat_s: 0 }, workspace: { isolation: "shared" } })
+  const config = BatonConfig.parse({ bus: { heartbeat_s: 0 }, workspace: { isolation: "shared" }, ...over })
   const rt = new Runtime({ projectRoot: mkdtempSync(join(tmpdir(), "baton-steer-")), config })
   rt.registry.register(fakeAdapter("fake", false, sessions))
   rt.registry.register(fakeAdapter("fakesteer", true, sessions))
+  rt.registry.register(fakeAdapter("claude", true, sessions))
   runtimes.push(rt)
   const events: BatonEvent[] = []
   rt.store.subscribe((e) => {
@@ -211,5 +213,17 @@ describe("the user's input: pending until delivered", () => {
     await Bun.sleep(20)
     expect(rt.state.pending(a.agentId)).toEqual([])
     expect(events.some((e) => e.type === "input.cancelled")).toBe(true)
+  })
+})
+
+describe("disallowedTools", () => {
+  test("a Claude lead never gets Agent / Task, even when a profile or the spawn sets its own list; workers keep theirs", async () => {
+    const { rt, fake } = setup({ agents: { strict: { adapter: "claude", options: { disallowedTools: ["WebFetch", "Task"] } } } })
+    await rt.spawn({ adapter: "strict", isOrchestrator: true, options: { disallowedTools: ["Bash(rm:*)"] } })
+    expect((fake("orchestrator").options?.disallowedTools as string[]).sort()).toEqual(["Agent", "Bash(rm:*)", "Task", "WebFetch"])
+    await rt.spawn({ adapter: "claude", name: "w", options: { disallowedTools: ["WebFetch"] } })
+    expect(fake("w").options?.disallowedTools).toEqual(["WebFetch"])
+    await rt.spawn({ adapter: "claude", name: "plain" })
+    expect(fake("plain").options?.disallowedTools).toBeUndefined()
   })
 })

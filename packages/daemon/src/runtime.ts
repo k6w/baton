@@ -352,6 +352,21 @@ export class Runtime {
     return this.config.features.skills ? loadSkills(this.projectRoot, this.config) : new Map<string, Skill>()
   }
 
+  /**
+   * `disallowedTools` for a session: what a profile and the spawn ask for, plus — for a Claude lead —
+   * Agent and Task, which it never gets (it delegates through spawn_agent only: Claude Code's own
+   * subagents would run outside Baton, with no worktree, budget, transcript or review). Lists add up,
+   * so a profile can't hand them back by setting its own list.
+   */
+  private disallowedTools(adapterId: string, lead: boolean, ...sources: (Record<string, unknown> | undefined)[]): { disallowedTools?: string[] } {
+    const all = new Set<string>(lead && adapterId === "claude" ? ["Agent", "Task"] : [])
+    for (const o of sources) {
+      const v = o?.disallowedTools
+      if (Array.isArray(v)) for (const t of v) if (typeof t === "string") all.add(t)
+    }
+    return all.size ? { disallowedTools: [...all] } : {}
+  }
+
   /** The skills section of a worker's instructions: a menu (load_skill) or, without the bus, the full text. */
   private skillsBlock(names: string[], inline: boolean): string {
     const catalog = this.skills()
@@ -587,9 +602,9 @@ export class Runtime {
             ...(params.isOrchestrator ? { shellDiffs: false } : {}),
             // the lead delegates through spawn_agent only: Claude Code's own subagents would run outside Baton
             // (no worktree, budget, transcript or review), so the orchestrator session doesn't get them at all
-            ...(params.isOrchestrator && adapter.id === "claude" ? { disallowedTools: ["Agent", "Task"] } : {}),
             ...profile?.options,
             ...params.options,
+            ...this.disallowedTools(adapter.id, !!params.isOrchestrator, profile?.options, params.options),
           },
         },
         {

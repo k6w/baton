@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { buildEnv, buildMcpServers, permissionModeFor } from "./options.ts"
+import type { SessionConfig } from "@batonsh/protocol"
+import { baseOptions, buildEnv, buildMcpServers, permissionModeFor } from "./options.ts"
 import { editDiff, patchToLines, toolKind, toolSummary, toolTitle } from "./tools.ts"
 
 describe("tools", () => {
@@ -112,6 +113,18 @@ describe("options", () => {
     expect(env).toMatchObject({ HOME: "/h", ANTHROPIC_BASE_URL: "http://gw", ANTHROPIC_AUTH_TOKEN: "k", FOO: "1" })
     expect(buildEnv({ provider: { id: "a", kind: "anthropic", apiKey: "sk" } }, {}).ANTHROPIC_API_KEY).toBe("sk")
     expect(buildEnv({ provider: { id: "b", kind: "bedrock" } }, {}).CLAUDE_CODE_USE_BEDROCK).toBe("1")
+  })
+
+  test("workers load user/project/local settings unless overridden", () => {
+    const cfg: SessionConfig = { agentId: "a", name: "a", cwd: "/w", approval: "ask", mcpServers: [] }
+    expect(baseOptions(cfg, "claude").settingSources).toEqual(["user", "project", "local"])
+    expect(baseOptions({ ...cfg, options: { settingSources: [] } }, "claude").settingSources).toEqual([])
+  })
+
+  test("IDE auto-connect is off for workers unless the user sets it", () => {
+    expect(buildEnv({}, {}).CLAUDE_CODE_AUTO_CONNECT_IDE).toBe("0")
+    expect(buildEnv({}, { CLAUDE_CODE_AUTO_CONNECT_IDE: "1" }).CLAUDE_CODE_AUTO_CONNECT_IDE).toBe("1")
+    expect(buildEnv({ env: { CLAUDE_CODE_AUTO_CONNECT_IDE: "true" } }, {}).CLAUDE_CODE_AUTO_CONNECT_IDE).toBe("true")
   })
 
   test("mcp servers → http configs", () => {

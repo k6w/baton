@@ -97,8 +97,15 @@ function valueEnd(lines: string[], i: number, rest: string): number {
   }
 }
 
+/** Same document, whatever order the keys come in (a key added to an earlier table parses earlier). */
 function eq(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a, (_k, v) => (v instanceof Date ? v.toISOString() : v)) === JSON.stringify(b, (_k, v) => (v instanceof Date ? v.toISOString() : v))
+  const canon = (_k: string, v: unknown) => {
+    if (v instanceof Date) return v.toISOString()
+    if (typeof v === "object" && v !== null && !Array.isArray(v))
+      return Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)))
+    return v
+  }
+  return JSON.stringify(a, canon) === JSON.stringify(b, canon)
 }
 
 function setIn(doc: Record<string, unknown>, parts: string[], value: unknown) {
@@ -180,4 +187,53 @@ export function setTomlValue(text: string, path: string, value: unknown): string
   // the line editor couldn't do it safely: rewrite the whole document (comments are lost)
   const eol = text.includes("\r\n") ? "\r\n" : "\n"
   return stringify(expected).replace(/\n/g, eol)
+}
+
+/**
+ * Remove the table at `path` (e.g. "ui.layouts.review") with everything in it: its `[header]`
+ * block (and sub-tables `[path.x]`), or the key holding it as an inline table. Other lines and
+ * comments stay; when the result wouldn't parse to exactly that change, the document is rewritten.
+ */
+export function removeTomlTable(text: string, path: string): string {
+  const parts = splitKey(path)
+  const original = (text.trim() ? parse(text) : {}) as Record<string, unknown>
+  const expected = structuredClone(original)
+  setIn(expected, parts, undefined)
+  if (eq(original, expected)) return text
+  const eol = text.includes("\r\n") ? "\r\n" : "\n"
+  const lines = text.replace(/\r?\n$/, "").split(/\r?\n/)
+  const under = (name: string[]) => name.length >= parts.length && parts.every((p, i) => name[i] === p)
+  const out: string[] = []
+  let skipping = false
+  for (const line of lines) {
+    const h = header(line)
+    if (h) skipping = under(h.name)
+    if (!skipping) out.push(line)
+  }
+  // drop blank lines left doubled where the block was
+  const tidy = out.filter((l, i) => !(l.trim() === "" && (i === 0 || (out[i - 1] as string).trim() === "")))
+  while (tidy.length && (tidy[tidy.length - 1] as string).trim() === "") tidy.pop()
+  const edited = tidy.length ? `${tidy.join(eol)}${eol}` : ""
+  // tables left empty by the removal may or may not keep a header: compare without them
+  const same = (t: string) => eq(prune(t.trim() ? parse(t) : {}), prune(expected))
+  try {
+    if (same(edited)) return edited
+  } catch {}
+  // an inline table or dotted keys: the line editor removes the key itself
+  try {
+    const viaKey = setTomlValue(text, path, undefined)
+    if (same(viaKey)) return viaKey
+  } catch {}
+  return stringify(expected).replace(/\n/g, eol)
+}
+
+function prune(v: unknown): unknown {
+  if (typeof v !== "object" || v === null || Array.isArray(v) || v instanceof Date) return v
+  const out: Record<string, unknown> = {}
+  for (const [k, x] of Object.entries(v)) {
+    const p = prune(x)
+    if (typeof p === "object" && p !== null && !Array.isArray(p) && !(p instanceof Date) && Object.keys(p).length === 0) continue
+    out[k] = p
+  }
+  return out
 }

@@ -5,7 +5,17 @@
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { type BatonConfig, defaultUser, type FeedItem, projectBatonDir, projectUiOverrides, type RunState, stateDir, type UiConfig } from "@batonsh/kernel"
+import {
+  type BatonConfig,
+  defaultUser,
+  type FeedItem,
+  parseLayoutPreset,
+  projectBatonDir,
+  projectUiOverrides,
+  type RunState,
+  stateDir,
+  type UiConfig,
+} from "@batonsh/kernel"
 import type { BatonEvent, ResourcesSnapshot, WrongProjectView } from "@batonsh/protocol"
 import type { BatonClient } from "@batonsh/sdk"
 import { DEFAULT_VERBS, type ResolvedTheme, SPINNERS, STYLES, type StylePrefs } from "@batonsh/themes"
@@ -21,6 +31,7 @@ export type Prefs = Pick<
   | "theme"
   | "appearance"
   | "layout"
+  | "layout_preset"
   | "icons"
   | "border"
   | "density"
@@ -44,6 +55,7 @@ export const PREF_KEYS: (keyof Prefs)[] = [
   "theme",
   "appearance",
   "layout",
+  "layout_preset",
   "icons",
   "border",
   "density",
@@ -110,12 +122,41 @@ export function loadPrefs(projectRoot?: string): Partial<Prefs> {
   return { ...readPrefsFile(prefsPath()), ...(projectRoot ? readPrefsFile(prefsPath(projectRoot)) : {}) }
 }
 
+function readJson(path: string): Record<string, unknown> {
+  try {
+    if (!existsSync(path)) return {}
+    const raw = JSON.parse(readFileSync(path, "utf8")) as unknown
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+  } catch {
+    return {}
+  }
+}
+
 export function savePrefs(p: Partial<Prefs>, projectRoot?: string): void {
   try {
     const path = prefsPath(projectRoot)
     mkdirSync(dirname(path), { recursive: true })
-    writeFileSync(path, JSON.stringify(p, null, 2))
+    // layout presets saved there (/layout save with ui.remember = "project") stay
+    const { layouts } = readJson(path)
+    writeFileSync(path, JSON.stringify(layouts && typeof layouts === "object" ? { ...p, layouts } : p, null, 2))
   } catch {}
+}
+
+/** Layout presets saved in a ui.json (`"layouts": { "<name>": { … } }`), unvalidated. */
+export function loadSavedLayouts(projectRoot?: string): Record<string, unknown> {
+  const { layouts } = readJson(prefsPath(projectRoot))
+  return layouts && typeof layouts === "object" && !Array.isArray(layouts) ? (layouts as Record<string, unknown>) : {}
+}
+
+/** Write (or with `preset` undefined, remove) one layout preset in a ui.json, keeping everything else. */
+export function saveLayoutToPrefs(name: string, preset: unknown, projectRoot?: string): void {
+  const path = prefsPath(projectRoot)
+  const data = readJson(path)
+  const layouts = { ...(data.layouts && typeof data.layouts === "object" ? (data.layouts as Record<string, unknown>) : {}) }
+  if (preset === undefined) delete layouts[name]
+  else layouts[name] = preset
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, JSON.stringify({ ...data, layouts }, null, 2))
 }
 
 /**
@@ -151,6 +192,7 @@ export type Overlay =
   | "inbox"
   | "help"
   | "theme"
+  | "layouts"
   | "changes"
   | "diff"
   | "tasks"
@@ -306,7 +348,15 @@ export function createUiState(opts: {
   me?: string
   replay?: Replay
 }): UiState {
-  const [config, setConfig] = createStore<BatonConfig>(structuredClone(opts.config))
+  const initial = structuredClone(opts.config)
+  // layout presets saved in this project's .baton/ui.json (ui.remember = "project") join the config's
+  if (opts.persist !== false && opts.run.projectRoot) {
+    for (const [name, raw] of Object.entries(loadSavedLayouts(opts.run.projectRoot))) {
+      const { preset } = parseLayoutPreset(raw)
+      if (preset) initial.ui.layouts = { ...initial.ui.layouts, [name]: preset }
+    }
+  }
+  const [config, setConfig] = createStore<BatonConfig>(initial)
   // `style = "modern"` in a config file implies its frame / status bar / …: any style key still
   // at its built-in default (the classic preset) takes the chosen style's value
   const chosen = STYLES.find((st) => st.name === opts.config.ui.style)
@@ -321,6 +371,7 @@ export function createUiState(opts: {
     theme: opts.config.ui.theme,
     appearance: opts.config.ui.appearance,
     layout: opts.config.ui.layout,
+    layout_preset: opts.config.ui.layout_preset,
     icons: opts.config.ui.icons,
     border: styled("border", opts.config.ui.border),
     density: styled("density", opts.config.ui.density),

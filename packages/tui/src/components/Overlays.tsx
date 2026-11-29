@@ -9,6 +9,7 @@ import { useUi } from "../context.ts"
 import { editInEditor } from "../editor.ts"
 import { composerConfig } from "../input-history.ts"
 import { keyString } from "../keymap.ts"
+import { type LeftoverForm, leftoverCard, leftoverKey, newLeftoverForm } from "../leftovers.ts"
 import { clip, clipLine, type Line, type Seg, width as sw, wrap } from "../lines.ts"
 import { type PreviewDoc, type PreviewFn, renderPreview } from "../palette-preview.ts"
 import { draftAnswer, formKey, isPicked, newForm, type QuestionForm } from "../question-form.ts"
@@ -217,6 +218,7 @@ const KIND_STYLE: Record<AttentionKind, { glyph: string; token: "warning" | "err
   conflict: { glyph: "▲", token: "warning" },
   merge: { glyph: "✗", token: "error" },
   budget: { glyph: "$", token: "error" },
+  leftovers: { glyph: "◇", token: "warning" },
   stalled: { glyph: "‖", token: "warning" },
   looping: { glyph: "↻", token: "warning" },
   scope: { glyph: "↗", token: "warning" },
@@ -233,6 +235,7 @@ const KIND_LABEL: Record<AttentionKind, string> = {
   conflict: "conflict",
   merge: "merge failed",
   budget: "budget",
+  leftovers: "left running",
   stalled: "stuck?",
   looping: "looping?",
   scope: "out of scope",
@@ -491,6 +494,37 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     else if (r.kind === "decline") void answer(requestId, null)
     else if (r.kind === "missing") ui.toast(`Pick an answer for "${r.header}" first`, "warn")
   }
+  // ── programs an agent left running: end all / keep all / choose ──
+  const leftoverForms = new Map<string, LeftoverForm>()
+  /** The batch being chosen in (keys go to its card). */
+  const [choosing, setChoosing] = createSignal<string | undefined>()
+  const leftoverFormFor = (batchId: string): LeftoverForm | undefined => {
+    const b = ui.run.leftovers.get(batchId)
+    if (!b) return undefined
+    let f = leftoverForms.get(batchId)
+    if (!f) {
+      f = newLeftoverForm(b)
+      leftoverForms.set(batchId, f)
+    }
+    return f
+  }
+  const decideLeftovers = async (batchId: string, end: number[], remember: string[] = []) => {
+    const b = ui.run.leftovers.get(batchId)
+    if (!b || !ui.client) return
+    try {
+      const r = await ui.client.call("leftovers.resolve", { batchId, end, remember })
+      leftoverForms.delete(batchId)
+      setChoosing(undefined)
+      const parts = [r.ended.length ? `ended ${r.ended.length}` : "", r.kept.length ? `kept ${r.kept.length} (in /mem)` : ""].filter(Boolean)
+      ui.toast(
+        `${b.agent}'s programs: ${parts.join(", ") || "done"}${r.failed.length ? ` · ${r.failed.length} could not be ended` : ""}`,
+        r.failed.length ? "warn" : undefined,
+      )
+    } catch (e) {
+      ui.toast(e instanceof Error ? e.message : String(e), "error")
+    }
+    if (items().length === 0 && ui.overlay() === "inbox") props.onClose()
+  }
   useKeyboard((k) => {
     const ks = keyString(k)
     const it = current()
@@ -506,6 +540,27 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
       if (chosen) void learn(pick.id, "skill", chosen)
       else if (k.name === "return" || k.name === "enter") void learn(pick.id, "skill")
       return
+    }
+    const ch = choosing()
+    if (ch && !ui.run.leftovers.has(ch)) setChoosing(undefined)
+    else if (ch) {
+      const f = leftoverFormFor(ch)
+      if (!f) return void setChoosing(undefined)
+      const r = leftoverKey(f, k.name === "space" ? "space" : k.name === "enter" ? "return" : (k.name ?? ks))
+      setFormVersion((v) => v + 1)
+      if (r.kind === "back") setChoosing(undefined)
+      else if (r.kind === "submit") void decideLeftovers(ch, r.end, r.remember)
+      return
+    }
+    if (it?.kind === "leftovers" && it.batchId) {
+      const b = ui.run.leftovers.get(it.batchId)
+      if (b && ks === "e")
+        return void decideLeftovers(
+          b.batchId,
+          b.procs.map((p) => p.pid),
+        )
+      if (b && ks === "shift+k") return void decideLeftovers(b.batchId, [])
+      if (b && (ks === "c" || k.name === "return" || k.name === "enter")) return void setChoosing(b.batchId)
     }
     const ans = answering()
     if (ans && !ui.run.questions.has(ans)) setAnswering(undefined)
@@ -577,6 +632,24 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
         [{ text: SPEC_KEYS, fg: t.textSubtle }],
       ]
     }
+    if (it.kind === "leftovers" && it.batchId) {
+      formVersion()
+      const f = leftoverFormFor(it.batchId)
+      if (f)
+        return [
+          [{ text: it.title, fg: t.text, bold: true }],
+          ...leftoverCard(f, { active: choosing() === it.batchId, theme: t, agent: ui.run.leftovers.get(it.batchId)?.agent ?? "the agent" }),
+          [
+            {
+              text:
+                choosing() === it.batchId
+                  ? "↑↓ program · space end / keep · r remember for this program · enter apply · esc back"
+                  : "e end all · K keep all · c choose… (enter)",
+              fg: t.textSubtle,
+            },
+          ],
+        ]
+    }
     const lines: Seg[][] = [[{ text: it.title, fg: t.text, bold: true }]]
     if (it.detail) for (const l of wrap(it.detail, 82).slice(0, 5)) lines.push([{ text: l, fg: t.textMuted }])
     if (it.kind === "approval") {
@@ -610,6 +683,7 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
       looping: "enter: peek — nudge it or interrupt (x)",
       scope: "enter: check its diff before merging",
       budget: "raise the budget in settings (ctrl+s) to continue",
+      leftovers: "e end all · K keep all · c choose…",
       ready: "enter: review the diff, m to merge",
     }
     lines.push([{ text: hint[it.kind] ?? "", fg: t.textSubtle }])
@@ -626,9 +700,11 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
       hint={
         typing()
           ? "type · enter save · esc back"
-          : answering()
-            ? "enter send · ↑↓ move · 1-9 pick · space toggle · ctrl+d decline · esc back"
-            : "↑↓ select · enter open · esc close"
+          : choosing()
+            ? "↑↓ program · space end / keep · r remember · enter apply · esc back"
+            : answering()
+              ? "enter send · ↑↓ move · 1-9 pick · space toggle · ctrl+d decline · esc back"
+              : "↑↓ select · enter open · esc close"
       }
     >
       <Show

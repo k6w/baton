@@ -17,6 +17,7 @@ export type AttentionKind =
   | "scope"
   | "budget"
   | "learn"
+  | "leftovers"
   | "ready"
 
 export interface AttentionItem {
@@ -26,6 +27,8 @@ export interface AttentionItem {
   agentId?: string
   /** Request id (for approval and question items); the offer id for learn items. */
   requestId?: string
+  /** Leftovers batch id (for leftovers items). */
+  batchId?: string
   title: string
   detail?: string
   ts: number
@@ -39,6 +42,7 @@ const ORDER: AttentionKind[] = [
   "failed",
   "conflict",
   "merge",
+  "leftovers",
   "budget",
   "stalled",
   "looping",
@@ -136,6 +140,17 @@ export function attentionItems(run: RunState): AttentionItem[] {
         ts: a.lastEventAt ?? 0,
       })
   }
+  for (const b of run.leftovers.values()) {
+    const n = b.procs.length
+    out.push({
+      kind: "leftovers",
+      agentId: b.agentId,
+      batchId: b.batchId,
+      title: `${b.agent} left ${n === 1 ? "a program" : `${n} programs`} running`,
+      detail: b.procs.map((p) => leftoverLabel(p)).join(" · "),
+      ts: b.ts,
+    })
+  }
   for (const b of run.budgetHits)
     out.push({ kind: "budget", agentId: b.agentId, title: `Budget reached (${b.scope}): $${b.usedUsd.toFixed(2)} of $${b.limitUsd}`, ts: b.ts })
   for (const o of run.learnOffers.values())
@@ -149,12 +164,42 @@ export function attentionItems(run: RunState): AttentionItem[] {
     })
   const seen = new Map<string, number>()
   const withIds = out.map((it): AttentionItem => {
-    const base = (it.kind === "approval" || it.kind === "question" || it.kind === "learn") && it.requestId ? it.requestId : `${it.kind}:${it.agentId ?? ""}`
+    const base =
+      (it.kind === "approval" || it.kind === "question" || it.kind === "learn") && it.requestId
+        ? it.requestId
+        : it.kind === "leftovers" && it.batchId
+          ? `leftovers:${it.batchId}`
+          : `${it.kind}:${it.agentId ?? ""}`
     const n = seen.get(base) ?? 0
     seen.set(base, n + 1)
     return { id: n ? `${base}#${n}` : base, ...it }
   })
   return withIds.sort((x, y) => ORDER.indexOf(x.kind) - ORDER.indexOf(y.kind) || x.ts - y.ts)
+}
+
+/** 1.2 GB · 340 MB. */
+function memLabel(bytes: number): string {
+  const gb = bytes / 1024 ** 3
+  if (gb >= 10) return `${gb.toFixed(0)} GB`
+  if (gb >= 1) return `${gb.toFixed(1)} GB`
+  return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`
+}
+
+/** 45 s · 12 min · 3 h · 2 d. */
+export function ageLabel(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000))
+  if (s < 60) return `${s} s`
+  if (s < 3600) return `${Math.round(s / 60)} min`
+  if (s < 86_400) return `${Math.round(s / 3600)} h`
+  return `${Math.round(s / 86_400)} d`
+}
+
+/** "blender 1.2 GB · 12 min · :3000" — one program an agent left running. */
+export function leftoverLabel(p: { name: string; rss: number; started?: number; ports?: number[] }, now = Date.now()): string {
+  const parts = [`${p.name} ${memLabel(p.rss)}`]
+  if (p.started) parts.push(ageLabel(now - p.started))
+  if (p.ports?.length) parts.push(p.ports.map((x) => `:${x}`).join(" "))
+  return parts.join(", ")
 }
 
 /** How long after the inbox list changes approve keys are ignored, so a keypress meant for one row can't land on

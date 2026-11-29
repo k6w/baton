@@ -4,7 +4,7 @@
  * view itself is components/Memory.tsx. Numbers come from the daemon's `resources.snapshot`,
  * polled only while something on screen shows them.
  */
-import type { UiConfig } from "@batonsh/kernel"
+import { leftoverLabel, type UiConfig } from "@batonsh/kernel"
 import type { AgentMemory, ResourcesSnapshot } from "@batonsh/protocol"
 import type { ResolvedTheme } from "@batonsh/themes"
 import { clip, type Line, type Seg } from "./lines.ts"
@@ -31,8 +31,11 @@ export function memSpark(history: readonly number[], width = 12): string {
   return cells.join("").padStart(width)
 }
 
-/** A selectable row of the view: an agent, or one process in its tree. */
-export type MemRow = { kind: "agent"; agentId: string } | { kind: "proc"; agentId: string; pid: number; name: string; root: boolean }
+/** A selectable row of the view: an agent, one process in its tree, or a program an agent left running. */
+export type MemRow =
+  | { kind: "agent"; agentId: string }
+  | { kind: "proc"; agentId: string; pid: number; name: string; root: boolean }
+  | { kind: "leftover"; agentId: string; pid: number; name: string; pending: boolean }
 
 export function memRows(snap: ResourcesSnapshot | undefined): MemRow[] {
   const rows: MemRow[] = []
@@ -40,6 +43,7 @@ export function memRows(snap: ResourcesSnapshot | undefined): MemRow[] {
     rows.push({ kind: "agent", agentId: a.agentId })
     for (const p of a.top.slice(0, PROCS_PER_AGENT)) rows.push({ kind: "proc", agentId: a.agentId, pid: p.pid, name: p.name, root: !!p.root })
   }
+  for (const l of snap?.leftovers ?? []) rows.push({ kind: "leftover", agentId: l.agentId, pid: l.pid, name: l.name, pending: !!l.pending })
   return rows
 }
 
@@ -65,6 +69,8 @@ export interface MemLinesOpts {
   color?: (a: AgentMemory) => string | undefined
   /** Pending confirmation, shown at the bottom. */
   confirm?: string
+  /** Clock for ages (tests). */
+  now?: number
 }
 
 const STATUS_FG = (t: ResolvedTheme, status: string) =>
@@ -106,10 +112,7 @@ export function memLines(snap: ResourcesSnapshot | undefined, o: MemLinesOpts): 
     })
   if (snap.error) out.push({ segs: [{ text: `process table: ${snap.error}`, fg: t.warning }] })
   out.push({ segs: [] })
-  if (!snap.agents.length) {
-    out.push({ segs: [{ text: "No agents running.", fg: t.textMuted }] })
-    return out
-  }
+  if (!snap.agents.length) out.push({ segs: [{ text: "No agents running.", fg: t.textMuted }] })
   const nameW = Math.min(18, Math.max(6, ...snap.agents.map((a) => a.name.length)))
   let i = 0
   for (const a of snap.agents) {
@@ -139,6 +142,31 @@ export function memLines(snap: ResourcesSnapshot | undefined, o: MemLinesOpts): 
           ...(p.root ? [{ text: "  agent CLI", fg: t.textSubtle }] : []),
         ],
         ...(pon ? { bg: t.backgroundElement } : {}),
+      })
+      i++
+    }
+  }
+  const left = snap.leftovers ?? []
+  if (left.length) {
+    out.push({ segs: [] })
+    out.push({
+      segs: [
+        { text: "Left running by agents", fg: t.text, bold: true },
+        { text: "  k ends one", fg: t.textSubtle },
+      ],
+    })
+    for (const l of left) {
+      const on = i === o.sel
+      out.push({
+        segs: [
+          { text: on ? "▸ " : "  ", fg: t.primary },
+          { text: "  ", fg: t.textSubtle },
+          { text: leftoverLabel(l, o.now), fg: t.text },
+          { text: `  pid ${l.pid}`, fg: t.textSubtle },
+          { text: `  from ${l.agent}`, fg: t.textMuted },
+          ...(l.pending ? [{ text: "  waiting in the inbox", fg: t.warning }] : []),
+        ],
+        ...(on ? { bg: t.backgroundElement } : {}),
       })
       i++
     }

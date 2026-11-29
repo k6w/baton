@@ -4,7 +4,7 @@
  * only while someone watches (a client with the memory view or a `{mem}` status line asks every
  * few seconds with `watch`), plus a one-off read when free memory runs low.
  */
-import type { AgentMemory, AgentStatus, ProcRow, ProcTree, ResourcesSnapshot } from "@batonsh/protocol"
+import type { AgentMemory, AgentStatus, LeftoverInfo, ProcRow, ProcTree, ResourcesSnapshot } from "@batonsh/protocol"
 import { buildTrees } from "@batonsh/protocol"
 import type { AgentRuntime, Runtime } from "./runtime.ts"
 
@@ -36,6 +36,10 @@ export interface ResourceDeps {
   idleMs?: number
   /** Re-warn about low memory at most this often while it stays low (default 10 min). */
   warnEveryMs?: number
+  /** Programs agents left running, alive per the last sample ("Left running by agents"). */
+  leftovers?: (rows: ProcRow[]) => LeftoverInfo[]
+  /** Every fresh sample (leftovers drop what exited). */
+  onSample?: (rows: ProcRow[]) => void
   /** Timer factory (tests). */
   every?: (fn: () => void, ms: number) => () => void
 }
@@ -57,6 +61,7 @@ export class ResourceMonitor {
   private at = 0
   private trees = new Map<string, ProcTree>()
   private roots = new Map<string, number[]>()
+  private rows: ProcRow[] = []
   private history = new Map<string, number[]>()
   private inFlight: Promise<void> | undefined
   private lastDemand = Number.NEGATIVE_INFINITY
@@ -122,7 +127,11 @@ export class ResourceMonitor {
     this.samples++
     this.at = this.now()
     this.roots = roots
+    this.rows = rows
     this.trees = buildTrees(rows, roots)
+    try {
+      this.deps.onSample?.(rows)
+    } catch {}
     const live = new Set(roots.keys())
     for (const id of this.history.keys()) if (!live.has(id)) this.history.delete(id)
     for (const [id, t] of this.trees) {
@@ -153,6 +162,7 @@ export class ResourceMonitor {
     })
     agents.sort((a, b) => b.rss - a.rss)
     const daemon = this.deps.daemonRss()
+    const leftovers = this.deps.leftovers?.(this.rows) ?? []
     return {
       at: this.at,
       free: this.deps.free(),
@@ -161,6 +171,7 @@ export class ResourceMonitor {
       daemon,
       baton: daemon + agents.reduce((s, a) => s + a.rss, 0),
       agents,
+      ...(leftovers.length ? { leftovers } : {}),
       ...(this.error ? { error: this.error } : {}),
     }
   }

@@ -921,6 +921,17 @@ export function webClient(mdToHtml, lib) {
     return true
   }
   doc.addEventListener("change", (e) => {
+    const d = e.target?.dataset
+    if (d?.loEnd) {
+      const st = loState(d.loEnd)
+      st.end[e.target.checked ? "add" : "delete"](Number(d.pid))
+      return
+    }
+    if (d?.loRem) {
+      const st = loState(d.loRem)
+      st.remember[e.target.checked ? "add" : "delete"](d.name)
+      return
+    }
     if (e.target?.dataset) onQuestionInput(e.target)
   })
   doc.addEventListener("input", (e) => {
@@ -959,10 +970,50 @@ export function webClient(mdToHtml, lib) {
     looping: "Looping",
     scope: "Out of scope",
     learn: "Learn from this",
+    leftovers: "Left running",
     ready: "Ready to merge",
   }
   /** Learn offers whose wording you edited here (offer id → text), sent along when you apply. */
   const learnEdits = new Map()
+  /** Choices in a "left running" card, kept across re-renders: batchId → { end: Set<pid>, remember: Set<name> }. */
+  const LO = {}
+  const loState = (id) => (LO[id] = LO[id] || { end: new Set(), remember: new Set() })
+  function leftoverCard(a, i, sel) {
+    const st = loState(a.batchId)
+    const rows = (a.procs || [])
+      .map(
+        (p) =>
+          `<label class="qopt"><input type="checkbox" data-lo-end="${esc(a.batchId)}" data-pid="${p.pid}"${st.end.has(p.pid) ? " checked" : ""}> End <b>${esc(p.label)}</b> <span class="dim num">pid ${p.pid}</span></label>` +
+          `<label class="qopt dim"><input type="checkbox" data-lo-rem="${esc(a.batchId)}" data-name="${esc(p.name.toLowerCase())}"${st.remember.has(p.name.toLowerCase()) ? " checked" : ""}> Remember for ${esc(p.name)}</label>`,
+      )
+      .join("")
+    return (
+      `<article class="card${sel ? " sel" : ""}" aria-label="Left running: ${esc(a.title)}"><div class="card-k k-leftovers"><span class="led warn"></span>${KIND.leftovers}` +
+      `<span class="ago">${a.agent ? `${esc(a.agent)} · ` : ""}${stamp(a.ts)}</span></div><h3>${esc(a.title)}</h3>` +
+      `<div class="dim" style="font-size:12.5px">Nothing is ended until you decide.</div>` +
+      (a.detail ? `<div class="well">${esc(a.detail)}</div>` : "") +
+      `<div class="acts"><button class="btn bad" type="button" data-lo="end" data-i="${i}">End all</button><button class="btn" type="button" data-lo="keep" data-i="${i}">Keep all</button></div>` +
+      `<details${st.end.size || st.remember.size ? " open" : ""}><summary>Choose…</summary>${rows}<div class="acts"><button class="btn pri" type="button" data-lo="apply" data-i="${i}">Apply</button></div></details>` +
+      "</article>"
+    )
+  }
+  function decideLeftovers(a, how) {
+    const st = loState(a.batchId)
+    const all = (a.procs || []).map((p) => p.pid)
+    const end = how === "end" ? all : how === "keep" ? [] : all.filter((p) => st.end.has(p))
+    const remember = how === "apply" ? Array.from(st.remember) : []
+    return act("/api/leftovers", { batchId: a.batchId, end: end, remember: remember }, (r) =>
+      [
+        r.ended.length ? `Ended ${r.ended.length}` : "",
+        r.kept.length ? `kept ${r.kept.length}` : "",
+        r.failed.length ? `${r.failed.length} could not be ended` : "",
+      ]
+        .filter(Boolean)
+        .join(", "),
+    ).then(() => {
+      delete LO[a.batchId]
+    })
+  }
   /** Problems can be put away; approvals and plans can't. A problem that changes comes back. */
   const DISMISSABLE = { failed: 1, stalled: 1, looping: 1, scope: 1, merge: 1, conflict: 1, budget: 1 }
   // what the problem is, not when it was last touched: a conflict's time moves with every event of the agent
@@ -1077,6 +1128,7 @@ export function webClient(mdToHtml, lib) {
           }
         }
         if (a.kind === "spec" && S.view.spec && S.view.spec.status === "proposed") return { k: "a:spec", h: specCardHtml(S.view.spec, i, n === 0, a) }
+        if (a.kind === "leftovers" && a.batchId) return { k: `lo:${a.batchId}`, h: leftoverCard(a, i, n === 0) }
         if (a.kind === "approval") {
           const always = (a.options || []).filter((o) => o.kind === "allow_always")
           acts =
@@ -1816,6 +1868,17 @@ export function webClient(mdToHtml, lib) {
             "</div>",
         )
         .join("") +
+      (m.leftovers?.length
+        ? '<div class="mem-a"><div class="mem-h"><b>Left running by agents</b></div>' +
+          m.leftovers
+            .map(
+              (l) =>
+                `<div class="mem-h"><small class="num">${esc(l.label)} <span class="dim">from ${esc(l.agent)}${l.pending ? " · in the inbox" : ""}</span></small>` +
+                `<button class="btn sm ghost" type="button" data-loend="${l.pid}">End</button></div>`,
+            )
+            .join("") +
+          "</div>"
+        : "") +
       "</div>"
     )
   }
@@ -2759,6 +2822,12 @@ export function webClient(mdToHtml, lib) {
     if (d.qsend) return sendAnswers(d.qsend, d.qagent)
     if (d.qdecline) return postAnswer(d.qdecline, d.qagent, { decline: true }, "Question declined")
     if (d.kill) return stopAgent(d.kill)
+    if (d.lo) {
+      const item = S.view.attention[Number(d.i)]
+      if (item?.batchId) return decideLeftovers(item, d.lo)
+      return
+    }
+    if (d.loend) return act("/api/leftovers/end", { pid: Number(d.loend) }, (r) => (r.ok ? `Ended ${r.name || "it"}` : "Couldn't end it")).then(pollMemory)
     if (d.sleep)
       return act("/api/sleep", { agentId: d.sleep }, (r) => (r.ok ? "Asleep: wakes on the next message" : `Can't sleep: ${r.reason || "not now"}`)).then(
         pollMemory,

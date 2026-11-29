@@ -190,6 +190,17 @@ export function startControlServer(
       return { ok: true, name }
     },
     "resources.snapshot": (p) => rt.resources.snapshot(!!p?.watch),
+    "leftovers.resolve": (p) =>
+      rt.leftovers.resolve(
+        String(p.batchId),
+        (p.end ?? []).map(Number).filter((n) => n > 0),
+        (p.remember ?? []).map(String),
+      ),
+    "leftovers.end": async (p) => {
+      const pid = Number(p.pid)
+      if (!(pid > 0)) throw new Error("pid must be a positive number")
+      return rt.leftovers.endKept(pid)
+    },
     "agent.rename": (p) => {
       rt.rename(p.agentId, p.name, p.label)
       return { ok: true }

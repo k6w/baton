@@ -9,7 +9,7 @@
  * - worktree and project paths shortened to the part that means something;
  * - command output without terminal escape codes.
  */
-import { type AttentionItem, attentionItems, collapseEchoes, displayStatus, type FeedItem, type RunState, watchers } from "@batonsh/kernel"
+import { type AttentionItem, attentionItems, collapseEchoes, displayStatus, type FeedItem, leftoverLabel, type RunState, watchers } from "@batonsh/kernel"
 import type { Question, ResourcesSnapshot, ToolKind } from "@batonsh/protocol"
 
 // ───────────────────────────── text ─────────────────────────────
@@ -417,6 +417,7 @@ export function buildView(s: RunState, opts: ViewOptions = {}) {
     const p = a.requestId ? s.approvals.get(a.requestId) : undefined
     const q = a.kind === "question" && a.requestId ? s.questions.get(a.requestId) : undefined
     const o = a.kind === "learn" && a.requestId ? s.learnOffers.get(a.requestId) : undefined
+    const lo = a.kind === "leftovers" && a.batchId ? s.leftovers.get(a.batchId) : undefined
     return {
       ...a,
       title: shortenPaths(a.title, ctx.projectRoot),
@@ -426,6 +427,7 @@ export function buildView(s: RunState, opts: ViewOptions = {}) {
       options: p?.options,
       ...(q ? { questions: q.questions } : {}),
       ...(o ? { learn: { text: o.text, target: o.target, rule: o.rule, skill: o.skill, source: o.source, by: o.by } } : {}),
+      ...(lo ? { procs: lo.procs.map((p) => ({ ...p, label: leftoverLabel(p) })) } : {}),
     }
   })
   // spend rate, projected total and ETAs as of now (the page counts the ETAs down between views)
@@ -655,6 +657,7 @@ export function memoryPanel(snap: ResourcesSnapshot, leadId?: string) {
       history: a.history.slice(-20),
       sleepable: a.agentId !== leadId && a.status === "ready" && !a.noProcess,
     })),
+    leftovers: (snap.leftovers ?? []).map((l) => ({ pid: l.pid, name: l.name, label: leftoverLabel(l), agent: l.agent, pending: !!l.pending })),
   }
 }
 

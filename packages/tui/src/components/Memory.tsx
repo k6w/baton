@@ -1,6 +1,6 @@
 /**
  * Memory view (/mem, alt+m): RAM per agent with a sparkline, the biggest processes in each tree
- * and the machine's free memory. `s` puts the agent to sleep (idle-sleep path), `k` ends the
+ * and the machine's free memory, then programs agents left running. `s` puts the agent to sleep, `k` ends the
  * selected helper process, `x` stops the agent; both ask first.
  */
 import type { ResourcesSnapshot } from "@batonsh/protocol"
@@ -39,6 +39,7 @@ export function MemoryView(props: { onClose: () => void }) {
 
   const sleep = async (row: MemRow | undefined) => {
     if (!row || !ui.client) return
+    if (row.kind === "leftover") return ui.toast("that program isn't an agent: k ends it", "warn")
     const name = agentName(row.agentId)
     try {
       const r = await ui.client.call("agent.sleep", { agentId: row.agentId })
@@ -52,6 +53,23 @@ export function MemoryView(props: { onClose: () => void }) {
 
   const askKill = (row: MemRow | undefined) => {
     if (!row || !ui.client) return
+    if (row.kind === "leftover") {
+      const l = snap()?.leftovers?.find((x) => x.pid === row.pid)
+      const client = ui.client
+      return setPending({
+        text: `End ${row.name} (pid ${row.pid}${l ? `, ${fmtMem(l.rss)}` : ""}), left running by ${l?.agent ?? "an agent"}?`,
+        run: async () => {
+          try {
+            const r = await client.call("leftovers.end", { pid: row.pid })
+            if (r.ok) ui.toast(`ended ${r.name ?? row.name} (pid ${row.pid})`)
+            else ui.toast(`couldn't end ${row.name} (pid ${row.pid})`, "warn")
+            await refresh()
+          } catch (e) {
+            fail("end", e)
+          }
+        },
+      })
+    }
     if (row.kind !== "proc") return ui.toast("select a process under the agent (↓), or x to stop the agent", "warn")
     if (row.root) return ui.toast(`that is ${agentName(row.agentId)}'s own CLI: x stops the agent`, "warn")
     const proc = snap()
@@ -74,6 +92,7 @@ export function MemoryView(props: { onClose: () => void }) {
 
   const askStop = (row: MemRow | undefined) => {
     if (!row || !ui.client) return
+    if (row.kind === "leftover") return askKill(row)
     const client = ui.client
     const name = agentName(row.agentId)
     setPending({

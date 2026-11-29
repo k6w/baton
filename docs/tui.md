@@ -70,6 +70,9 @@ Everything that needs you is in the inbox (<kbd>ctrl</kbd>+<kbd>a</kbd>):
   takes your own words, Enter moves on and sends, <kbd>ctrl</kbd>+<kbd>d</kbd> declines. A banner in
   the orchestrator pane says a question is waiting, and the agent shows as waiting for you.
 - **Plans** to approve, stuck agents and conflicts.
+- **Programs an agent left running** once it stopped (a Blender it opened, a dev server): `e` ends all,
+  `K` keeps all, `c` chooses per program (`space` end / keep, `r` remember for that program). Kept ones
+  are listed in `/mem`. See [troubleshooting](troubleshooting.md#agents).
 
 The same items can be answered from the [web view and your phone](remote.md).
 

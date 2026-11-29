@@ -5,6 +5,14 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+**Programs agents leave running**
+- When an agent stops (kill, finish and stop, sleep, run end, Baton exit), Baton ends its process tree as before, then
+  looks for programs that detached from it (`start` / Start-Process, `nohup &`, `setsid`, a Blender it opened, a dev
+  server). Found through a Windows Job Object per agent, the `BATON_AGENT_ID` marker on Linux, and processes working in
+  the agent's own worktree. One inbox item ("codex-1 left 3 programs running", each with memory, age and port) offers
+  End all / Keep all / Choose…, plus "remember for <program>"; nothing is ended while undecided. Kept ones show in `/mem`
+  under "Left running by agents" (`k` ends one). `[resources] leftovers = "ask" | "end" | "keep"` and
+  `[resources.leftover_rules]` decide without asking.
 **The team's PLAN: one living doc every agent reads and updates**
 - Each run has a shared markdown PLAN (goal, approach, decisions, open questions, who does what, a log), seeded
   from the lead's `plan_tasks` and kept in the run state dir. Agents use `plan_read`, `plan_edit(section, text,

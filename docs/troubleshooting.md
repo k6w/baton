@@ -39,6 +39,28 @@ then spawn again. `baton doctor` shows free RAM against the limit; `resources.mi
 the check off. `/mem` (alt+m) shows which agents and which of their processes (MCP servers, dev
 servers, browsers) use the memory: `s` puts one to sleep, `k` ends a helper process.
 
+**"codex-1 left 3 programs running"** (programs agents leave running)
+Stopping an agent (kill, finish and stop, sleep, end of the run) ends its whole process tree. Some
+programs detach from that tree and would survive it: a Blender it opened, a dev server started with
+`nohup … &`, `setsid`, `start` / `Start-Process` on Windows, tools that daemonize. Baton looks for them
+once the tree is gone and asks you in one inbox item, listing each program with its memory, age and the
+port it listens on. Nothing is ended while you decide.
+
+- TUI inbox: `e` ends all, `K` keeps all, `c` (or enter) chooses: `space` toggles end / keep per program,
+  `r` remembers that choice for the program, enter applies. The web inbox has End all, Keep all and Choose….
+- Kept programs are listed in `/mem` under "Left running by agents" until they exit; `k` ends one there.
+- "Remember for blender" writes `[resources.leftover_rules] blender = "keep"` to your own config
+  (`~/.config/baton/config.toml`), so the next time nobody is asked. `resources.leftovers = "end"` or
+  `"keep"` decides for every program without a rule.
+- When Baton itself exits, rules and `resources.leftovers` still apply; programs nobody decided on keep running.
+
+How Baton knows they are the agent's: on Windows every agent CLI runs in a Job Object, which the programs
+it starts stay in even when they detach (nothing in it ends when the job is let go). On Linux every agent
+process carries `BATON_AGENT_ID`. On every OS, processes working inside the agent's own worktree (their
+working directory or paths on their command line) that started after the agent count too, with whatever
+they started. Programs you started yourself are never listed: nothing in the project folder (only in a
+worker's own worktree), nothing older than the agent, and never Baton or what it runs in.
+
 **Agents keep asking for permission**
 Raise the autonomy dial (`shift+tab`: normal → auto → yolo), or allow specific actions:
 

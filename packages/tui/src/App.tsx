@@ -341,7 +341,7 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
   const jumpTo = (it: AttentionItem) => {
     ui.setZoomed(null)
     if (it.kind === "plan") return ui.setOverlay("tasks")
-    if (it.kind === "approval" || it.kind === "question" || it.kind === "spec") return ui.setOverlay("inbox")
+    if (it.kind === "approval" || it.kind === "question" || it.kind === "spec" || it.kind === "leftovers") return ui.setOverlay("inbox")
     if (!it.agentId) return ui.toast(it.title)
     const idx = cells()
       .filter((c) => c.kind === "agent")

@@ -4,10 +4,13 @@
  * socket, MCP server) are thin wrappers around this class.
  */
 
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { totalmem as osTotalmem } from "node:os"
+import { dirname, join } from "node:path"
 import {
   type BatonConfig,
   cleanTitle,
+  configDir,
   EventStore,
   gitInfo,
   HOUSE_STYLE,
@@ -21,6 +24,7 @@ import {
   readSkill,
   resolveSecret,
   type Skill,
+  setTomlValue,
   titleFromTask,
 } from "@batonsh/kernel"
 import {
@@ -35,9 +39,13 @@ import {
   type BusKind,
   type Delivery,
   deferred,
+  endProcess,
+  JobObject,
   newId,
   type PermissionOption,
   type ProcRow,
+  readListeningPorts,
+  readProcessDetails,
   readProcessTable,
   runCapture,
   type SessionConfig,
@@ -45,6 +53,7 @@ import {
   shellCommand,
   type ToolContent,
   type ToolKind,
+  terminateProcess,
 } from "@batonsh/protocol"
 import { BackgroundJobs, NUDGE, pendingWork } from "./background.ts"
 import { Checkpoints } from "./checkpoints.ts"
@@ -54,6 +63,7 @@ import { watchForecast } from "./forecast-watch.ts"
 import { clipWithPointer, readStoredMessage, readStoredResult, resultIds, saveMessage, saveResult } from "./full-text.ts"
 import { checkEvidence, claimsPassed, doneMeansBlock, needsEvidence } from "./gates.ts"
 import { Learning } from "./learn.ts"
+import { type LeftoverDeps, LeftoverManager } from "./leftovers.ts"
 import { SharedPlan } from "./plan-doc.ts"
 import { identityBlock, loadPlaybook } from "./playbooks.ts"
 import { type Autonomy, PolicyEngine, pickOption } from "./policy.ts"
@@ -313,6 +323,8 @@ export interface RuntimeOptions {
   totalmem?: () => number
   /** The OS process table (tests inject fixtures). */
   readProcessTable?: () => Promise<ProcRow[]>
+  /** Leftover-program tracking overrides (tests inject process lists, a fake job, a fake end). */
+  leftovers?: Partial<LeftoverDeps>
 }
 
 const GIB = 1024 ** 3
@@ -375,6 +387,12 @@ export class Runtime {
   private totalmem: () => number
   /** Memory per agent process tree (the memory view, low-memory warnings). */
   readonly resources: ResourceMonitor
+  /** Programs agents left running once they stopped (one inbox item each stop, kept ones in /mem). */
+  readonly leftovers: LeftoverManager
+  /** Leftover sweeps still running (Baton waits for them before it exits). */
+  private leftoverSweeps = new Set<Promise<unknown>>()
+  /** close() has begun: leftovers are no longer asked about. */
+  private shuttingDown = false
   /** Worker checkpoints ("where I am"): prompting, automatic snapshots, the fresh-session brief. */
   readonly checkpoints: Checkpoints
   /** Spec-first: the spec the lead proposes, the red run, the approval, its protected tests. */
@@ -385,16 +403,34 @@ export class Runtime {
   constructor(opts: RuntimeOptions) {
     this.freemem = opts.freemem ?? availableMemory
     this.totalmem = opts.totalmem ?? osTotalmem
+    this.leftovers = new LeftoverManager({
+      readDetails: () => readProcessDetails(),
+      readPorts: () => readListeningPorts(),
+      end: (pid) => endProcess(pid, { terminate: terminateProcess }),
+      mode: () => this.config.resources.leftovers,
+      rules: () => this.config.resources.leftover_rules,
+      saveRule: (program, action) => this.saveLeftoverRule(program, action),
+      emit: (ev, agentId) => void this.emit(ev, agentId),
+      livePids: (except) => [...this.agents.values()].filter((a) => !a.closing && a.info.agentId !== except).flatMap((a) => a.session?.pids?.() ?? []),
+      createJob: () => JobObject.create(),
+      ...opts.leftovers,
+    })
     this.resources = new ResourceMonitor({
       agents: () =>
         [...this.agents.values()]
           .filter((a) => !a.closing)
-          .map((a) => ({
-            agentId: a.info.agentId,
-            name: a.info.name,
-            status: this.state.agents.get(a.info.agentId)?.status ?? "starting",
-            pids: a.session?.pids?.() ?? [],
-          })),
+          .map((a) => {
+            const pids = a.session?.pids?.() ?? []
+            this.leftovers.track(a.info.agentId, pids)
+            return {
+              agentId: a.info.agentId,
+              name: a.info.name,
+              status: this.state.agents.get(a.info.agentId)?.status ?? "starting",
+              pids,
+            }
+          }),
+      leftovers: (rows) => this.leftovers.list(rows),
+      onSample: (rows) => this.leftovers.prune(rows),
       readTable: opts.readProcessTable ?? (() => readProcessTable()),
       free: () => this.freemem(),
       total: () => this.totalmem(),
@@ -805,6 +841,7 @@ export class Runtime {
       throw new Error(`${name} was stopped while starting`)
     }
     rt.session = session
+    this.leftovers.track(agentId, session.pids?.() ?? [])
     if (params.restore) {
       rt.restoredFrom = params.restore
       this.freshSession(rt, params.resumeId, params.restore)
@@ -870,6 +907,7 @@ export class Runtime {
     rt.sleepClose = closing
     await closing
     if (rt.sleepClose === closing) rt.sleepClose = undefined
+    this.sweepLeftovers(rt, false)
     return true
   }
 
@@ -933,6 +971,7 @@ export class Runtime {
     }
     rt.sleeping = undefined
     rt.session = session
+    this.leftovers.track(agentId, session.pids?.() ?? [])
     this.freshSession(rt, s.resumeId, { runId: this.runId, agentId })
     rt.idleSince = rt.lastEventAt = Date.now()
     const st = this.state.agents.get(agentId)?.status
@@ -1077,6 +1116,7 @@ export class Runtime {
         queueMicrotask(() => this.flushInbox(rt))
         break
       case "agent.status":
+        this.leftovers.track(agentId, rt.session?.pids?.() ?? [])
         if (stored.data.status === "ready") {
           rt.busy = false
           rt.idleSince = Date.now()
@@ -1167,6 +1207,9 @@ export class Runtime {
 
   private async handleExit(rt: AgentRuntime, reason: string): Promise<void> {
     rt.closing = true
+    // where it worked, before its workspace is let go (the leftover sweep looks there)
+    const ws = this.collab.workspaces.byAgent.get(rt.info.agentId)
+    const worktree = ws?.mode === "worktree" ? (ws.root ?? ws.path) : undefined
     const wasBusy = rt.busy
     rt.busy = false
     if (rt.flushTimer) clearTimeout(rt.flushTimer)
@@ -1187,6 +1230,7 @@ export class Runtime {
     if (!this.closed) await this.collab.remove(rt.info.agentId).catch(() => {})
     // the entry stays (names, reviews and results still refer to it); what it held goes
     rt.session = undefined
+    this.sweepLeftovers(rt, true, worktree)
     rt.inbox.length = 0
     rt.deliveries.length = 0
     rt.turnEdits.clear()
@@ -1283,6 +1327,35 @@ export class Runtime {
     } catch {}
     if (this.state.agents.get(agentId)?.status !== "exited") this.emit({ type: "agent.exited", data: { code: 0, reason: "killed" } }, agentId)
     await this.onExited(rt, "killed")
+  }
+
+  /** After an agent stopped (its tree already ended): look for what it left running. */
+  private sweepLeftovers(rt: AgentRuntime, final: boolean, worktree?: string) {
+    const ws = this.collab.workspaces.byAgent.get(rt.info.agentId)
+    const dir = worktree ?? (ws?.mode === "worktree" ? (ws.root ?? ws.path) : undefined)
+    const p: Promise<unknown> = this.leftovers
+      .collect(rt.info.agentId, { name: rt.info.name, worktree: dir, final, exiting: this.shuttingDown })
+      .catch(() => [])
+      .finally(() => this.leftoverSweeps.delete(p))
+    this.leftoverSweeps.add(p)
+  }
+
+  /** "Remember for blender": [resources.leftover_rules] in the user's config, and in effect right away. */
+  private saveLeftoverRule(program: string, action: "end" | "keep") {
+    this.config.resources.leftover_rules = { ...this.config.resources.leftover_rules, [program]: action }
+    const path = join(configDir(), "config.toml")
+    try {
+      mkdirSync(dirname(path), { recursive: true })
+      const text = existsSync(path) ? readFileSync(path, "utf8") : ""
+      const key = /^[A-Za-z0-9_-]+$/.test(program) ? program : JSON.stringify(program)
+      writeFileSync(path, setTomlValue(text, `resources.leftover_rules.${key}`, action))
+      this.emit({
+        type: "orch.note",
+        data: { level: "info", text: `Remembered: ${action} ${program} when an agent leaves it running (resources.leftover_rules in ${path})` },
+      })
+    } catch (e) {
+      this.emit({ type: "log", data: { level: "warn", message: `could not save the rule for ${program}: ${e instanceof Error ? e.message : String(e)}` } })
+    }
   }
 
   /** Why a new heavy process (worker, headless browser) should wait for memory, or undefined. */
@@ -2587,10 +2660,14 @@ export class Runtime {
     if (this.closed) return
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
     if (this.watchdogTimer) clearInterval(this.watchdogTimer)
+    this.shuttingDown = true
     this.resources.close()
     // what was still running is what resuming this run brings back (agents killed earlier stay gone)
     const agents = [...this.agents.values()].filter((a) => !a.closing).map((a) => a.info.agentId)
     await Promise.all([...this.agents.keys()].map((id) => this.kill(id)))
+    // rules and resources.leftovers still apply; what nobody decided keeps running
+    if (this.leftoverSweeps.size) await Promise.race([Promise.all([...this.leftoverSweeps]), new Promise((r) => setTimeout(r, 20_000))])
+    this.leftovers.close()
     await this.screens.closeAll()
     this.emit({ type: "run.ended", data: { reason: "shutdown", agents } })
     this.closed = true

@@ -231,6 +231,7 @@ export class Collaboration {
     const agent = this.rt.agents.get(agentId)
     if (!agent) throw new Error("no such agent")
     const r = await this.workspaces.revertHunk(agentId, file, hunkIndex, expect)
+    this.rt.emit({ type: "workspace.reverted", data: { file, lines: (expect ?? []).filter((l) => l[0] === "+" || l[0] === "-").slice(0, 40) } }, agentId)
     await this.refresh(agentId)
     const sample = (expect ?? [])
       .filter((l) => l[0] === "+" || l[0] === "-")

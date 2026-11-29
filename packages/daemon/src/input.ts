@@ -305,6 +305,22 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
       }
       return { routedTo: [], command: cmd, output: skillsGallery(rt) }
     }
+    case "learned": {
+      // /learned · /learned undo <id>
+      if (args[0] === "undo") {
+        if (!args[1]) throw new Error("usage: /learned undo <id>")
+        const l = rt.learning.undo(args[1])
+        return { routedTo: [], command: cmd, output: `unlearned: ${l.text} (out of ${l.where})` }
+      }
+      const { learned } = rt.learning.list()
+      return {
+        routedTo: [],
+        command: cmd,
+        output: learned.length
+          ? `${learned.map((l) => `${l.id}  ${l.date}  ${l.text}  → ${l.where}\n    ${l.source.context ?? l.source.kind}: "${l.source.quote}"`).join("\n")}\n/learned undo <id> takes one back`
+          : "nothing learned yet: when you correct the team, Baton offers to save it as a rule (in the inbox)",
+      }
+    }
     case "notes": {
       if (!rt.config.features.notes) return off("notes")
       if (args[0] === "add" && args.length > 1) {
@@ -611,12 +627,21 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
     }
     case "approve":
     case "deny": {
+      // /deny [all] [why…]: the reason goes to the agent (and Baton may offer to learn a rule from it)
       const pending = [...rt.state.approvals.values()].sort((a, b) => a.ts - b.ts)
-      const targets = args[0] === "all" ? pending : pending.slice(0, 1)
+      const all = args[0] === "all"
+      const targets = all ? pending : pending.slice(0, 1)
+      const reason =
+        cmd === "deny"
+          ? args
+              .slice(all ? 1 : 0)
+              .join(" ")
+              .trim() || undefined
+          : undefined
       for (const p of targets) {
         const want = cmd === "approve" ? "allow_once" : "reject_once"
         const opt = p.options.find((o) => o.kind === want) ?? p.options.find((o) => o.kind.startsWith(cmd === "approve" ? "allow" : "reject"))
-        await rt.resolvePermission(p.agentId, p.requestId, opt?.optionId ?? null)
+        await rt.resolvePermission(p.agentId, p.requestId, opt?.optionId ?? null, "user", opts.who, reason)
       }
       return { routedTo: [], command: cmd, output: `${cmd === "approve" ? "approved" : "denied"} ${targets.length}` }
     }

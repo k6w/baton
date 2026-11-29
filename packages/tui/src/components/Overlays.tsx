@@ -1,6 +1,6 @@
 /** Modal overlays: command palette, approvals inbox, help. */
 
-import { type AttentionItem, type AttentionKind, attentionItems, guardApprove, resolveSelection } from "@batonsh/kernel"
+import { type AttentionItem, type AttentionKind, attentionItems, guardApprove, mechanicalRule, resolveSelection } from "@batonsh/kernel"
 import type { InputRenderable } from "@opentui/core"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import { createMemo, createSignal, For, type JSX, Show } from "solid-js"
@@ -160,6 +160,7 @@ const KIND_STYLE: Record<AttentionKind, { glyph: string; token: "warning" | "err
   stalled: { glyph: "‖", token: "warning" },
   looping: { glyph: "↻", token: "warning" },
   scope: { glyph: "↗", token: "warning" },
+  learn: { glyph: "✎", token: "info" },
   ready: { glyph: "✓", token: "success" },
 }
 
@@ -238,6 +239,83 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     }
     if (items().length === 0 && ui.overlay() === "inbox") props.onClose()
   }
+  // ── typed text: a learn offer's wording (e), or why you deny an approval (r) ──
+  const [typing, setTyping] = createSignal<{ id: string; kind: "rule" | "reason"; text: string } | undefined>()
+  /** Picking which project skill a learned rule goes to (s with hand-written skills around). */
+  const [skillPick, setSkillPick] = createSignal<{ id: string; skills: string[] } | undefined>()
+  /** Edited wording per offer (kept until applied). */
+  const [edits, setEdits] = createSignal(new Map<string, string>())
+  const learnText = (id: string) => edits().get(id) ?? ui.run.learnOffers.get(id)?.text ?? ""
+  const setEdit = (id: string, text: string | undefined) => {
+    const m = new Map(edits())
+    if (text === undefined) m.delete(id)
+    else m.set(id, text)
+    setEdits(m)
+  }
+  const learn = async (id: string, target: "note" | "skill" | "rule", skill?: string) => {
+    const o = ui.run.learnOffers.get(id)
+    if (!o || !ui.client) return
+    const text = learnText(id)
+    if (target === "rule" && !o.rule && !mechanicalRule(text))
+      return ui.toast("not a mechanical rule (a commit-message pattern or a path): n note or s skill", "warn")
+    try {
+      const r = await ui.client.call("learn.apply", { offerId: id, target, ...(edits().has(id) ? { text } : {}), ...(skill ? { skill } : {}) })
+      setEdit(id, undefined)
+      ui.toast(`learned: ${r.learned.text} (${r.learned.where})${r.warning ? ` — ${r.warning}` : ""}`, r.warning ? "warn" : "info")
+    } catch (e) {
+      ui.toast(e instanceof Error ? e.message : String(e), "error")
+    }
+    if (items().length === 0 && ui.overlay() === "inbox") props.onClose()
+  }
+  const toSkill = async (id: string) => {
+    let skills: string[] = []
+    try {
+      skills = (await ui.client?.call("learn.list", {}))?.skills ?? []
+    } catch {}
+    const others = skills.filter((x) => x !== "house-style")
+    if (!others.length) return void learn(id, "skill")
+    setSkillPick({ id, skills: ["house-style", ...others].slice(0, 9) })
+  }
+  const dismissOffer = async (id: string) => {
+    try {
+      await ui.client?.call("learn.dismiss", { offerId: id })
+      setEdit(id, undefined)
+      ui.toast("dismissed — Baton won't offer that again")
+    } catch (e) {
+      ui.toast(e instanceof Error ? e.message : String(e), "error")
+    }
+    if (items().length === 0 && ui.overlay() === "inbox") props.onClose()
+  }
+  const denyWithReason = async (requestId: string, reason: string) => {
+    const p = ui.run.approvals.get(requestId)
+    if (!p || !ui.client) return
+    const deny = p.options.find((o) => o.kind === "reject_once") ?? p.options.find((o) => o.kind.startsWith("reject"))
+    try {
+      await ui.client.call("permission.respond", { agentId: p.agentId, requestId, optionId: deny?.optionId ?? null, reason })
+      ui.toast("denied — the agent was told why")
+    } catch (e) {
+      ui.toast(e instanceof Error ? e.message : String(e), "error")
+    }
+    if (items().length === 0 && ui.overlay() === "inbox") props.onClose()
+  }
+  /** A key while typing: enter saves, esc cancels; everything else edits the text. */
+  const typingKey = (k: { name?: string; sequence?: string; ctrl?: boolean; meta?: boolean }) => {
+    const cur = typing()
+    if (!cur) return
+    if (k.name === "escape") return void setTyping(undefined)
+    if (k.name === "return" || k.name === "enter") {
+      setTyping(undefined)
+      const text = cur.text.replace(/\s+/g, " ").trim()
+      if (cur.kind === "rule") {
+        if (text) setEdit(cur.id, text)
+        ui.toast("rule text updated — n note · s skill · r rule")
+      } else if (text) void denyWithReason(cur.id, text)
+      return
+    }
+    if (k.name === "backspace") return void setTyping({ ...cur, text: cur.text.slice(0, -1) })
+    if (k.ctrl && k.name === "u") return void setTyping({ ...cur, text: "" })
+    if (k.sequence && !k.ctrl && !k.meta && [...k.sequence].every((c) => c >= " ")) setTyping({ ...cur, text: cur.text + k.sequence })
+  }
   // ── questions: answered in a card right here ──
   const forms = new Map<string, QuestionForm>()
   const [formVersion, setFormVersion] = createSignal(0)
@@ -280,6 +358,19 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
   useKeyboard((k) => {
     const ks = keyString(k)
     const it = current()
+    const cur = typing()
+    if (cur) {
+      if (!ui.run.learnOffers.has(cur.id) && !ui.run.approvals.has(cur.id)) setTyping(undefined)
+      else return typingKey(k)
+    }
+    const pick = skillPick()
+    if (pick) {
+      setSkillPick(undefined)
+      const chosen = /^[1-9]$/.test(ks) ? pick.skills[Number(ks) - 1] : undefined
+      if (chosen) void learn(pick.id, "skill", chosen)
+      else if (k.name === "return" || k.name === "enter") void learn(pick.id, "skill")
+      return
+    }
     const ans = answering()
     if (ans && !ui.run.questions.has(ans)) setAnswering(undefined)
     else if (ans) {
@@ -303,9 +394,16 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     else if (it.kind === "approval" && (ks === "d" || ks === "n")) void respond("reject_once")
     else if (it.kind === "approval" && ks === "shift+d") void respond("reject_always")
     else if (it.kind === "approval" && ks === "s") void stopTurn()
+    else if (it.kind === "approval" && ks === "r" && it.requestId) setTyping({ id: it.requestId, kind: "reason", text: "" })
+    else if (it.kind === "learn" && it.requestId && ks === "n") void learn(it.requestId, "note")
+    else if (it.kind === "learn" && it.requestId && ks === "s") void toSkill(it.requestId)
+    else if (it.kind === "learn" && it.requestId && ks === "r") void learn(it.requestId, "rule")
+    else if (it.kind === "learn" && it.requestId && ks === "e") setTyping({ id: it.requestId, kind: "rule", text: learnText(it.requestId) })
+    else if (it.kind === "learn" && it.requestId && ks === "x") void dismissOffer(it.requestId)
     else if (k.name === "return" || k.name === "enter") {
       // Enter never approves (too easy to press meaning something else): it only opens / jumps
-      if (it.kind === "approval") ui.toast("a allow · A always · d deny · D never · s stop turn")
+      if (it.kind === "approval") ui.toast("a allow · A always · d deny · r deny, saying why · D never · s stop turn")
+      else if (it.kind === "learn") ui.toast("n team note · s skill · r house rule · e edit the text · x dismiss")
       else {
         props.onClose()
         props.onJump(it)
@@ -322,6 +420,18 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
       const who = it.agentId ? (ui.run.agents.get(it.agentId)?.name ?? "agent") : "agent"
       if (f) return questionCard(f, { active: answering() === it.requestId, width: 82, theme: t, who })
     }
+    const typed = typing()
+    if (it.kind === "learn" && it.requestId) {
+      const o = ui.run.learnOffers.get(it.requestId)
+      if (o)
+        return learnCard(o, {
+          text: learnText(o.offerId),
+          ...(typed?.id === o.offerId ? { typing: typed.text } : {}),
+          ...(skillPick()?.id === o.offerId ? { pick: skillPick() } : {}),
+          theme: t,
+          width: 82,
+        })
+    }
     const lines: Seg[][] = [[{ text: it.title, fg: t.text, bold: true }]]
     if (it.detail) for (const l of wrap(it.detail, 82).slice(0, 5)) lines.push([{ text: l, fg: t.textMuted }])
     if (it.kind === "approval") {
@@ -332,10 +442,20 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
         if (p.cwd) lines.push([{ text: `in ${p.cwd}`, fg: t.textMuted }])
       }
       if (p) lines.push([{ text: `options: ${p.options.map((o) => o.name).join(" · ")}`, fg: t.textSubtle }])
+      if (typed && typed.id === it.requestId) {
+        lines.push([{ text: "why? (the agent is told; Baton may offer to make it a rule)", fg: t.textMuted }])
+        lines.push([
+          { text: "> ", fg: t.accent, bold: true },
+          { text: typed.text, fg: t.text },
+          { text: "▌", fg: t.accent },
+        ])
+        lines.push([{ text: "enter deny · esc back", fg: t.textSubtle }])
+        return lines
+      }
     }
     const hint: Partial<Record<AttentionKind, string>> = {
       question: "enter: answer · ctrl+d decline",
-      approval: "a allow · A always · d deny · D never · s stop turn",
+      approval: "a allow · A always · d deny · r deny, saying why · D never · s stop turn",
       plan: "enter: review the plan",
       failed: "enter: open the agent",
       conflict: "enter: open changes — merge one side, then /sync the other",
@@ -354,7 +474,13 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
       title={`Inbox (${items().length})`}
       width={88}
       height={Math.max(24, Math.min(12, items().length) + detail().length + 4)}
-      hint={answering() ? "enter send · ↑↓ move · 1-9 pick · space toggle · ctrl+d decline · esc back" : "↑↓ select · enter open · esc close"}
+      hint={
+        typing()
+          ? "type · enter save · esc back"
+          : answering()
+            ? "enter send · ↑↓ move · 1-9 pick · space toggle · ctrl+d decline · esc back"
+            : "↑↓ select · enter open · esc close"
+      }
     >
       <Show when={items().length > 0} fallback={<Txt value={segs({ text: "All clear — nothing needs you right now.", fg: ui.theme().textMuted })} />}>
         <ListView
@@ -383,6 +509,65 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
 }
 
 type Theme = ReturnType<ReturnType<typeof useUi>["theme"]>
+
+/**
+ * A learn card: "Turn this into a rule?", the proposed rule (or the text being edited), where it
+ * came from (the user's words, the agent, the file) and the targets.
+ */
+export function learnCard(
+  o: {
+    text: string
+    target: string
+    rule?: { key: string; value: string }
+    skill?: string
+    source: { quote: string; context?: string; kind: string }
+    by?: string
+  },
+  v: { text: string; typing?: string; pick?: { skills: string[] }; theme: Theme; width: number },
+): Seg[][] {
+  const t = v.theme
+  const lines: Seg[][] = [[{ text: "Turn this into a rule?", fg: t.info, bold: true }, ...(o.by ? [{ text: `  reworded by ${o.by}`, fg: t.textMuted }] : [])]]
+  if (v.typing !== undefined) {
+    const rows = wrap(v.typing, v.width - 4)
+    rows.forEach((r, i) => {
+      lines.push([
+        { text: i ? "  " : "> ", fg: t.accent, bold: true },
+        { text: r, fg: t.text },
+        ...(i === rows.length - 1 ? [{ text: "▌", fg: t.accent }] : []),
+      ])
+    })
+    if (!rows.length)
+      lines.push([
+        { text: "> ", fg: t.accent, bold: true },
+        { text: "▌", fg: t.accent },
+      ])
+  } else for (const l of wrap(v.text, v.width - 2)) lines.push([{ text: `  ${l}`, fg: t.text, bold: true }])
+  const ctx = o.source.context ?? o.source.kind
+  for (const l of wrap(`${ctx}: "${o.source.quote}"`, v.width).slice(0, 3)) lines.push([{ text: l, fg: t.textMuted }])
+  if (o.rule) lines.push([{ text: `as a house rule: [rules] ${o.rule.key} += ${JSON.stringify(o.rule.value)}`, fg: t.textSubtle }])
+  if (v.pick) {
+    lines.push([{ text: "which skill?", fg: t.text, bold: true }])
+    v.pick.skills.forEach((name, i) => {
+      lines.push([
+        { text: ` ${i + 1} `, fg: t.accent, bold: true },
+        { text: name, fg: t.text },
+      ])
+    })
+    lines.push([{ text: "1-9 pick · enter house-style · any other key back", fg: t.textSubtle }])
+    return lines
+  }
+  const mark = (k: string) => (o.target === k ? t.accent : t.textSubtle)
+  lines.push([
+    { text: "[n] team note", fg: mark("note") },
+    { text: " · ", fg: t.textSubtle },
+    { text: `[s] ${o.skill ?? "skill"}`, fg: mark("skill") },
+    { text: " · ", fg: t.textSubtle },
+    { text: "[r] house rule", fg: mark("rule") },
+    { text: " · [e] edit · [x] dismiss", fg: t.textSubtle },
+  ])
+  if (v.typing !== undefined) lines.push([{ text: "enter save · esc back", fg: t.textSubtle }])
+  return lines
+}
 
 /**
  * A question card: header chips (one per question, ✓ once answered), the question, its options with

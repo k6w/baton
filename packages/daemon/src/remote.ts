@@ -335,7 +335,7 @@ interface RouteCtx {
   /** The person on the other end, as they introduced themselves. */
   who?: string
   caller: Caller
-  respond: (agentId: string, requestId: string, decision: string, who?: string) => Promise<boolean>
+  respond: (agentId: string, requestId: string, decision: string, who?: string, reason?: string) => Promise<boolean>
 }
 
 interface Route {
@@ -348,6 +348,8 @@ interface Route {
 const GET_ROUTES: Record<string, Route> = {
   "/api/view": { viewer: true, run: ({ rt, caller }) => json(viewFor(rt, caller)) },
   "/api/stream": { viewer: true, run: ({ rt, req, who, caller }) => stream(rt, req.signal, who, caller) },
+  // what Baton learned from your corrections (the inbox lists it; undo is a POST)
+  "/api/learned": { run: ({ rt }) => json(rt.learning.list()) },
   "/api/devices": { run: ({ rt, caller }) => json({ ...remoteDevices(rt.projectRoot), current: callerId(caller) }) },
   // names of the project's files for @path completion: read-only, git ls-files only (viewers have no composer)
   "/api/files": { run: async ({ rt, url }) => json(await projectFiles(rt.projectRoot, url.searchParams.get("q") ?? "")) },
@@ -414,9 +416,37 @@ const POST_ROUTES: Record<string, Route> = {
       return json({ ok: true })
     },
   },
+  "/api/learn/apply": {
+    run: ({ rt, body }) => {
+      const target = body.target === "note" || body.target === "skill" || body.target === "rule" ? body.target : undefined
+      return json({
+        ok: true,
+        ...rt.learning.apply(String(body.offerId), {
+          ...(target ? { target } : {}),
+          ...(typeof body.text === "string" && body.text.trim() ? { text: body.text } : {}),
+          ...(typeof body.skill === "string" && body.skill ? { skill: body.skill } : {}),
+        }),
+      })
+    },
+  },
+  "/api/learn/dismiss": {
+    run: ({ rt, body }) => {
+      rt.learning.dismiss(String(body.offerId))
+      return json({ ok: true })
+    },
+  },
+  "/api/learn/undo": { run: ({ rt, body }) => json({ ok: true, learned: rt.learning.undo(String(body.id)) }) },
   "/api/respond": {
     run: async ({ body, who, respond }) =>
-      json({ ok: await respond(String(body.agentId), String(body.requestId), String(body.decision ?? body.optionId), who) }),
+      json({
+        ok: await respond(
+          String(body.agentId),
+          String(body.requestId),
+          String(body.decision ?? body.optionId),
+          who,
+          typeof body.reason === "string" ? body.reason : undefined,
+        ),
+      }),
   },
   "/api/answer": {
     run: async ({ rt, body, who }) => {
@@ -524,11 +554,11 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
     const s = remoteSecrets(rt.projectRoot)
     return !s.legacyRevoked && same(t, s.token) ? { kind: "legacy" } : undefined
   }
-  const respond = async (agentId: string, requestId: string, decision: "allow" | "deny" | string, who?: string) => {
+  const respond = async (agentId: string, requestId: string, decision: "allow" | "deny" | string, who?: string, reason?: string) => {
     const p = rt.state.approvals.get(requestId)
     if (!p || p.agentId !== agentId) return false
     const opt = decision === "allow" || decision === "deny" ? pickOption(p.options, decision) : p.options.find((o) => o.optionId === decision)
-    await rt.resolvePermission(agentId, requestId, opt?.optionId ?? null, "user", who)
+    await rt.resolvePermission(agentId, requestId, opt?.optionId ?? null, "user", who, reason)
     return true
   }
   const server = Bun.serve({

@@ -11,6 +11,7 @@ import { AwayTracker, type DigestJump, digestAfterS, loadDigest, shouldShowDiges
 import type { UiState } from "../state.ts"
 import { ConversationView } from "./Conversation.tsx"
 import { DigestCard } from "./Digest.tsx"
+import { LearnedView } from "./Learned.tsx"
 import { MemoryView } from "./Memory.tsx"
 import { RadarView } from "./Radar.tsx"
 import { TakeOverView } from "./TakeOver.tsx"
@@ -116,6 +117,9 @@ export function TeamViews(props: { onJump: (j: DigestJump) => void }) {
       </Match>
       <Match when={ui.overlay() === "mem"}>
         <MemoryView onClose={close} />
+      </Match>
+      <Match when={ui.overlay() === "learned"}>
+        <LearnedView onClose={close} />
       </Match>
       <Match when={ui.overlay() === "takeover" && args.takeoverAgent()}>
         <TakeOverView agentId={args.takeoverAgent()!} onClose={close} />

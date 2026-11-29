@@ -895,8 +895,11 @@ export function webClient(mdToHtml, lib) {
     stalled: "Stalled",
     looping: "Looping",
     scope: "Out of scope",
+    learn: "Learn from this",
     ready: "Ready to merge",
   }
+  /** Learn offers whose wording you edited here (offer id → text), sent along when you apply. */
+  const learnEdits = new Map()
   /** Problems can be put away; approvals and plans can't. A problem that changes comes back. */
   const DISMISSABLE = { failed: 1, stalled: 1, looping: 1, scope: 1, merge: 1, conflict: 1, budget: 1 }
   // what the problem is, not when it was last touched: a conflict's time moves with every event of the agent
@@ -928,7 +931,11 @@ export function webClient(mdToHtml, lib) {
       (problems.length > 1 ? `<button class="btn sm ghost" type="button" data-dismiss-all>Dismiss ${plural(problems.length, "problem")}</button>` : "") +
       restore +
       "</div>"
-    return [{ k: "h", h: head }].concat(
+    const learned = '<div class="acts"><button class="btn sm ghost" type="button" data-learned>Learned from your corrections…</button></div>'
+    return [
+      { k: "h", h: head },
+      { k: "learned", h: learned },
+    ].concat(
       items.map((x, n) => {
         const a = x.a
         const i = x.i
@@ -949,8 +956,31 @@ export function webClient(mdToHtml, lib) {
             `<button class="btn go${always.length ? "" : " wide"}" type="button" data-a="allow" data-i="${i}">${icon("ok", "sm")} Allow${always.length ? " once" : ""}</button>` +
             always.map((o) => `<button class="btn" type="button" data-a="${esc(o.optionId)}" data-i="${i}">Allow always</button>`).join("") +
             '<span class="spacer"></span>' +
+            `<button class="btn ghost" type="button" data-a="deny-why" data-i="${i}">Deny, saying why…</button>` +
             `<button class="btn bad deny" type="button" data-a="deny" data-i="${i}">${icon("x", "sm")} Deny</button>`
           if (n === firstApproval) keys = '<div class="keys" aria-hidden="true"><kbd>Y</kbd> allow <kbd>N</kbd> deny</div>'
+        } else if (a.kind === "learn" && a.learn) {
+          // "Turn this into a rule?": the proposed rule, the correction it came from, where it can go
+          const text = learnEdits.get(a.requestId) || a.learn.text
+          const src = a.learn.source || {}
+          return {
+            k: `a:${a.requestId}:${text.length}`,
+            h:
+              `<article class="card learn${n === 0 ? " sel" : ""}" aria-label="Turn this into a rule: ${esc(text)}"><div class="card-k k-learn"><span class="led"></span>Learn from this` +
+              `<span class="ago">${a.agent ? `${esc(a.agent)} · ` : ""}${stamp(a.ts)}</span></div>` +
+              `<h3>Turn this into a rule?</h3><div class="well"><b>${esc(text)}</b></div>` +
+              `<p class="dim">${esc(src.context || src.kind || "")}: “${esc(src.quote || "")}”${a.learn.by ? ` · reworded by ${esc(a.learn.by)}` : ""}</p>` +
+              '<div class="acts">' +
+              `<button class="btn${a.learn.target === "note" ? " pri" : ""}" type="button" data-a="learn-note" data-i="${i}">Team note</button>` +
+              `<button class="btn${a.learn.target === "skill" ? " pri" : ""}" type="button" data-a="learn-skill" data-i="${i}">${esc(a.learn.skill || "House-style skill")}</button>` +
+              (a.learn.rule
+                ? `<button class="btn${a.learn.target === "rule" ? " pri" : ""}" type="button" data-a="learn-rule" data-i="${i}">House rule <span class="chip">${esc(a.learn.rule.key)}</span></button>`
+                : "") +
+              `<button class="btn ghost" type="button" data-a="learn-edit" data-i="${i}">Edit…</button>` +
+              '<span class="spacer"></span>' +
+              `<button class="btn ghost" type="button" data-a="learn-x" data-i="${i}">Dismiss</button>` +
+              "</div></article>",
+          }
         } else if (a.kind === "plan")
           acts = `<button class="btn go" type="button" data-a="plan-ok" data-i="${i}">${icon("ok", "sm")} Approve plan</button><span class="spacer"></span><button class="btn bad deny" type="button" data-a="plan-no" data-i="${i}">Reject plan…</button>`
         else if (a.kind === "ready")
@@ -2002,6 +2032,36 @@ export function webClient(mdToHtml, lib) {
       },
     })
   }
+  /** The rules learned from your corrections in this project, each with where it went and an undo. */
+  function learnedList() {
+    api("/api/learned").then(
+      (r) => {
+        const rows = r.learned
+          .slice()
+          .reverse()
+          .map(
+            (l) =>
+              `<li class="dev"><span><b>${esc(l.text)}</b><br><span class="dim">${esc(l.date)} · ${esc(l.where)} · ${esc(l.source?.context || l.source?.kind || "")}: “${esc(l.source?.quote || "")}”</span></span><span><button class="btn ghost sm" type="button" data-unlearn="${esc(l.id)}">Undo</button></span></li>`,
+          )
+          .join("")
+        dialog({
+          title: "Learned from your corrections",
+          body: `<ul class="devs">${rows || '<li class="dim">Nothing yet: when you correct the team, Baton offers to keep it as a rule here in the inbox.</li>'}</ul>`,
+          ok: "Done",
+          cancel: false,
+          done: () => {},
+        })
+        $("layer")
+          .querySelectorAll("[data-unlearn]")
+          .forEach((b) => {
+            b.onclick = () => {
+              act("/api/learn/undo", { id: b.dataset.unlearn }, (x) => `Unlearned: ${x.learned.text}`).then(() => learnedList())
+            }
+          })
+      },
+      (e) => toast(e.message, "err"),
+    )
+  }
   /** Settings → paired devices: who can reach this run, and signing them out. */
   function devices() {
     api("/api/devices").then(
@@ -2307,6 +2367,7 @@ export function webClient(mdToHtml, lib) {
       })
     }
     if (t.hasAttribute("data-palette")) return viewOnly ? undefined : palette()
+    if (t.hasAttribute("data-learned")) return viewOnly ? undefined : learnedList()
     if (t.hasAttribute("data-verbose")) return setVerbose(!S.verbose)
     if (t.hasAttribute("data-dismiss-all"))
       return dismiss(
@@ -2334,6 +2395,38 @@ export function webClient(mdToHtml, lib) {
       if (d.a === "dismiss") return dismiss([item])
       if (d.a === "merge") return merge(item.agentId)
       if (d.a === "plan-ok") return act("/api/plan", { approve: true }, "Plan approved")
+      if (d.a === "deny-why")
+        return dialog({
+          title: "Deny, saying why",
+          body: "The agent is told why. Baton may offer to keep it as a rule.",
+          input: "",
+          placeholder: "e.g. we use bun, not npm",
+          ok: "Deny",
+          danger: true,
+          done: (why) => {
+            act("/api/respond", { agentId: item.agentId, requestId: item.requestId, decision: "deny", reason: why || undefined }, "Denied")
+          },
+        })
+      if (d.a === "learn-note" || d.a === "learn-skill" || d.a === "learn-rule") {
+        const target = d.a.slice(6)
+        const text = learnEdits.get(item.requestId)
+        return act("/api/learn/apply", { offerId: item.requestId, target, text }, (r) => {
+          learnEdits.delete(item.requestId)
+          return `Learned: ${r.learned.text} (${r.learned.where})${r.warning ? ` — ${r.warning}` : ""}`
+        })
+      }
+      if (d.a === "learn-edit")
+        return dialog({
+          title: "Edit the rule",
+          body: "Word it so it holds next time: the class of cases, with this project's names.",
+          input: learnEdits.get(item.requestId) || item.learn?.text || "",
+          ok: "Save",
+          done: (text) => {
+            if (text) learnEdits.set(item.requestId, text)
+            render()
+          },
+        })
+      if (d.a === "learn-x") return act("/api/learn/dismiss", { offerId: item.requestId }, "Dismissed — Baton won't offer that again")
       if (d.a === "plan-no")
         return dialog({
           title: "Reject the plan",

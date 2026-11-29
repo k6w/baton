@@ -72,6 +72,9 @@ export const REQUIRED_PARAMS: Partial<Record<string, string[]>> = {
   "run.resume": ["runId"],
   "run.meta": ["runId"],
   "project.move": ["to"],
+  "learn.apply": ["offerId"],
+  "learn.dismiss": ["offerId"],
+  "learn.undo": ["id"],
   "events.unsubscribe": ["subscriptionId"],
   "agents.pick": ["task"],
   "agents.models": ["adapter"],
@@ -208,6 +211,33 @@ export interface Snapshot {
   /** Per-agent workspace state (worktree, unmerged files, merge / review status). */
   workspaces?: Record<string, unknown>
   viewers?: { name: string; via: string; readOnly?: boolean }[]
+  /** Open "turn this into a rule?" offers (learning from corrections). */
+  learnOffers?: LearnOfferView[]
+}
+
+/** An open offer to turn one of the user's corrections into a rule (see `learn.offered`). */
+export interface LearnOfferView {
+  offerId: string
+  /** The proposed rule. */
+  text: string
+  target: "note" | "skill" | "rule"
+  rule?: { key: "commit_forbid" | "commit_require" | "forbid_paths"; value: string }
+  skill?: string
+  source: { kind: string; quote: string; agent?: string; file?: string; context?: string }
+  /** The agent the correction was about (envelope agentId). */
+  agentId?: string
+  by?: string
+  ts: number
+}
+
+/** A rule learned from a correction (.baton/learned.json), as `learn.list` returns it. */
+export interface LearnedRuleView {
+  id: string
+  date: string
+  text: string
+  target: "note" | "skill" | "rule"
+  where: string
+  source: { kind: string; quote: string; agent?: string; file?: string; context?: string }
 }
 
 export interface DigestItem {
@@ -327,7 +357,8 @@ export interface ControlMethods {
     params: { from?: string; to: string; body: string; kind?: BusKind; delivery?: Delivery }
     result: { messageId: string }
   }
-  "permission.respond": { params: { agentId: string; requestId: string; optionId: string | null }; result: { ok: true } }
+  /** `reason`: why the user denied it (told to the agent; Baton may offer to learn a rule from it). */
+  "permission.respond": { params: { agentId: string; requestId: string; optionId: string | null; reason?: string }; result: { ok: true } }
   /** Answer an agent's question: question text → label(s) or free text; `answers: null` declines. */
   "question.answer": { params: { agentId: string; requestId: string; answers: Record<string, string> | null }; result: { ok: true } }
   "run.mode": { params: { mode: string }; result: { ok: true } }
@@ -530,6 +561,21 @@ export interface ControlMethods {
    * its queued messages and the plan are handed to a daemon started in `to`, and this one stops
    * (`daemon.closing` with reason "move" and `root`); clients reconnect there.
    */
+  /**
+   * Apply an open learn offer: write the rule to `target` (default the offer's) — a team note, a
+   * project skill (`skill`, default house-style) or a house rule ([rules], comments kept). `text`
+   * replaces the proposed wording (the user edited it).
+   */
+  "learn.apply": {
+    params: { offerId: string; target?: "note" | "skill" | "rule"; text?: string; skill?: string }
+    result: { ok: true; learned: LearnedRuleView; warning?: string }
+  }
+  /** Dismiss an offer; corrections much like it are not offered again. */
+  "learn.dismiss": { params: { offerId: string }; result: { ok: true } }
+  /** Rules learned in this project, oldest first, and the writable project skills (append targets). */
+  "learn.list": { params: Record<string, never> | undefined; result: { learned: LearnedRuleView[]; skills: string[] } }
+  /** Take a learned rule back out (notes line, skill block, [rules] value). */
+  "learn.undo": { params: { id: string }; result: { ok: true; learned: LearnedRuleView } }
   "project.move": {
     params: { to: string; workers?: "merge" | "stop" }
     result: { ok: boolean; to: string; workers?: string[]; error?: string }

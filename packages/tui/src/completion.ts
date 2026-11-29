@@ -44,6 +44,7 @@ export const LOCAL_COMMANDS: Record<string, string> = {
   result: "/result [agent] — a worker's full result (the card shows its head and tail; alt+o)",
   radar: "/radar — conflict radar: files by agent, red where worktrees collide (alt+r)",
   mem: "/mem — memory per agent: RAM, biggest processes, sleep / end / stop (alt+m)",
+  learned: "/learned — rules the team learned from your corrections, with where each came from; u undoes one",
   takeover: "/takeover <agent> — drive a worker in its own CLI; ctrl+] hands it back (T on a card)",
   handback: "/handback [agent|all] — give a taken-over worker back to Baton (when its take-over window is gone)",
   fork: "/fork <event#> [agents…] — branch the team from an event of this run (f in a replay)",
@@ -90,7 +91,7 @@ export const REMOTE_COMMANDS: Record<string, string> = {
   issue: "/issue <n|url> — hand a GitHub issue to the lead",
   pr: "/pr [title] — preview a PR from merged work · /pr confirm to open it",
   train: "/train <pr…> — land PRs one at a time when CI is green · /train stop",
-  deny: "/deny [all]",
+  deny: "/deny [all] [why…] — the reason goes to the agent",
 }
 
 const RECIPES: [string, string][] = [

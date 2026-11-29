@@ -444,6 +444,25 @@ export function buildMcpServer(rt: Runtime, caller: AgentRuntime, signal?: Abort
   }
 
   registerScreenTools(server, rt, caller)
+  // learning from corrections: the lead may reword what Baton offers the user to save
+  if (isLead && rt.config.learn.offer) {
+    server.registerTool(
+      "propose_rule",
+      {
+        description:
+          "When the user corrects the team, Baton offers to save it as a rule. Reword the newest offer (or open one) so it holds next time: general (a class of cases, not this instance), with the project's real names, 'always'/'never' when the user said so. The user confirms in the inbox. target: note (team note), skill (house-style skill), rule (a house rule: commit-message pattern or a path not to touch).",
+        inputSchema: {
+          text: z.string().describe("The rule, one or two sentences, e.g. 'Raised surfaces use --shadow-raised, never a solid border.'"),
+          target: z.enum(["note", "skill", "rule"]).optional(),
+        },
+      },
+      (a) =>
+        guard(() => {
+          const r = rt.learning.propose(a.text, a.target, caller.info.name)
+          return ok(`proposed to the user (${r.offerId}) — they confirm it in the inbox`)
+        }),
+    )
+  }
 
   if (isLead || rt.config.budget.max_depth > 0) {
     server.registerTool(

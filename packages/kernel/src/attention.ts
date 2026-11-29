@@ -4,21 +4,21 @@
  */
 import type { RunState } from "./projection.ts"
 
-export type AttentionKind = "question" | "approval" | "plan" | "failed" | "conflict" | "merge" | "stalled" | "looping" | "scope" | "budget" | "ready"
+export type AttentionKind = "question" | "approval" | "plan" | "failed" | "conflict" | "merge" | "stalled" | "looping" | "scope" | "budget" | "learn" | "ready"
 
 export interface AttentionItem {
   /** Stable identity across re-sorts: the request id for approvals, `kind:agentId` otherwise. */
   id: string
   kind: AttentionKind
   agentId?: string
-  /** Request id (for approval and question items). */
+  /** Request id (for approval and question items); the offer id for learn items. */
   requestId?: string
   title: string
   detail?: string
   ts: number
 }
 
-const ORDER: AttentionKind[] = ["question", "approval", "plan", "failed", "conflict", "merge", "budget", "stalled", "looping", "scope", "ready"]
+const ORDER: AttentionKind[] = ["question", "approval", "plan", "failed", "conflict", "merge", "budget", "stalled", "looping", "scope", "learn", "ready"]
 
 export function attentionItems(run: RunState): AttentionItem[] {
   const out: Omit<AttentionItem, "id">[] = []
@@ -76,9 +76,18 @@ export function attentionItems(run: RunState): AttentionItem[] {
   }
   for (const b of run.budgetHits)
     out.push({ kind: "budget", agentId: b.agentId, title: `Budget reached (${b.scope}): $${b.usedUsd.toFixed(2)} of $${b.limitUsd}`, ts: b.ts })
+  for (const o of run.learnOffers.values())
+    out.push({
+      kind: "learn",
+      agentId: o.agentId,
+      requestId: o.offerId,
+      title: `Turn this into a rule? ${o.text}`,
+      detail: `${o.source.context ?? o.source.kind}: "${o.source.quote}"`,
+      ts: o.ts,
+    })
   const seen = new Map<string, number>()
   const withIds = out.map((it): AttentionItem => {
-    const base = (it.kind === "approval" || it.kind === "question") && it.requestId ? it.requestId : `${it.kind}:${it.agentId ?? ""}`
+    const base = (it.kind === "approval" || it.kind === "question" || it.kind === "learn") && it.requestId ? it.requestId : `${it.kind}:${it.agentId ?? ""}`
     const n = seen.get(base) ?? 0
     seen.set(base, n + 1)
     return { id: n ? `${base}#${n}` : base, ...it }
@@ -102,9 +111,9 @@ export function resolveSelection(items: readonly { id: string }[], selId: string
   return i >= 0 ? i : Math.max(0, Math.min(fallbackIndex, items.length - 1))
 }
 
-/** Items that should count toward the status-bar badge (everything except "ready to merge"). */
+/** Items that should count toward the status-bar badge (everything except "ready to merge" and learn offers). */
 export function urgentCount(items: AttentionItem[]): number {
-  return items.filter((i) => i.kind !== "ready").length
+  return items.filter((i) => i.kind !== "ready" && i.kind !== "learn").length
 }
 
 /**

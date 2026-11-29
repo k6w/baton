@@ -308,6 +308,40 @@ default 30). Agents search all of them with `recall`.
   it's plain Markdown, one bullet per note.
 - **Turn them on:** `baton features notes on`, `/features notes on`, or `features.notes = true`.
 
+## Learning from corrections
+
+When you correct the team, Baton offers to turn the correction into a rule, so the next agent gets it
+right the first time. It notices:
+
+- telling an agent off: "no, don't …", "stop adding …", "always / never …", "I told you …", "… instead of …";
+- interrupting an agent and redirecting it ("actually, use the existing Button");
+- "remember …" / "from now on …";
+- editing a message you queued for an agent;
+- denying an approval and saying why (<kbd>r</kbd> in the inbox, **Deny, saying why…** in the web view,
+  `/deny <why>`); the agent is told the reason too;
+- rejecting a hunk of a worker's diff;
+- requesting changes in a review, or rejecting the plan with notes.
+
+A card shows up in the inbox (and a line in the lead pane): **Turn this into a rule?** with the proposed
+text, your words, the agent and the file. The text comes straight from what you said (fillers dropped,
+"stop adding X" becomes "Don't add X"); a rejected hunk becomes "In `file`, keep `old`: the user rejected
+changing it to `new`". The lead is told about each offer and may reword it with `propose_rule(text,
+target)` so it covers the class of cases, not just this one. You confirm:
+
+| Key | Target | Where it goes |
+|---|---|---|
+| <kbd>n</kbd> | team note | `.baton/notes.md` (new workers read it when team notes are on) |
+| <kbd>s</kbd> | project skill | appended to a hand-written skill in `.baton/skills`, or `.baton/skills/house-style/SKILL.md` (created on first use; every new worker gets it) |
+| <kbd>r</kbd> | house rule | `[rules]` in `.baton/config.toml`, comments kept: a `commit_forbid` / `commit_require` pattern or a `forbid_paths` entry. Only for mechanical corrections ("never put Co-Authored-By in commits", "don't touch package.json"). It holds for the next worker at once and is listed in its "House rules" block |
+| <kbd>e</kbd> | | edit the text first |
+| <kbd>x</kbd> | | dismiss: nothing much like it is offered again |
+
+The feed says `learned: …`. `/learned` lists every rule learned in this project with its date, where
+it went and the correction it came from; <kbd>u</kbd> undoes one (it comes out of the notes file,
+the skill or `[rules]`). In the web view: **Learned from your corrections…** in the inbox. Everything
+is recorded in `.baton/learned.json`. Turn the offers off with `learn.offer = false`, or keep them but
+don't tell the lead with `learn.lead = false`.
+
 ## Saved teams
 
 Start the same group of workers with one command:

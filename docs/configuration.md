@@ -171,6 +171,10 @@ builtin = true                    # the skills that ship with Baton (engineering
 max = 30                          # notes given to each new worker (all stay searchable with recall)
 reviews = true                    # save review findings (changes requested) as notes
 
+[learn]                           # learning from corrections (docs/roles.md)
+offer = true                      # offer "turn this into a rule?" when you correct the team
+lead = true                       # tell the lead, so it can reword the offer (propose_rule)
+
 [teams]                           # /team <name> [task] starts these
 frontend = [{ role = "frontend", adapter = "claude" }, { role = "tester", adapter = "codex" }]
 

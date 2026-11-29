@@ -5,7 +5,14 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
-<<<<<<< ours
+**Skills from git**
+- `baton skills add <git url | owner/repo>[#ref]` installs skills from a repository: it shows the names,
+  files and scripts first and asks (`--yes` for CI), then pins url, ref, commit and a content hash in
+  `.baton/skills.lock` (or `~/.config/baton/skills.lock` with `--global`). `baton skills` shows the source,
+  the pinned commit and "modified locally"; `baton skills update [name]` shows what changed and asks again;
+  `baton skills remove <name>`. In the app: `/skills` is a gallery by source, `/skills add` previews and
+  `/skills confirm` installs. A cloned repo's installed skills load only after `baton trust`.
+
 **House rules**
 - `[rules]` in `.baton/config.toml`: a formatter, checks, commit-message regexes (`commit_forbid`,
   `commit_require`), `forbid_paths` and `max_diff_lines` that Baton enforces before a worker's result counts.
@@ -15,15 +22,6 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 **`baton update --local`, and updates that keep the run**
 - `baton update --local [--source <dir>]` builds Baton from a source checkout and installs it; every update (release or local) is checked before and after the swap and restores the previous binary on failure, keeps it for `baton update --rollback`, and restarts the daemon (`--all`: every project's) with the run resumed — busy agents finish their turn first (`--now` interrupts them) and open TUIs reconnect.
-=======
-**Skills from git**
-- `baton skills add <git url | owner/repo>[#ref]` installs skills from a repository: it shows the names,
-  files and scripts first and asks (`--yes` for CI), then pins url, ref, commit and a content hash in
-  `.baton/skills.lock` (or `~/.config/baton/skills.lock` with `--global`). `baton skills` shows the source,
-  the pinned commit and "modified locally"; `baton skills update [name]` shows what changed and asks again;
-  `baton skills remove <name>`. In the app: `/skills` is a gallery by source, `/skills add` previews and
-  `/skills confirm` installs. A cloned repo's installed skills load only after `baton trust`.
->>>>>>> theirs
 
 **Agents can ask you questions**
 - When an agent needs a decision only you can make, it asks a multiple-choice question (1–4 questions,

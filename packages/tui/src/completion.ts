@@ -2,13 +2,22 @@
 import { type BatonConfig, FEATURES, loadRoles, type RunState } from "@batonsh/kernel"
 import type { BatonClient } from "@batonsh/sdk"
 import { FRAME_STYLES, listThemes, STYLES } from "@batonsh/themes"
-import { modelsFor } from "./models.ts"
+import { fileIndexFor, formatBytes } from "./file-index.ts"
+import { fuzzyFilter } from "./fuzzy.ts"
+import { modelDetailFor, modelsFor } from "./models.ts"
 
 export interface Completion {
   /** Full input value after accepting. */
   replace: string
   label: string
   detail: string
+  /** Indexes into `label` of the characters the query matched (shown bold). */
+  hits?: number[]
+}
+
+/** Fuzzy-rank options by `v` (best first) and shift the match positions by `offset` for the label. */
+function ranked<T extends { v: string }>(options: T[], q: string, offset = 0): (T & { hits: number[] })[] {
+  return fuzzyFilter(options, q, (o) => o.v).map(({ item, match }) => ({ ...item, hits: match.positions.map((p) => p + offset) }))
 }
 
 export const LOCAL_COMMANDS: Record<string, string> = {
@@ -29,12 +38,20 @@ export const LOCAL_COMMANDS: Record<string, string> = {
   history: "/history — past runs: resume (with their conversations), export",
   resume: "/resume — pick a past run to continue (same as /history)",
   costs: "/costs — spend per agent and vendor",
+  timeline: "/timeline — the team on a timeline: turns, tools, approvals, messages, merges (alt+l)",
+  talk: "/talk [agent] — conversations between agents, unanswered requests first (alt+c)",
+  radar: "/radar — conflict radar: files by agent, red where worktrees collide (alt+r)",
+  takeover: "/takeover <agent> — drive a worker in its own CLI; ctrl+] hands it back (T on a card)",
+  handback: "/handback [agent|all] — give a taken-over worker back to Baton (when its take-over window is gone)",
+  fork: "/fork <event#> [agents…] — branch the team from an event of this run (f in a replay)",
+  away: "/away [minutes] — what happened while you were away (default 30 min)",
   guide: "/guide — short lessons on how Baton works",
   recipes: "/recipes — browse workflows",
   welcome: "/welcome — the first-run screen",
   web: "/web — follow & approve from your phone (QR code)",
   scores: "/scores — each agent's track record in this project",
   a2a: "/a2a — serve this team as an A2A agent (shows its URL)",
+  vim: "/vim [on|off] — vim normal/insert modes in the message box",
   focus: "/focus [minutes] — do not disturb: only approvals and errors get through (default 25)",
   quit: "/quit — leave (agents keep running)",
   shutdown: "/shutdown — stop the daemon and all agents",
@@ -108,18 +125,26 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
     const [, who = "", q = ""] = mdl
     const a = [...run.agents.values()].find((x) => x.name.toLowerCase() === who.toLowerCase())
     const current = a?.model
-    return modelsFor(client, a?.adapter)
-      .filter((m) => m.toLowerCase().includes(q.toLowerCase()) && m !== q)
+    return ranked(
+      modelsFor(client, a?.adapter).map((v) => ({ v })),
+      q,
+    )
+      .filter((o) => o.v !== q)
       .slice(0, 12)
-      .map((m) => ({ replace: `/model ${who} ${m}`, label: m, detail: m === current ? "current" : (a?.adapter ?? "") }))
+      .map(({ v: m, hits }) => {
+        const d = modelDetailFor(client, a?.adapter, m)
+        const about = [d?.displayName && d.displayName !== m ? d.displayName : "", d?.efforts?.length ? `effort ${d.efforts.join("/")}` : ""]
+          .filter(Boolean)
+          .join(" · ")
+        return { replace: `/model ${who} ${m}`, label: m, detail: m === current ? "current" : about || (a?.adapter ?? ""), hits }
+      })
   }
   // /command
   const cmd = /^\/(\w*)$/.exec(input)
   if (cmd) {
     const q = (cmd[1] ?? "").toLowerCase()
-    return Object.entries({ ...REMOTE_COMMANDS, ...LOCAL_COMMANDS })
-      .filter(([k]) => k.startsWith(q))
-      .map(([k, d]) => ({ replace: `/${k} `, label: `/${k}`, detail: d.replace(/^\/\S+\s*/, "") }))
+    const all = Object.entries({ ...REMOTE_COMMANDS, ...LOCAL_COMMANDS }).map(([v, d]) => ({ v, d }))
+    return ranked(all, q, 1).map((o) => ({ replace: `/${o.v} `, label: `/${o.v}`, detail: o.d.replace(/^\/\S+\s*/, ""), hits: o.hits }))
   }
   const arg = /^\/(\w+)\s+(\S*)$/.exec(input)
   if (arg) {
@@ -165,7 +190,13 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
         options = Object.entries(config.teams ?? {}).map(([k, m]) => ({ v: k, d: m.map((x) => x.role ?? x.adapter ?? "worker").join(", ") }))
         break
       case "notes":
-        options = [{ v: "add", d: "add a note every new worker starts with" }]
+        options = [{ v: "add", d: "add a note every new worker starts with (or start a line with #)" }]
+        break
+      case "vim":
+        options = [
+          { v: "on", d: "esc for normal mode: hjkl w b 0 $ x dd cw i a A o" },
+          { v: "off", d: "plain text box" },
+        ]
         break
       case "plan":
         options = [
@@ -217,27 +248,74 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
         options = [{ v: "all", d: "every pending request" }]
         break
     }
-    return options
-      .filter((o) => o.v.toLowerCase().startsWith(q.toLowerCase()) && o.v !== q)
+    return ranked(options, q)
+      .filter((o) => o.v !== q)
       .slice(0, 12)
-      .map((o) => ({ replace: `/${c} ${o.v} `, label: o.v, detail: o.d }))
+      .map((o) => ({ replace: `/${c} ${o.v} `, label: o.v, detail: o.d, hits: o.hits }))
   }
-  // @mention as the last token
-  const m = /(^|\s)@([\w.:-]*)$/.exec(input)
+  // @mention as the last token: agents, then roles, then the project's files
+  const m = /(^|\s)@([^\s@]*)$/.exec(input)
   if (m) {
-    const q = (m[2] ?? "").toLowerCase()
-    const prefix = input.slice(0, input.length - (m[2]?.length ?? 0) - 1)
+    const raw = m[2] ?? ""
+    const prefix = input.slice(0, input.length - raw.length - 1)
     const names = [
       ...[...run.agents.values()]
         .filter((a) => a.status !== "exited")
         .map((a) => ({ v: a.name, d: `${a.adapter}${a.label ? ` · ${a.label}` : ""} · ${a.status}` })),
       { v: "all", d: "broadcast to every agent" },
-      ...[...new Set([...run.agents.values()].map((a) => a.role).filter(Boolean))].map((r) => ({ v: `role:${r}`, d: "everyone with this role" })),
     ]
-    return names
-      .filter((n) => n.v.toLowerCase().startsWith(q))
-      .slice(0, 12)
-      .map((n) => ({ replace: `${prefix}@${n.v} `, label: `@${n.v}`, detail: n.d }))
+    const roles = [...new Set([...run.agents.values()].map((a) => a.role).filter(Boolean))].map((r) => ({ v: `role:${r}`, d: "everyone with this role" }))
+    const out: Completion[] = []
+    // names can't contain "/": a path query only lists files
+    if (!raw.includes("/")) {
+      for (const n of [...ranked(names, raw, 1), ...ranked(roles, raw, 1)])
+        out.push({ replace: `${prefix}@${n.v} `, label: `@${n.v}`, detail: n.d, hits: n.hits })
+    }
+    const root = run.projectRoot
+    if (root && (raw.length > 0 || out.length === 0)) {
+      const ix = fileIndexFor(root)
+      for (const { entry, match } of ix.search(raw, Math.max(0, 12 - out.length))) {
+        if (entry.path === raw) continue
+        const size = entry.dir ? undefined : ix.sizeOf(entry.path)
+        out.push({
+          // a directory stays open (no trailing space) so tab descends into it
+          replace: `${prefix}@${entry.path}${entry.dir ? "" : " "}`,
+          label: `@${entry.path}`,
+          detail: entry.dir ? "directory" : `file${size === undefined ? "" : ` · ${formatBytes(size)}`}`,
+          hits: match.positions.map((p) => p + 1),
+        })
+      }
+    }
+    return out.slice(0, 12)
   }
   return []
+}
+
+/** `@path` tokens in a message that name files in the project (not agents). */
+export function fileMentions(text: string, run: Pick<RunState, "agents" | "projectRoot">): string[] {
+  const agentNames = new Set([...run.agents.values()].map((a) => a.name.toLowerCase()))
+  const out: string[] = []
+  for (const m of text.matchAll(/(^|\s)@([^\s@`]+)/g)) {
+    const p = (m[2] ?? "").replace(/[,.;:!?)]+$/, "")
+    if (!p || p === "all" || p.startsWith("role:") || agentNames.has(p.toLowerCase())) continue
+    if (p.includes("/") || /\.\w+$/.test(p)) out.push(p)
+  }
+  return [...new Set(out)]
+}
+
+/**
+ * The daemon routes a message that starts with `@name` to that agent. A message that starts
+ * with a file mention is for the lead: quote leading file mentions so they aren't read as names.
+ */
+export function quoteLeadingFiles(text: string, files: string[]): string {
+  if (!files.length) return text
+  let rest = text
+  let head = ""
+  for (let m = /^@(\S+)(\s*)/.exec(rest); m; m = /^@(\S+)(\s*)/.exec(rest)) {
+    const tok = (m[1] ?? "").replace(/[,.;:!?)]+$/, "")
+    if (!files.includes(tok)) break
+    head += `\`@${tok}\`${m[0].slice(1 + tok.length)}`
+    rest = rest.slice(m[0].length)
+  }
+  return head + rest
 }

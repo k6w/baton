@@ -16,6 +16,7 @@ export const AgentStatus = z.enum([
   "ready", // idle, waiting for work
   "busy", // running a turn
   "awaiting_approval",
+  "sleeping", // idle: session closed to save memory, resumes on the next message
   "error",
   "exited",
 ])
@@ -81,12 +82,35 @@ export const PermissionOption = z.object({
 })
 export type PermissionOption = z.infer<typeof PermissionOption>
 
+/** A multiple-choice question an agent asks the user (Claude Code's AskUserQuestion; generic for other adapters). */
+export const Question = z.object({
+  /** The full question; also the key of its answer. */
+  question: z.string(),
+  /** Short chip label (≤12 chars). */
+  header: z.string().default(""),
+  options: z.array(z.object({ label: z.string(), description: z.string().default(""), preview: z.string().optional() })),
+  /** More than one option may be picked (answers join them with ", "). A free-text "Other" answer is always allowed. */
+  multiSelect: z.boolean().default(false),
+})
+export type Question = z.infer<typeof Question>
+
+/** One question's answer as the agent gets it: the picked labels (in option order) joined with ", ", the user's own text last. */
+export function questionAnswer(q: { options: readonly { label: string }[] }, picked: readonly string[], other?: string): string {
+  const labels = q.options.map((o) => o.label).filter((l) => picked.includes(l))
+  const text = other?.trim()
+  return [...labels, ...(text ? [text] : [])].join(", ")
+}
+
 export const Usage = z.object({
   input: z.number().nonnegative().default(0),
   cachedInput: z.number().nonnegative().default(0),
   output: z.number().nonnegative().default(0),
   reasoning: z.number().nonnegative().default(0),
   costUsd: z.number().nonnegative().optional(),
+  /** Tokens in the agent's context window now (its latest request's prompt), when the agent reports it. */
+  contextTokens: z.number().nonnegative().optional(),
+  /** The model's context window size, when the agent reports it. */
+  contextLimit: z.number().positive().optional(),
   /** "reported" = adapter got exact numbers, "estimated" = computed by baton. */
   source: z.enum(["reported", "estimated"]).default("reported"),
   /** cumulative = numbers are session totals; delta = add to running totals. */
@@ -147,7 +171,12 @@ export const EventSchemas = {
 
   // turns
   "turn.started": z.object({ turnId: z.string(), prompt: z.string().optional() }),
-  "turn.completed": z.object({ turnId: z.string(), stopReason: z.string().optional() }),
+  "turn.completed": z.object({
+    turnId: z.string(),
+    stopReason: z.string().optional(),
+    /** Background jobs (shells, tasks) the agent started that are still running as the turn ends, when the adapter knows. */
+    background: z.number().int().nonnegative().optional(),
+  }),
   "turn.interrupted": z.object({ turnId: z.string().optional() }),
 
   // content
@@ -220,6 +249,20 @@ export const EventSchemas = {
     who: z.string().optional(),
   }),
 
+  // questions to the user (always the user's to answer, whatever the autonomy level)
+  "question.requested": z.object({
+    requestId: z.string(),
+    toolCallId: z.string().optional(),
+    questions: z.array(Question).min(1),
+  }),
+  "question.answered": z.object({
+    requestId: z.string(),
+    /** question text → chosen label(s) joined with ", ", or the user's own text. Empty when not answered. */
+    answers: z.record(z.string(), z.string()).default({}),
+    by: z.enum(["user", "cancelled", "timeout"]),
+    who: z.string().optional(),
+  }),
+
   // inter-agent bus
   "bus.message": z.object({
     messageId: z.string(),
@@ -243,6 +286,12 @@ export const EventSchemas = {
     files: z.array(z.string()).optional(),
     acceptance: z.string().optional(),
     owner: z.string().optional(),
+    /** What the worker must not touch ("don't change src/api"). */
+    boundaries: z.array(z.string()).optional(),
+    /** Plain-language conditions that make the task done. */
+    doneWhen: z.array(z.string()).optional(),
+    /** "screenshots": the worker's result must show UI evidence (screenshot paths). */
+    evidence: z.enum(["screenshots", "none"]).optional(),
   }),
   "task.state": z.object({
     taskId: z.string(),
@@ -293,6 +342,8 @@ export const EventSchemas = {
     added: z.number().optional(),
     removed: z.number().optional(),
     detail: z.string().optional(),
+    /** Undo bookkeeping (merged: the whole record; undone: `after` names the merge taken back). */
+    undo: z.object({ before: z.string().optional(), after: z.string(), prevBase: z.string().optional(), landed: z.string().optional() }).optional(),
   }),
   "workspace.removed": z.object({ kept: z.boolean(), reason: z.string().optional() }),
 

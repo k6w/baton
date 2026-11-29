@@ -9,7 +9,8 @@ export interface FakeMcp {
   stop(): void
 }
 
-export function fakeMcp(opts: { token?: string } = {}): FakeMcp {
+/** `skills`: also offer a load_skill tool, as Baton's bus does when skills are on. */
+export function fakeMcp(opts: { token?: string; skills?: boolean } = {}): FakeMcp {
   const calls: FakeMcp["calls"] = []
   const server = Bun.serve({
     port: 0,
@@ -37,6 +38,11 @@ export function fakeMcp(opts: { token?: string } = {}): FakeMcp {
           return { content: [{ type: "text", text: `value of ${a.key}` }] }
         },
       )
+      if (opts.skills)
+        mcp.registerTool("load_skill", { description: "Load a skill (bus)", inputSchema: { name: z.string(), file: z.string().optional() } }, async (a) => {
+          calls.push({ tool: "load_skill", args: a, auth })
+          return { content: [{ type: "text", text: `bus skill ${a.name}` }] }
+        })
       const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
       await mcp.connect(transport)
       return await transport.handleRequest(req)

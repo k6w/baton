@@ -7,7 +7,9 @@
  *   persona: "claude" | "codex" | "generic" — affects tool naming/titles
  *   seed:    number for the PRNG
  *   fail:    if true, the turn ends with an error
- *   steps:   fixed step sequence, e.g. ["read", "exec", "edit"] (default: random)
+ *   steps:   fixed step sequence, e.g. ["read", "exec", "edit", "ask"] (default: random)
+ *            "ask" puts a multiple-choice question to the user (question.requested) and waits;
+ *            a prompt saying "ask me" does the same before the work starts
  *   delegate: (orchestrator) really coordinate through Baton's bus tools: spawn workers for the
  *            task, wait for their results and summarise — a full offline run for SDK scripts
  *            and tests (`[agents.mock] options = { delegate = true }` or orchestrator.agent = "mock")
@@ -102,6 +104,7 @@ class MockSession implements AgentSession {
   private queue: PromptInput[] = []
   private steered: PromptInput[] = []
   private pendingPerms = new Map<string, ReturnType<typeof deferred<string | null>>>()
+  private pendingQuestions = new Map<string, ReturnType<typeof deferred<Record<string, string> | null | false>>>()
   private sessionId = newId("mock")
   private usage = { input: 0, cachedInput: 0, output: 0, reasoning: 0, costUsd: 0 }
   private turn = 0
@@ -157,6 +160,11 @@ class MockSession implements AgentSession {
       d.resolve(null)
       this.pendingPerms.delete(id)
     }
+    for (const d of this.pendingQuestions.values()) d.resolve(false)
+  }
+
+  async answerQuestion(requestId: string, answers: Record<string, string> | null): Promise<void> {
+    this.pendingQuestions.get(requestId)?.resolve(answers)
   }
 
   async setApproval(mode: ApprovalMode): Promise<void> {
@@ -251,6 +259,54 @@ class MockSession implements AgentSession {
     return optionId === "allow_once" || optionId === "allow_always"
   }
 
+  /** Put a question to the user (like Claude Code's AskUserQuestion) and wait for the answer. */
+  private async askStep() {
+    const toolCallId = newId("tc")
+    const questions = [
+      {
+        question: "Which approach should I take for the theme tokens?",
+        header: "Approach",
+        options: [
+          { label: "CSS variables", description: "One set of custom properties, themes swap the values" },
+          { label: "Design tokens file", description: "A tokens.json compiled to CSS and TS at build time" },
+          { label: "Keep it inline", description: "Leave the colors where they are; smallest change" },
+        ],
+        multiSelect: false,
+      },
+      {
+        question: "Which screens should switch first?",
+        header: "Screens",
+        options: [
+          { label: "Login", description: "The sign-in page and its button" },
+          { label: "Settings", description: "Account and preferences" },
+          { label: "Dashboard", description: "The main overview" },
+        ],
+        multiSelect: true,
+      },
+    ]
+    this.emit({
+      type: "tool.call",
+      data: { toolCallId, kind: "other", name: "AskUserQuestion", title: "Ask the user", status: "pending", rawInput: { questions } },
+    })
+    const requestId = newId("question")
+    const d = deferred<Record<string, string> | null | false>()
+    this.pendingQuestions.set(requestId, d)
+    this.emit({ type: "agent.status", data: { status: "awaiting_approval" } })
+    this.emit({ type: "question.requested", data: { requestId, toolCallId, questions } })
+    const answers = await d.promise
+    this.pendingQuestions.delete(requestId)
+    if (answers === false) this.emit({ type: "question.answered", data: { requestId, answers: {}, by: "cancelled" } })
+    if (!this.closed) this.emit({ type: "agent.status", data: { status: "busy" } })
+    if (!answers) {
+      this.emit({ type: "tool.update", data: { toolCallId, status: "failed", summary: answers === null ? "Declined" : "Cancelled" } })
+      if (answers === null) await this.say("Understood — I'll go with my best judgment.")
+      return
+    }
+    const summary = Object.values(answers).join(" · ")
+    this.emit({ type: "tool.update", data: { toolCallId, status: "completed", summary, rawOutput: { answers } } })
+    await this.say(`Thanks — going with: ${summary}.`)
+  }
+
   private async runTurn(input: PromptInput) {
     this.running = true
     this.aborted = false
@@ -335,6 +391,7 @@ class MockSession implements AgentSession {
     const scripted = Array.isArray(this.cfg.options?.steps) ? (this.cfg.options.steps as string[]) : undefined
     const steps = scripted?.length ?? 3 + Math.floor(this.rand() * 4)
     await this.say(`Looking into: ${input.text.slice(0, 60)}`, "thought")
+    if (/\bask me\b/i.test(input.text)) await this.askStep()
     this.emit({
       type: "plan.updated",
       data: {
@@ -355,7 +412,8 @@ class MockSession implements AgentSession {
           const r = this.rand()
           return r < 0.3 ? "read" : r < 0.65 ? "edit" : "exec"
         })()
-      if (kind === "read") await this.readStep()
+      if (kind === "ask") await this.askStep()
+      else if (kind === "read") await this.readStep()
       else if (kind === "edit") await this.editStep()
       else await this.execStep()
       this.addUsage(800 + Math.floor(this.rand() * 3000), 120 + Math.floor(this.rand() * 600))

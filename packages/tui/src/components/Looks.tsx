@@ -3,9 +3,10 @@
  * colors) and a miniature preview of Baton drawn with the real components, so every style can
  * be judged before it is applied. Moving through the list also previews it on the whole app.
  */
+import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { configDir, projectBatonDir } from "@batonsh/kernel"
-import { listThemes, loadTheme, mix, STYLES, type StylePrefs } from "@batonsh/themes"
+import { exportTheme, listThemes, loadTheme, mix, type ResolvedTheme, STYLES, type StylePrefs } from "@batonsh/themes"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import { createMemo, createSignal, onCleanup, Show } from "solid-js"
 import { agentLook } from "../agent-style.ts"
@@ -215,75 +216,207 @@ export function StylePicker(props: { onClose: () => void; onPick: (name: string)
   )
 }
 
+/** A code block and a diff in the given theme's syntax and diff colours (theme picker preview). */
+export function themeSample(th: ResolvedTheme, width: number): Line[] {
+  const kw = { fg: th.syntaxKeyword, bold: true }
+  const gutter = (n: string): Seg => ({ text: `${n.padStart(2)} │ `, fg: th.diffLineNumber })
+  const code: Seg[][] = [
+    [
+      gutter("1"),
+      { text: "export function ", ...kw },
+      { text: "login", fg: th.syntaxFunction },
+      { text: "(user", fg: th.text },
+      { text: ": ", fg: th.syntaxOperator },
+      { text: "User", fg: th.syntaxType },
+      { text: ") {", fg: th.text },
+    ],
+    [gutter("2"), { text: "  // retry once, then give up", fg: th.syntaxComment, italic: true }],
+    [
+      gutter("3"),
+      { text: "  return ", ...kw },
+      { text: "fetch", fg: th.syntaxFunction },
+      { text: "(", fg: th.text },
+      { text: '"/auth"', fg: th.syntaxString },
+      { text: ", ", fg: th.text },
+      { text: "3", fg: th.syntaxNumber },
+      { text: ")", fg: th.text },
+    ],
+  ]
+  const diff: Line[] = [
+    {
+      segs: [
+        { text: "± ", fg: th.accent },
+        { text: "src/auth.ts", fg: th.text, bold: true },
+        { text: " +1 −1", fg: th.textMuted },
+      ],
+    },
+    {
+      bg: th.diffRemovedBg,
+      segs: [
+        { text: " 4 ", fg: th.diffLineNumber, bg: th.diffRemovedLineNumberBg },
+        { text: "- if (!token) return", fg: th.diffRemoved, bg: th.diffRemovedBg },
+      ],
+    },
+    {
+      bg: th.diffAddedBg,
+      segs: [
+        { text: " 4 ", fg: th.diffLineNumber, bg: th.diffAddedLineNumberBg },
+        { text: "+ if (!token) throw new AuthError()", fg: th.diffAdded, bg: th.diffAddedBg },
+      ],
+    },
+  ]
+  return [
+    {
+      segs: [
+        { text: "┌ ts ", fg: th.textSubtle },
+        { text: "─".repeat(Math.max(0, width - 5)), fg: th.borderSubtle },
+      ],
+    },
+    ...code.map((segs) => ({ segs })),
+    ...diff,
+  ]
+}
+
+export type ThemeTab = "all" | "dark" | "light"
+const TABS: ThemeTab[] = ["all", "dark", "light"]
+
+/** Theme rows after the filter text and the dark/light tab. */
+export function filterThemes<T extends { name: string; appearance?: "dark" | "light" }>(themes: T[], query: string, tab: ThemeTab): T[] {
+  const q = query.trim().toLowerCase()
+  return themes.filter((t) => (tab === "all" || (t.appearance ?? "dark") === tab) && (!q || t.name.toLowerCase().includes(q)))
+}
+
 /** Themes, previewed live on the whole app and in a miniature drawn in your current style. */
 export function ThemePicker(props: { onClose: () => void; onPick: (name: string) => void }) {
   const ui = useUi()
   const dims = useTerminalDimensions()
   const dirs = { global: join(configDir(), "themes"), project: ui.run.projectRoot ? join(projectBatonDir(ui.run.projectRoot), "themes") : undefined }
-  const themes = listThemes(dirs)
+  // resolved once: the swatches, the tabs (appearance) and the preview all need it
+  const all = listThemes(dirs).map((t) => {
+    const resolved = loadTheme(t.name, { appearance: t.appearance, dirs })
+    return { ...t, appearance: t.appearance ?? resolved.appearance, resolved }
+  })
   const original = ui.rawTheme()
-  const startIdx = Math.max(
-    0,
-    themes.findIndex((t) => t.name === ui.prefs.theme),
+  const [query, setQuery] = createSignal("")
+  const [tab, setTab] = createSignal<ThemeTab>("all")
+  const shown = createMemo(() => filterThemes(all, query(), tab()))
+  const [sel, setSel] = createSignal(
+    Math.max(
+      0,
+      all.findIndex((t) => t.name === ui.prefs.theme),
+    ),
   )
-  const [sel, setSel] = createSignal(startIdx)
   const preview = (i: number) => {
-    const t = themes[i]
-    if (!t) return
-    ui.setTheme(loadTheme(t.name, { appearance: t.appearance ?? ui.prefs.appearance, dirs }))
+    const t = shown()[i]
+    if (t) ui.setTheme(loadTheme(t.name, { appearance: t.appearance ?? ui.prefs.appearance, dirs }))
+  }
+  const refilter = () => {
+    setSel(0)
+    preview(0)
   }
   let done = false
   onCleanup(() => {
     if (!done) ui.setTheme(original)
   })
   useKeyboard((k) => {
-    const n = themes.length
+    const n = shown().length
     if (k.name === "escape") {
+      if (query()) {
+        setQuery("")
+        return refilter()
+      }
       ui.setTheme(original)
       done = true
       props.onClose()
-    } else if (k.name === "down" || k.name === "j" || k.name === "pagedown") {
+    } else if (k.name === "tab") {
+      setTab((x) => TABS[(TABS.indexOf(x) + (k.shift ? TABS.length - 1 : 1)) % TABS.length]!)
+      refilter()
+    } else if (!n && k.name !== "backspace") {
+      // nothing matches: only typing and backspace do something
+      if (k.sequence && k.sequence.length === 1 && k.sequence >= " " && !k.ctrl && !k.meta) {
+        setQuery((q) => q + k.sequence)
+        refilter()
+      }
+    } else if (k.name === "down" || k.name === "pagedown") {
       const i = (sel() + (k.name === "pagedown" ? 10 : 1)) % n
       setSel(i)
       preview(i)
-    } else if (k.name === "up" || k.name === "k" || k.name === "pageup") {
+    } else if (k.name === "up" || k.name === "pageup") {
       const i = (sel() - (k.name === "pageup" ? 10 : 1) + n * 10) % n
       setSel(i)
       preview(i)
     } else if (k.name === "return" || k.name === "enter") {
+      const t = shown()[sel()]
+      if (!t) return
       done = true
-      props.onPick(themes[sel()]!.name)
+      props.onPick(t.name)
       props.onClose()
+    } else if (k.name === "backspace") {
+      setQuery((q) => q.slice(0, -1))
+      refilter()
+    } else if (k.sequence && k.sequence.length === 1 && k.sequence >= " " && !k.ctrl && !k.meta) {
+      setQuery((q) => q + k.sequence)
+      refilter()
     }
   })
-  const swatchOf = (name: string) => {
-    const entry = themes.find((t) => t.name === name)
-    return entry ? swatch(loadTheme(name, { appearance: entry.appearance, dirs })) : []
-  }
-  const W = () => Math.min(104, dims().width - 4)
-  const H = () => Math.min(26, dims().height - 2)
+  const W = () => Math.min(110, dims().width - 4)
+  const H = () => Math.min(28, dims().height - 2)
   const listW = 38
-  const showPreview = () => W() - listW - 6 >= 34
+  const previewW = () => W() - listW - 6
+  const showPreview = () => previewW() >= 34
+  const sampleH = 8
   const current = () => ui.prefs as unknown as StylePrefs
+  const head = (): Line[] => {
+    const t = ui.theme()
+    const segs: Seg[] = TABS.flatMap((x) => [
+      { text: x === tab() ? ` ${x} ` : ` ${x} `, fg: x === tab() ? t.background : t.textMuted, bg: x === tab() ? t.primary : undefined, bold: x === tab() },
+      { text: " " },
+    ])
+    segs.push(
+      { text: "  ", fg: t.textSubtle },
+      { text: query() ? `filter: ${query()}` : "type to filter", fg: query() ? t.text : t.textSubtle, italic: !query() },
+    )
+    segs.push({ text: `   ${shown().length}/${all.length}`, fg: t.textSubtle })
+    return [{ segs }]
+  }
   return (
-    <Modal title="Theme" width={showPreview() ? W() : listW + 4} height={H()} hint="↑↓ preview · enter keep · esc revert · /style for shapes">
-      <box flexDirection="row" height={H() - 3}>
+    <Modal title="Theme" width={showPreview() ? W() : listW + 4} height={H()} hint="↑↓ preview · type filter · tab dark/light · enter keep · esc revert">
+      <Txt height={1} wrapMode="none" value={toStyled(head(), W() - 4, 1)} />
+      <box flexDirection="row" height={H() - 4}>
         <box width={listW}>
-          <ListView
-            items={themes.map((t) => ({
-              label: [...swatchOf(t.name), { text: `  ${t.name}`, fg: ui.theme().text }],
-              right: t.source === "builtin" ? (t.appearance ?? "") : t.source,
-            }))}
-            selected={sel()}
-            width={listW}
-            height={H() - 3}
-          />
+          <Show when={shown().length} fallback={<Txt value={toStyled([{ segs: [{ text: "no theme matches", fg: ui.theme().textMuted }] }], listW, 1)} />}>
+            <ListView
+              items={shown().map((t) => ({
+                label: [...swatch(t.resolved), { text: `  ${t.name}`, fg: ui.theme().text }],
+                right: t.source === "builtin" ? (t.appearance ?? "") : t.source,
+              }))}
+              selected={Math.min(sel(), shown().length - 1)}
+              width={listW}
+              height={H() - 4}
+            />
+          </Show>
         </box>
         <Show when={showPreview()}>
           <box width={2} />
-          <StylePreview prefs={current()} width={W() - listW - 6} height={Math.min(16, H() - 3)} />
+          <box flexDirection="column" width={previewW()}>
+            <StylePreview prefs={current()} width={previewW()} height={Math.max(6, Math.min(14, H() - 5 - sampleH))} />
+            <box height={1} />
+            <Txt wrapMode="none" height={sampleH} value={toStyled(themeSample(ui.theme(), previewW()), previewW(), sampleH)} />
+          </box>
         </Show>
       </box>
     </Modal>
   )
+}
+
+/** `/theme export [name]`: the current theme, every token spelled out, as .baton/themes/<name>.json (never overwrites). */
+export function exportThemeFile(theme: ResolvedTheme, projectRoot: string, name?: string): { path: string; name: string } {
+  const dir = join(projectBatonDir(projectRoot), "themes")
+  mkdirSync(dir, { recursive: true })
+  const base = (name ?? `${theme.name}-custom`).replace(/[^\w.-]+/g, "-")
+  let n = base
+  for (let i = 2; existsSync(join(dir, `${n}.json`)); i++) n = `${base}-${i}`
+  const path = join(dir, `${n}.json`)
+  writeFileSync(path, `${JSON.stringify(exportTheme(theme, n), null, 2)}\n`)
+  return { path, name: n }
 }

@@ -4,25 +4,37 @@
  */
 import type { RunState } from "./projection.ts"
 
-export type AttentionKind = "approval" | "plan" | "failed" | "conflict" | "merge" | "stalled" | "looping" | "scope" | "budget" | "ready"
+export type AttentionKind = "question" | "approval" | "plan" | "failed" | "conflict" | "merge" | "stalled" | "looping" | "scope" | "budget" | "ready"
 
 export interface AttentionItem {
   /** Stable identity across re-sorts: the request id for approvals, `kind:agentId` otherwise. */
   id: string
   kind: AttentionKind
   agentId?: string
-  /** Approval request id (for approval items). */
+  /** Request id (for approval and question items). */
   requestId?: string
   title: string
   detail?: string
   ts: number
 }
 
-const ORDER: AttentionKind[] = ["approval", "plan", "failed", "conflict", "merge", "budget", "stalled", "looping", "scope", "ready"]
+const ORDER: AttentionKind[] = ["question", "approval", "plan", "failed", "conflict", "merge", "budget", "stalled", "looping", "scope", "ready"]
 
 export function attentionItems(run: RunState): AttentionItem[] {
   const out: Omit<AttentionItem, "id">[] = []
   const name = (id?: string) => (id ? (run.agents.get(id)?.name ?? "agent") : "baton")
+  for (const q of run.questions.values()) {
+    const first = q.questions[0]
+    const more = q.questions.length > 1 ? ` (+${q.questions.length - 1} more)` : ""
+    out.push({
+      kind: "question",
+      agentId: q.agentId,
+      requestId: q.requestId,
+      title: `${name(q.agentId)} asks: ${first?.question ?? "a question"}${more}`,
+      detail: first?.header || undefined,
+      ts: q.ts,
+    })
+  }
   for (const p of run.approvals.values())
     out.push({ kind: "approval", agentId: p.agentId, requestId: p.requestId, title: `${name(p.agentId)}: ${p.title}`, detail: p.detail, ts: p.ts })
   if (run.plan?.status === "proposed")
@@ -66,7 +78,7 @@ export function attentionItems(run: RunState): AttentionItem[] {
     out.push({ kind: "budget", agentId: b.agentId, title: `Budget reached (${b.scope}): $${b.usedUsd.toFixed(2)} of $${b.limitUsd}`, ts: b.ts })
   const seen = new Map<string, number>()
   const withIds = out.map((it): AttentionItem => {
-    const base = it.kind === "approval" && it.requestId ? it.requestId : `${it.kind}:${it.agentId ?? ""}`
+    const base = (it.kind === "approval" || it.kind === "question") && it.requestId ? it.requestId : `${it.kind}:${it.agentId ?? ""}`
     const n = seen.get(base) ?? 0
     seen.set(base, n + 1)
     return { id: n ? `${base}#${n}` : base, ...it }
@@ -93,4 +105,20 @@ export function resolveSelection(items: readonly { id: string }[], selId: string
 /** Items that should count toward the status-bar badge (everything except "ready to merge"). */
 export function urgentCount(items: AttentionItem[]): number {
   return items.filter((i) => i.kind !== "ready").length
+}
+
+/**
+ * What to call an agent's status on screen. An agent waiting on its own question reports
+ * `awaiting_approval` (adapters reuse it, and the watchdog must keep treating it as waiting on
+ * you, not stuck) — but it is asking, not asking permission: that shows as "question".
+ * An approval it also waits on wins (that is the one blocking it).
+ */
+export function displayStatus(run: Pick<RunState, "agents" | "questions" | "approvals">, agentId: string): string | undefined {
+  const a = run.agents.get(agentId)
+  if (!a) return undefined
+  if (a.status === "exited") return a.status
+  const asks = [...run.questions.values()].some((q) => q.agentId === agentId)
+  const approval = [...run.approvals.values()].some((p) => p.agentId === agentId)
+  if (asks && !approval) return "question"
+  return a.status
 }

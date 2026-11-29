@@ -190,6 +190,23 @@ export const ACP_PRESETS: AcpPreset[] = [
     authCheck: { env: ["MISTRAL_API_KEY"], files: ["~/.vibe/.env"], hint: "run `vibe` once to configure" },
   },
   {
+    id: "grok",
+    displayName: "Grok CLI",
+    binaries: ["grok"],
+    args: ["agent", "--no-leader", "stdio"],
+    authCheck: { env: ["XAI_API_KEY", "GROK_API_KEY"], hint: "set XAI_API_KEY (or run `grok` once to log in)" },
+    authHint: "set XAI_API_KEY (or run `grok` once to log in)",
+    notes: ["`grok agent --no-leader stdio` — untested here (the CLI wasn't installed); override args if your version differs."],
+  },
+  {
+    id: "agy-acp",
+    displayName: "Antigravity CLI (ACP)",
+    binaries: ["agy"],
+    args: ["acp"],
+    env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+    notes: ["`agy acp` — untested here; the exec preset `agy` is the prompt-per-turn fallback."],
+  },
+  {
     id: "junie",
     displayName: "Junie",
     binaries: ["junie"],

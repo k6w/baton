@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { APPROVE_GUARD_MS, attentionItems, EventStore, guardApprove, RunState, resolveSelection, urgentCount } from "./index.ts"
+import { APPROVE_GUARD_MS, attentionItems, displayStatus, EventStore, guardApprove, RunState, resolveSelection, urgentCount } from "./index.ts"
 
 test("attention queue: ordering and sources", () => {
   const s = new EventStore()
@@ -58,4 +58,82 @@ test("approve keys are held back right after the list changes; deny is not gated
   expect(guardApprove(1000, 1000 + APPROVE_GUARD_MS - 1)).toBe(false)
   expect(guardApprove(1000, 1000 + APPROVE_GUARD_MS)).toBe(true)
   expect(guardApprove(0, Date.now())).toBe(true)
+})
+
+test("questions: open, answered, survive replay into a fresh state, and come first in the inbox", () => {
+  const s = new EventStore()
+  const run = s.createRun("/p")
+  const st = new RunState()
+  s.subscribe((e) => st.apply(e))
+  s.append(run, { type: "agent.spawned", data: { agentId: "a", name: "claude-1", adapter: "claude", cwd: "/p" } }, { agentId: "a" })
+  s.append(run, { type: "permission.requested", data: { requestId: "p1", title: "Bash(ls)", options: [] } }, { agentId: "a" })
+  const questions = [
+    {
+      question: "Which database?",
+      header: "DB",
+      options: [
+        { label: "Postgres", description: "relational" },
+        { label: "SQLite", description: "a file" },
+      ],
+    },
+  ]
+  s.append(run, { type: "question.requested", data: { requestId: "q1", toolCallId: "t1", questions } }, { agentId: "a" })
+  expect(st.questions.get("q1")?.questions[0]?.multiSelect).toBe(false)
+  const items = attentionItems(st)
+  expect(items.map((i) => i.kind)).toEqual(["question", "approval"])
+  expect(items[0]).toMatchObject({ id: "q1", requestId: "q1", title: "claude-1 asks: Which database?", detail: "DB" })
+  expect(st.feed("a").index.get("q1")?.kind).toBe("question")
+
+  // a client that connects later rebuilds the same open question from the log
+  const replay = new RunState()
+  for (const e of s.query({ runId: run })) replay.apply(e)
+  expect([...replay.questions.keys()]).toEqual(["q1"])
+  expect(replay.snapshot().questions?.[0]?.agentId).toBe("a")
+  expect(RunState.fromSnapshot(replay.snapshot()).questions.has("q1")).toBe(true)
+
+  s.append(run, { type: "question.answered", data: { requestId: "q1", answers: { "Which database?": "SQLite" }, by: "user", who: "ana" } }, { agentId: "a" })
+  expect(st.questions.size).toBe(0)
+  const it = st.feed("a").index.get("q1")
+  expect(it?.kind === "question" && it.answers).toEqual({ "Which database?": "SQLite" })
+  expect(it?.kind === "question" && it.resolved).toBe("answered by ana")
+  expect(attentionItems(st).map((i) => i.kind)).toEqual(["approval"])
+})
+
+test("an agent that exits drops its open questions", () => {
+  const s = new EventStore()
+  const run = s.createRun("/p")
+  const st = new RunState()
+  s.subscribe((e) => st.apply(e))
+  s.append(run, { type: "agent.spawned", data: { agentId: "a", name: "c", adapter: "claude", cwd: "/p" } }, { agentId: "a" })
+  s.append(
+    run,
+    { type: "question.requested", data: { requestId: "q1", questions: [{ question: "Q?", options: [{ label: "x" }, { label: "y" }] }] } },
+    { agentId: "a" },
+  )
+  s.append(run, { type: "agent.exited", data: { code: 0 } }, { agentId: "a" })
+  expect(st.questions.size).toBe(0)
+  const it = st.feed("a").index.get("q1")
+  expect(it?.kind === "question" && it.resolved).toBe("cancelled")
+})
+
+test("an agent waiting on its question shows as question, not needs approval", () => {
+  const s = new EventStore()
+  const run = s.createRun("/p")
+  const st = new RunState()
+  s.subscribe((e) => st.apply(e))
+  s.append(run, { type: "agent.spawned", data: { agentId: "W", name: "w", adapter: "claude", cwd: "/p" } }, { agentId: "W" })
+  s.append(run, { type: "agent.status", data: { status: "awaiting_approval" } }, { agentId: "W" })
+  s.append(
+    run,
+    { type: "question.requested", data: { requestId: "q", questions: [{ question: "Which?", header: "H", options: [{ label: "a" }, { label: "b" }] }] } },
+    { agentId: "W" },
+  )
+  expect(displayStatus(st, "W")).toBe("question")
+  expect(st.agents.get("W")?.status).toBe("awaiting_approval") // the real status is untouched (watchdog)
+  s.append(run, { type: "permission.requested", data: { requestId: "p", title: "Bash(x)", options: [] } }, { agentId: "W" })
+  expect(displayStatus(st, "W")).toBe("awaiting_approval")
+  s.append(run, { type: "permission.resolved", data: { requestId: "p", optionId: null, kind: null, by: "user" } }, { agentId: "W" })
+  s.append(run, { type: "question.answered", data: { requestId: "q", answers: {}, by: "user" } }, { agentId: "W" })
+  expect(displayStatus(st, "W")).toBe("awaiting_approval")
+  expect(displayStatus(st, "nope")).toBeUndefined()
 })

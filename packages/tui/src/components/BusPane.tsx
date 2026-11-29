@@ -2,7 +2,7 @@
 import { createMemo } from "solid-js"
 import { whoFn } from "../agent-style.ts"
 import { useUi } from "../context.ts"
-import { busLine, type Line } from "../lines.ts"
+import { alivePeers, busLine, busThreadLine, busThreads, type Line } from "../lines.ts"
 import { Frame, innerSize } from "../ui/Frame.tsx"
 import { toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
@@ -14,8 +14,14 @@ export function BusPane(props: { width: number; height: number; focused?: boolea
     ui.version()
     return ui.run.busVersion
   })
-  const lines = createMemo<Line[]>(() => {
+  // open threads tick (spinner, elapsed): re-render with the frame only while one is open
+  const rows = createMemo(() => {
     busVer()
+    return busThreads(ui.run.bus)
+  })
+  const open = createMemo(() => rows().some((r) => r.kind === "thread" && !r.res))
+  const lines = createMemo<Line[]>(() => {
+    if (open()) ui.frame()
     const t = ui.theme()
     const { width, height } = inner()
     const who = whoFn(ui)
@@ -25,12 +31,12 @@ export function BusPane(props: { width: number; height: number; focused?: boolea
       const m = /^([a-z]+)-(\d+)$/.exec(w.name)
       return { ...w, name: m ? `${m[1]![0]}${m[2]}` : w.name }
     }
-    // keep only the latest heartbeat per sender: liveness without flooding the log
-    const latestBeat = new Map<string, string>()
-    for (const m of ui.run.bus) if (m.kind === "heartbeat") latestBeat.set(m.from, m.messageId)
-    const shown = ui.run.bus.filter((m) => m.kind !== "heartbeat" || latestBeat.get(m.from) === m.messageId)
-    const msgs = shown.slice(-(height - 1))
-    return msgs.map((m) => busLine(m, { theme: t, width, who: short, clock: ui.config.ui.timestamp_format, now: ui.now() }))
+    // requests and their answers share a row; heartbeats only count in the footer
+    const frames = ui.spinnerFrames()
+    const base = { theme: t, width, who: short, clock: ui.config.ui.timestamp_format, now: ui.now() }
+    return rows()
+      .slice(-Math.max(0, height - 1))
+      .map((r) => (r.kind === "thread" ? busThreadLine(r, { ...base, frame: frames[ui.frame() % frames.length] ?? "◐" }) : busLine(r.m, base)))
   })
   const footer = createMemo<Line[]>(() => {
     busVer()
@@ -40,11 +46,14 @@ export function BusPane(props: { width: number; height: number; focused?: boolea
       peers.add(m.from)
       if (!m.to.startsWith("#") && m.to !== "*") peers.add(m.to)
     }
+    const beat = Math.max(1, ui.config.bus.heartbeat_s) * 1000
+    const alive = alivePeers(ui.run.bus, ui.now(), beat * 3)
     return [
       {
         segs: [
           { text: "● ", fg: ui.run.running().length ? t.success : t.textMuted },
           { text: `${ui.run.busChatCount} msgs · ${peers.size} peers`, fg: t.textMuted },
+          ...(alive ? [{ text: ` · ${alive} alive`, fg: t.textSubtle }] : []),
         ],
       },
     ]

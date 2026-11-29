@@ -8,6 +8,7 @@ import { agentLook } from "../agent-style.ts"
 import { useUi } from "../context.ts"
 import { keyString } from "../keymap.ts"
 import { clip, type Line, type Seg, width as sw, wrap } from "../lines.ts"
+import { draftAnswer, formKey, isPicked, newForm, type QuestionForm } from "../question-form.ts"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
 import { keycap } from "../ui/widgets.ts"
@@ -149,6 +150,7 @@ export function CommandPalette(props: { items: PaletteItem[]; onClose: () => voi
 }
 
 const KIND_STYLE: Record<AttentionKind, { glyph: string; token: "warning" | "error" | "info" | "success" | "accent" }> = {
+  question: { glyph: "?", token: "accent" },
   approval: { glyph: "?", token: "warning" },
   plan: { glyph: "◆", token: "warning" },
   failed: { glyph: "✗", token: "error" },
@@ -202,7 +204,11 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     const it = current()
     if (it?.kind !== "approval" || !ui.client) return
     // the row under the cursor just changed: an approve key may have been meant for something else (deny is instant)
-    if (kind.startsWith("allow") && !guardApprove(lastChange, Date.now())) return
+    if (kind.startsWith("allow") && !guardApprove(lastChange, Date.now())) {
+      // say so instead of ignoring the key: the list moved under you
+      ui.toast("the list just changed — check the selection and press again", "warn")
+      return
+    }
     const p = ui.run.approvals.get(it.requestId!)
     if (!p) return
     const opt = p.options.find((o) => o.kind === kind) ?? p.options.find((o) => o.kind.startsWith(kind.split("_")[0]!))
@@ -214,9 +220,80 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     // only close if the inbox is still what's open (the user may have moved on meanwhile)
     if (items().length <= 1 && ui.overlay() === "inbox") props.onClose()
   }
+  /** Stop that agent's turn and deny the request (it stops instead of trying another way). */
+  const stopTurn = async () => {
+    const it = current()
+    if (it?.kind !== "approval" || !ui.client) return
+    const p = ui.run.approvals.get(it.requestId!)
+    if (!p) return
+    const name = ui.run.agents.get(p.agentId)?.name ?? "agent"
+    const deny = p.options.find((o) => o.kind === "reject_once") ?? p.options.find((o) => o.kind.startsWith("reject"))
+    try {
+      // interrupt first: a denial alone lets the turn go on (and maybe finish) before the stop lands
+      await ui.client.interrupt(p.agentId)
+      if (ui.run.approvals.has(p.requestId)) await ui.client.respond(p.agentId, p.requestId, deny?.optionId ?? null).catch(() => undefined)
+      ui.toast(`denied and stopped ${name}'s turn`)
+    } catch (e) {
+      ui.toast(e instanceof Error ? e.message : String(e), "error")
+    }
+    if (items().length === 0 && ui.overlay() === "inbox") props.onClose()
+  }
+  // ── questions: answered in a card right here ──
+  const forms = new Map<string, QuestionForm>()
+  const [formVersion, setFormVersion] = createSignal(0)
+  /** The question being answered (keys go to its card); undefined = moving through the list. */
+  const [answering, setAnswering] = createSignal<string | undefined>()
+  const formFor = (requestId: string): QuestionForm | undefined => {
+    const q = ui.run.questions.get(requestId)
+    if (!q) return undefined
+    let f = forms.get(requestId)
+    if (!f) {
+      f = newForm(q.questions)
+      forms.set(requestId, f)
+    }
+    return f
+  }
+  const answer = async (requestId: string, answers: Record<string, string> | null) => {
+    const q = ui.run.questions.get(requestId)
+    if (!q || !ui.client) return
+    try {
+      await ui.client.answerQuestion(q.agentId, requestId, answers)
+      forms.delete(requestId)
+      setAnswering(undefined)
+      ui.toast(answers ? "Answer sent" : "Question declined")
+    } catch (e) {
+      ui.toast(e instanceof Error ? e.message : String(e), "error")
+    }
+    if (items().length === 0 && ui.overlay() === "inbox") props.onClose()
+  }
+  /** A key for the question card. */
+  const questionKey = (requestId: string, ks: string, ch: string | undefined) => {
+    const f = formFor(requestId)
+    if (!f) return void setAnswering(undefined)
+    const key = ks === "enter" ? "return" : ks === " " ? "space" : ks
+    const r = formKey(f, key, ch)
+    setFormVersion((v) => v + 1)
+    if (r.kind === "submit") void answer(requestId, r.answers)
+    else if (r.kind === "decline") void answer(requestId, null)
+    else if (r.kind === "missing") ui.toast(`Pick an answer for "${r.header}" first`, "warn")
+  }
   useKeyboard((k) => {
     const ks = keyString(k)
     const it = current()
+    const ans = answering()
+    if (ans && !ui.run.questions.has(ans)) setAnswering(undefined)
+    else if (ans) {
+      // esc only leaves the card: the question stays open (what you picked is kept)
+      if (k.name === "escape") setAnswering(undefined)
+      else questionKey(ans, ks, k.sequence && k.sequence.length === 1 && !k.ctrl && !k.meta ? k.sequence : undefined)
+      return
+    }
+    if (it?.kind === "question" && it.requestId && (k.name === "return" || k.name === "enter" || /^[1-9]$/.test(ks) || ks === "ctrl+d")) {
+      if (ks === "ctrl+d") return void answer(it.requestId, null)
+      setAnswering(it.requestId)
+      if (/^[1-9]$/.test(ks)) questionKey(it.requestId, ks, undefined)
+      return
+    }
     if (k.name === "escape") props.onClose()
     else if (k.name === "down" || k.name === "j") move(1)
     else if (k.name === "up" || k.name === "k") move(-1)
@@ -225,9 +302,10 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     else if (it.kind === "approval" && ks === "shift+a") void respond("allow_always")
     else if (it.kind === "approval" && (ks === "d" || ks === "n")) void respond("reject_once")
     else if (it.kind === "approval" && ks === "shift+d") void respond("reject_always")
+    else if (it.kind === "approval" && ks === "s") void stopTurn()
     else if (k.name === "return" || k.name === "enter") {
       // Enter never approves (too easy to press meaning something else): it only opens / jumps
-      if (it.kind === "approval") ui.toast("a allow · A always · d deny · D never")
+      if (it.kind === "approval") ui.toast("a allow · A always · d deny · D never · s stop turn")
       else {
         props.onClose()
         props.onJump(it)
@@ -238,6 +316,12 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     const it = current()
     const t = ui.theme()
     if (!it) return []
+    if (it.kind === "question" && it.requestId) {
+      formVersion()
+      const f = formFor(it.requestId)
+      const who = it.agentId ? (ui.run.agents.get(it.agentId)?.name ?? "agent") : "agent"
+      if (f) return questionCard(f, { active: answering() === it.requestId, width: 82, theme: t, who })
+    }
     const lines: Seg[][] = [[{ text: it.title, fg: t.text, bold: true }]]
     if (it.detail) for (const l of wrap(it.detail, 82).slice(0, 5)) lines.push([{ text: l, fg: t.textMuted }])
     if (it.kind === "approval") {
@@ -250,7 +334,8 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
       if (p) lines.push([{ text: `options: ${p.options.map((o) => o.name).join(" · ")}`, fg: t.textSubtle }])
     }
     const hint: Partial<Record<AttentionKind, string>> = {
-      approval: "a allow · A always · d deny · D never",
+      question: "enter: answer · ctrl+d decline",
+      approval: "a allow · A always · d deny · D never · s stop turn",
       plan: "enter: review the plan",
       failed: "enter: open the agent",
       conflict: "enter: open changes — merge one side, then /sync the other",
@@ -269,7 +354,7 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
       title={`Inbox (${items().length})`}
       width={88}
       height={Math.max(24, Math.min(12, items().length) + detail().length + 4)}
-      hint="↑↓ select · enter open · esc close"
+      hint={answering() ? "enter send · ↑↓ move · 1-9 pick · space toggle · ctrl+d decline · esc back" : "↑↓ select · enter open · esc close"}
     >
       <Show when={items().length > 0} fallback={<Txt value={segs({ text: "All clear — nothing needs you right now.", fg: ui.theme().textMuted })} />}>
         <ListView
@@ -297,6 +382,62 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
   )
 }
 
+type Theme = ReturnType<ReturnType<typeof useUi>["theme"]>
+
+/**
+ * A question card: header chips (one per question, ✓ once answered), the question, its options with
+ * their descriptions (numbered; ● / [x] marks the pick), "Other…" with the typed text, and the
+ * focused option's preview. `active`: keys go to it (cursor shown).
+ */
+export function questionCard(f: QuestionForm, o: { active: boolean; width: number; theme: Theme; who: string }): Seg[][] {
+  const t = o.theme
+  const q = f.questions[f.tab]!
+  const d = f.drafts[f.tab]!
+  const lines: Seg[][] = []
+  lines.push([{ text: `${o.who} asks you`, fg: t.textMuted }])
+  const chips: Seg[] = []
+  f.questions.forEach((x, i) => {
+    const done = !!draftAnswer(x, f.drafts[i]!)
+    const label = ` ${x.header || `Q${i + 1}`}${done ? " ✓" : ""} `
+    chips.push(
+      i === f.tab ? { text: label, fg: t.background, bg: t.accent, bold: true } : { text: label, fg: done ? t.success : t.textMuted, bg: t.backgroundElement },
+    )
+    chips.push({ text: " " })
+  })
+  lines.push(chips)
+  for (const l of wrap(q.question, o.width)) lines.push([{ text: l, fg: t.text, bold: true }])
+  lines.push([{ text: q.multiSelect ? "pick any (space toggles), or add your own" : "pick one, or write your own", fg: t.textSubtle }])
+  const rows = q.options.length + 1
+  for (let r = 0; r < rows; r++) {
+    const isOther = r === q.options.length
+    const cur = o.active && f.row === r
+    const picked = isPicked(f, r)
+    const mark = q.multiSelect ? (picked ? "[x]" : "[ ]") : picked ? "●" : "○"
+    const row: Seg[] = [
+      { text: cur ? "› " : "  ", fg: t.accent, bold: true },
+      { text: `${r + 1} `, fg: t.textSubtle },
+      { text: `${mark} `, fg: picked ? t.accent : t.textMuted },
+      { text: isOther ? "Other…" : q.options[r]!.label, fg: t.text, bold: cur || picked },
+    ]
+    if (isOther && (d.text || cur)) row.push({ text: "  " }, { text: d.text, fg: t.text }, ...(cur ? [{ text: "▏", fg: t.accent }] : []))
+    lines.push(row)
+    const desc = isOther ? (cur && !d.text ? "type your own answer" : "") : q.options[r]!.description
+    if (desc) for (const l of wrap(desc, o.width - 8).slice(0, 2)) lines.push([{ text: `        ${l}`, fg: t.textMuted }])
+  }
+  const focused = o.active ? q.options[f.row] : undefined
+  if (focused?.preview) {
+    lines.push([{ text: "preview", fg: t.textSubtle }])
+    for (const l of focused.preview.split("\n").slice(0, 8)) lines.push([{ text: `  ${clip(l, o.width - 2)}`, fg: t.textMuted }])
+  }
+  const keys = o.active
+    ? f.questions.length > 1
+      ? "enter: next / send all · tab: other question · ctrl+d: decline · esc: back"
+      : "enter: send · ctrl+d: decline · esc: back"
+    : "enter or 1-9: answer · ctrl+d: decline"
+  lines.push([{ text: keys, fg: t.textSubtle }])
+  return lines
+}
+
 export function HelpOverlay(props: { onClose: () => void }) {
   const ui = useUi()
   const dims = useTerminalDimensions()
@@ -311,7 +452,7 @@ export function HelpOverlay(props: { onClose: () => void }) {
     const t = ui.theme()
     const out: Seg[][] = [[{ text: title, fg: t.primary, bold: true }]]
     for (const c of ui.keymap.commands.filter((x) => x.context === ctx && x.keys.length)) {
-      const caps: Seg[] = c.keys.slice(0, 2).flatMap((k, i) => [...(i ? [{ text: " " }] : []), keycap(t, k)])
+      const caps: Seg[] = c.keys.slice(0, 2).flatMap((k, i) => [...(i ? [{ text: " " }] : []), keycap(t, ui.keymap.display(k))])
       const used = caps.reduce((n, x) => n + sw(x.text), 0)
       out.push([{ text: " " }, ...caps, { text: " ".repeat(Math.max(1, 20 - used)) }, { text: clip(c.title, colW() - 22), fg: t.textMuted }])
     }
@@ -345,7 +486,7 @@ export function HelpOverlay(props: { onClose: () => void }) {
   const rows = () => Math.max(...columns().map((c) => c.length))
   const H = () => Math.min(dims().height - 2, rows() + 3)
   return (
-    <Modal title="Keyboard shortcuts" width={W()} height={H()} hint="esc close · rebind any key in config [keys]">
+    <Modal title="Keyboard shortcuts" width={W()} height={H()} hint="esc close · rebind keys in Settings › Keys">
       <box flexDirection="row" height={H() - 3}>
         <For each={columns()}>
           {(col, i) => (
@@ -388,3 +529,71 @@ export function Toasts(props: { width: number }) {
 }
 
 export type { InputRenderable }
+
+export interface TodoEntry {
+  content: string
+  status: "pending" | "in_progress" | "completed"
+}
+
+/** Todo rows for one agent, Claude-style checkboxes: ☒ done · ☐ open (in progress bold). */
+export function todoLines(name: string, entries: readonly TodoEntry[], t: Theme, width: number): Seg[][] {
+  const done = entries.filter((e) => e.status === "completed").length
+  const out: Seg[][] = [
+    [
+      { text: "● ", fg: t.primary },
+      { text: name, fg: t.text, bold: true },
+      { text: `  ${done}/${entries.length}`, fg: t.textMuted },
+    ],
+  ]
+  entries.forEach((e, i) => {
+    const glyph = e.status === "completed" ? "☒" : "☐"
+    const fg = e.status === "completed" ? t.textMuted : e.status === "in_progress" ? t.text : t.textMuted
+    out.push([
+      { text: i === 0 ? "  ⎿ " : "    ", fg: t.textSubtle },
+      { text: `${glyph} `, fg: e.status === "completed" ? t.success : fg },
+      { text: clip(e.content, width - 8), fg, bold: e.status === "in_progress", dim: e.status === "completed" },
+    ])
+  })
+  return out
+}
+
+/** alt+t: every agent's own todo list (from their plan updates). */
+export function TodosOverlay(props: { onClose: () => void }) {
+  const ui = useUi()
+  const dims = useTerminalDimensions()
+  const [scroll, setScroll] = createSignal(0)
+  useKeyboard((k) => {
+    if (k.name === "escape" || k.name === "q" || (k.meta && k.name === "t")) props.onClose()
+    else if (k.name === "down" || k.name === "j") setScroll((s) => s + 1)
+    else if (k.name === "up" || k.name === "k") setScroll((s) => Math.max(0, s - 1))
+  })
+  const W = () => Math.min(90, dims().width - 4)
+  const lines = createMemo(() => {
+    ui.version()
+    const t = ui.theme()
+    const out: Seg[][] = []
+    for (const a of ui.run.agents.values()) {
+      const entries = a.planEntries
+      if (!entries?.length) continue
+      if (out.length) out.push([])
+      out.push(...todoLines(a.name, entries, t, W() - 4))
+    }
+    if (!out.length) out.push([{ text: "No agent has shared a todo list yet.", fg: t.textMuted }])
+    return out
+  })
+  const H = () => Math.min(dims().height - 2, lines().length + 3)
+  return (
+    <Modal title="Todos" width={W()} height={H()} hint="↑↓ scroll · esc close">
+      <Txt
+        wrapMode="none"
+        value={toStyled(
+          lines()
+            .slice(Math.min(scroll(), Math.max(0, lines().length - (H() - 3))))
+            .map((l) => ({ segs: l })),
+          W() - 4,
+          H() - 3,
+        )}
+      />
+    </Modal>
+  )
+}

@@ -1,12 +1,16 @@
 /**
  * Multi-line message box shared by the orchestrator pane and the agent peek reply: soft-wraps,
  * grows with its content up to `maxRows` (then scrolls internally).
- * Enter sends · shift+enter / alt+enter / ctrl+j insert a newline.
+ * Enter sends · alt+enter sends as a steer when `onSubmitAlt` is set (else a newline) ·
+ * shift+enter / ctrl+j insert a newline.
+ * Big pastes collapse to a chip (`paste`), and with `vim` the box has normal/insert modes.
  */
-import type { KeyBinding, KeyEvent, TextareaRenderable } from "@opentui/core"
+import type { KeyBinding, KeyEvent, PasteEvent, TextareaRenderable } from "@opentui/core"
 import { createEffect, createSignal } from "solid-js"
 import { useUi } from "../context.ts"
 import { width as sw } from "../lines.ts"
+import { imagePath, type PasteStore, shouldCollapse } from "../paste.ts"
+import { type VimState, vimKey } from "../vim.ts"
 
 export const MESSAGE_MAX_ROWS = 8
 
@@ -54,9 +58,38 @@ export interface MessageInputProps {
   ref?: (r: TextareaRenderable) => void
   onInput?: (value: string) => void
   onSubmit: (value: string) => void
+  /** alt+enter: the other way to send (the composer: steer into a busy agent's turn). */
+  onSubmitAlt?: (value: string) => void
   onKeyDown?: (key: KeyEvent) => void
   /** Reports the row count whenever it changes, so the parent can lay out around it. */
   onRows?: (rows: number) => void
+  /** Collapse big pastes / pasted images into chips kept here (expanded by the parent on submit). */
+  paste?: PasteStore
+  /** `ui.paste_collapse_lines` (0 = never collapse). */
+  collapseLines?: number
+  /** Project root: pasted relative image paths resolve against it. */
+  root?: string
+  /** Vim mode: the current state and where to report changes (undefined = vim off). */
+  vim?: VimState
+  onVim?: (s: VimState) => void
+  /** vim j/k past the first/last line. */
+  onVimHistory?: (dir: "up" | "down") => void
+}
+
+const decoder = new TextDecoder()
+const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g
+
+/** Pasted bytes as text (escape sequences and carriage returns removed). */
+export function pasteText(bytes: Uint8Array): string {
+  return decoder.decode(bytes).replace(ANSI, "").replace(/\r\n?/g, "\n")
+}
+
+/** The character a key types (`A` for shift+a), or its name for special keys. */
+export function keyChar(key: Pick<KeyEvent, "name" | "sequence" | "ctrl" | "meta">): string {
+  if (key.ctrl || key.meta) return `ctrl:${key.name}`
+  const seq = key.sequence ?? ""
+  if (seq.length === 1 && seq >= " " && seq !== "\x7f") return seq
+  return key.name
 }
 
 export function MessageInput(props: MessageInputProps) {
@@ -73,6 +106,62 @@ export function MessageInput(props: MessageInputProps) {
     }
   }
   createEffect(report)
+
+  const onKeyDown = (key: KeyEvent) => {
+    props.onKeyDown?.(key)
+    if (key.defaultPrevented || !ref) return
+    if (props.onSubmitAlt && (key.name === "return" || key.name === "kpenter") && (key.meta || key.option) && !key.shift) {
+      key.preventDefault()
+      props.onSubmitAlt(ref.plainText)
+      return
+    }
+    if (props.vim) {
+      const r = vimKey(props.vim, ref.plainText, ref.cursorOffset, keyChar(key))
+      if (r.state !== props.vim) props.onVim?.(r.state)
+      if (r.history) props.onVimHistory?.(r.history)
+      if (r.handled) {
+        key.preventDefault()
+        if (r.text !== ref.plainText) ref.setText(r.text)
+        ref.cursorOffset = r.cursor
+        return
+      }
+    }
+    // backspace right after a paste chip removes the whole chip
+    if (key.name === "backspace" && !key.ctrl && !key.meta && props.paste) {
+      const chip = props.paste.chipBefore(ref.plainText, ref.cursorOffset)
+      if (chip) {
+        key.preventDefault()
+        const at = ref.cursorOffset - chip.label.length
+        ref.setText(ref.plainText.slice(0, at) + ref.plainText.slice(ref.cursorOffset))
+        ref.cursorOffset = at
+      }
+    }
+  }
+
+  const onPaste = (event: PasteEvent) => {
+    const store = props.paste
+    if (!store || !ref) return
+    const mime = event.metadata?.mimeType ?? ""
+    let label: string | undefined
+    if (mime.startsWith("image/")) label = store.addImageBytes(event.bytes, mime)?.label
+    else {
+      const text = pasteText(event.bytes)
+      const img = imagePath(text, props.root ?? process.cwd())
+      if (img) label = store.addImageFile(img)?.label
+      else if (shouldCollapse(text, props.collapseLines)) label = store.addText(text).label
+    }
+    if (store.lastError) {
+      // a refused image: say why, and don't paste its bytes as text
+      event.preventDefault()
+      ui.toast(store.lastError, "warn")
+      store.lastError = undefined
+      return
+    }
+    if (!label) return
+    event.preventDefault()
+    ref.insertText(label)
+  }
+
   return (
     <textarea
       ref={(r: TextareaRenderable) => {
@@ -98,7 +187,8 @@ export function MessageInput(props: MessageInputProps) {
         props.onInput?.(v)
       }}
       onSubmit={(() => props.onSubmit(ref?.plainText ?? "")) as never}
-      onKeyDown={props.onKeyDown}
+      onKeyDown={onKeyDown}
+      onPaste={onPaste}
     />
   )
 }

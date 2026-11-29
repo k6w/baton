@@ -36,6 +36,12 @@ export interface PlanTask {
   deps?: string[]
   files?: string[]
   acceptance?: string
+  /** What the worker must not touch. */
+  boundaries?: string[]
+  /** Plain-language conditions that make it done. */
+  done_when?: string[]
+  /** "screenshots": the worker's result must show UI evidence. */
+  evidence?: "screenshots" | "none"
 }
 
 const VENDOR_ORDER = ["codex", "claude", "opencode", "gemini", "cursor", "copilot", "goose", "qwen", "kiro", "droid"]
@@ -101,11 +107,16 @@ export class Collaboration {
     }
   }
 
+  /** A review loop ended: any review still open by this reviewer is over (the loop reported it). */
+  closeReviewsBy(reviewerId: string) {
+    for (const r of this.reviews.values()) if (r.reviewer === reviewerId && !r.verdict) r.abandoned = true
+  }
+
   /** Result of a dispatched task → task state. */
   onResult(agent: AgentRuntime, outcome: "ok" | "failed" | "interrupted") {
     // a reviewer that stops without a verdict reviewed nothing: say so plainly (leads tend to assume approval)
     const open = [...this.reviews.values()].find((r) => r.reviewer === agent.info.agentId && !r.verdict && !r.abandoned)
-    if (open && (outcome !== "ok" || agent.closing)) {
+    if (open && (outcome !== "ok" || agent.closing) && !this.rt.reviewLoops.isOpenReviewer(agent.info.agentId)) {
       open.abandoned = true
       const author = this.rt.agents.get(open.author)?.info.name ?? "the agent"
       this.notifyLead(
@@ -214,6 +225,28 @@ export class Collaboration {
     return this.workspaces.patch(agentId, paths)
   }
 
+  /** The user rejected one hunk: revert it in the worker's worktree and tell the worker not to redo it. */
+  async revertHunk(agentId: string, file: string, hunkIndex: number, expect?: string[]): Promise<{ file: string; removed: number; added: number }> {
+    const agent = this.rt.agents.get(agentId)
+    if (!agent) throw new Error("no such agent")
+    const r = await this.workspaces.revertHunk(agentId, file, hunkIndex, expect)
+    await this.refresh(agentId)
+    const sample = (expect ?? [])
+      .filter((l) => l[0] === "+" || l[0] === "-")
+      .slice(0, 6)
+      .join("\n")
+    try {
+      this.rt.send({
+        from: "baton",
+        to: agentId,
+        body: `The user rejected one of your changes in ${file} and reverted it in your worktree. Don't reintroduce it.${sample ? `\n${sample}` : ""}`,
+        kind: "system",
+        delivery: "queue",
+      })
+    } catch {}
+    return r
+  }
+
   async merge(agentId: string, requester?: string): Promise<MergeOutcome> {
     const agent = this.rt.agents.get(agentId)
     if (!agent) throw new Error("no such agent")
@@ -221,6 +254,9 @@ export class Collaboration {
     // the review gate runs inside the merge queue against the exact tree being merged, so edits
     // made after the approval (or while queued) can't slip through
     const gate = (ws: Workspace): string | undefined => {
+      // the user is editing that worktree in the take-over CLI
+      if (agent.held)
+        return `${agent.info.name} is taken over by ${agent.held.by ?? "the user"}: hand it back first (ctrl+] in its window, or /handback ${agent.info.name}), then merge`
       if (this.rt.config.workspace.review !== "required" || !ws.files.length) return undefined
       const sig = signature(ws)
       const approved = [...this.reviews.values()].some((r) => r.author === agentId && r.verdict === "approve" && r.signature === sig)
@@ -235,7 +271,10 @@ export class Collaboration {
     const removed = r.files.reduce((n, f) => n + f.removed, 0)
     const files = r.files.map((f) => f.path)
     if (r.status === "merged") {
-      this.rt.emit({ type: "workspace.merge", data: { status: "merged", commit: r.commit, files, added, removed } }, agentId)
+      this.rt.emit(
+        { type: "workspace.merge", data: { status: "merged", commit: r.commit, files, added, removed, ...(r.undo ? { undo: r.undo } : {}) } },
+        agentId,
+      )
       this.rt.emit({ type: "workspace.changed", data: { files: [], added: 0, removed: 0 } }, agentId)
       // merged changes can resolve or create conflicts for everyone else
       for (const other of this.workspaces.byAgent.keys()) if (other !== agentId) this.scheduleRefresh(other, 200)
@@ -255,7 +294,10 @@ export class Collaboration {
     const r = await this.workspaces.undoMerge(agentId)
     const target = r.agentName ? this.rt.findAgent(r.agentName) : undefined
     if (r.ok && target) {
-      this.rt.emit({ type: "workspace.merge", data: { status: "undone", files: r.files } }, target.info.agentId)
+      this.rt.emit(
+        { type: "workspace.merge", data: { status: "undone", files: r.files, ...(r.after ? { undo: { after: r.after } } : {}) } },
+        target.info.agentId,
+      )
       this.scheduleRefresh(target.info.agentId, 0)
     }
     return r
@@ -383,12 +425,24 @@ export class Collaboration {
     return { state: r.verdict === "approve" ? "approved" : "changes_requested", reviewer }
   }
 
-  async requestReview(authorId: string, opts: { reviewer?: string; requester?: string } = {}): Promise<{ reviewId: string; reviewer: string }> {
+  async requestReview(
+    authorId: string,
+    opts: {
+      reviewer?: string
+      requester?: string
+      /** Model for a newly started reviewer (review loops: a different model when no other vendor is here). */
+      model?: string
+      /** Review loop round: said in the task, with what the previous round asked for. */
+      round?: { n: number; max: number; previous?: string }
+    } = {},
+  ): Promise<{ reviewId: string; reviewer: string }> {
     const author = this.rt.agents.get(authorId)
     if (!author) throw new Error("no such agent")
     const ws = await this.refresh(authorId)
     const wsAny = this.workspaces.byAgent.get(authorId)
-    if (!wsAny) throw new Error(`${author.info.name} has no workspace`)
+    // an agent working in place (shared) is reviewed where it works
+    if (!wsAny && !opts.round) throw new Error(`${author.info.name} has no workspace`)
+    const reviewCwd = wsAny?.path ?? author.info.cwd
     const existing = opts.reviewer ? this.rt.findAgent(opts.reviewer) : undefined
     const reviewId = newId("rev")
     const files = (ws?.files ?? []).map((f) => `- ${f.path} (+${f.added} −${f.removed})`).join("\n") || "- (no changes detected yet)"
@@ -402,7 +456,11 @@ ${files}
 ${shown ? `The diff:\n\`\`\`diff\n${shown}\n\`\`\`` : "(no diff available — inspect the files directly)"}
 
 Check correctness, edge cases and tests (run them if the project has any). Do NOT modify files.
-When done, call the baton tool submit_review with verdict "approve" or "changes_requested" and specific, actionable notes.`
+When done, call the baton tool submit_review with verdict "approve" or "changes_requested" and specific, actionable notes.${
+      opts.round
+        ? `\n\nThis is review round ${opts.round.n} of at most ${opts.round.max}.${opts.round.previous ? ` Last round you asked for:\n${opts.round.previous.slice(0, 2000)}\nCheck those points were addressed; approve when the work is right (don't hold it back for nits).` : ""}`
+        : ""
+    }`
     let reviewerId: string
     if (existing) {
       reviewerId = existing.info.agentId
@@ -415,7 +473,8 @@ When done, call the baton tool submit_review with verdict "approve" or "changes_
         // the built-in (or your) reviewer role: read-only, with review instructions
         role: "reviewer",
         parentId: opts.requester,
-        cwd: wsAny.path,
+        ...(opts.model ? { model: opts.model } : {}),
+        cwd: reviewCwd,
         isolation: "shared",
         prompt: task,
       })
@@ -442,6 +501,8 @@ When done, call the baton tool submit_review with verdict "approve" or "changes_
         .find((l) => l.length > 12)
       if (finding) addNote(this.rt.projectRoot, reviewerName(this.rt, reviewerId), `review finding: ${finding.slice(0, 220)}`)
     }
+    // a review loop takes the verdict from here (it sends the author its round and the lead one combined result)
+    if (this.rt.reviewLoops.onVerdict(review.author, reviewerId, verdict, notes)) return { author: author?.info.name ?? review.author }
     if (verdict === "changes_requested" && author && !author.closing) {
       try {
         this.rt.send({ from: reviewerId, to: review.author, kind: "request", delivery: "queue", body: `Review from ${reviewer}: changes requested.\n${notes}` })
@@ -466,7 +527,17 @@ When done, call the baton tool submit_review with verdict "approve" or "changes_
       ids.push(taskId)
       this.rt.emit({
         type: "task.created",
-        data: { taskId, title: t.title, description: t.description, deps: t.deps ?? [], files: t.files, acceptance: t.acceptance },
+        data: {
+          taskId,
+          title: t.title,
+          description: t.description,
+          deps: t.deps ?? [],
+          files: t.files,
+          acceptance: t.acceptance,
+          ...(t.boundaries?.length ? { boundaries: t.boundaries } : {}),
+          ...(t.done_when?.length ? { doneWhen: t.done_when } : {}),
+          ...(t.evidence ? { evidence: t.evidence } : {}),
+        },
       })
     }
     if (!this.rt.config.orchestrator.plan_approval) return { approved: true, ids }

@@ -4,14 +4,15 @@
  * hundreds of token deltas becomes at most one re-render per frame.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
-import { type BatonConfig, defaultUser, type RunState, stateDir, type UiConfig } from "@batonsh/kernel"
+import { dirname, join } from "node:path"
+import { type BatonConfig, defaultUser, type FeedItem, projectBatonDir, projectUiOverrides, type RunState, stateDir, type UiConfig } from "@batonsh/kernel"
 import type { BatonEvent } from "@batonsh/protocol"
 import type { BatonClient } from "@batonsh/sdk"
 import { DEFAULT_VERBS, type ResolvedTheme, SPINNERS, STYLES, type StylePrefs } from "@batonsh/themes"
 import { type Accessor, createSignal, type Setter } from "solid-js"
 import { createStore, type SetStoreFunction } from "solid-js/store"
 import { Keymap } from "./keymap.ts"
+import { loadOnboarding, saveOnboarding } from "./onboarding.ts"
 import type { Replay } from "./replay.ts"
 
 /** UI preferences that can change at runtime (persisted to the state dir, never to config files). */
@@ -34,6 +35,9 @@ export type Prefs = Pick<
   | "background"
   | "brand_borders"
   | "markdown"
+  | "verbose"
+  | "vim"
+  | "syntax"
 >
 
 export const PREF_KEYS: (keyof Prefs)[] = [
@@ -54,6 +58,9 @@ export const PREF_KEYS: (keyof Prefs)[] = [
   "background",
   "brand_borders",
   "markdown",
+  "verbose",
+  "vim",
+  "syntax",
 ]
 
 /**
@@ -66,14 +73,30 @@ export function paintedTheme(t: ResolvedTheme, background: Prefs["background"]):
   return { ...t, background: "transparent", backgroundPanel: "transparent" }
 }
 
-function prefsPath(): string {
-  return join(stateDir(), "ui.json")
+/** The spinner to draw: a named one, or yours (spinner = "custom" with spinner_frames / spinner_interval). */
+export function spinnerOf(name: string, ui: Pick<UiConfig, "spinner_frames" | "spinner_interval">): { frames: string[]; interval: number } {
+  if (name === "custom" && ui.spinner_frames?.length) return { frames: ui.spinner_frames, interval: ui.spinner_interval ?? 100 }
+  const named = SPINNERS[name] ?? SPINNERS.star!
+  return { frames: named.frames, interval: ui.spinner_interval && name === "custom" ? ui.spinner_interval : named.interval }
 }
 
-export function loadPrefs(): Partial<Prefs> {
+/** `ui.spinner_color`: a theme token name or "#rrggbb" replaces the theme's spinner colour. */
+export function withSpinnerColor(t: ResolvedTheme, color: string | undefined): ResolvedTheme {
+  const c = color?.trim()
+  if (!c) return t
+  const v = /^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : (t as unknown as Record<string, string>)[c]
+  return typeof v === "string" && v.startsWith("#") ? { ...t, spinner: v } : t
+}
+
+/** Where runtime prefs live: ~/.local/state/baton/ui.json, or <project>/.baton/ui.json with ui.remember = "project". */
+export function prefsPath(projectRoot?: string): string {
+  return projectRoot ? join(projectBatonDir(projectRoot), "ui.json") : join(stateDir(), "ui.json")
+}
+
+function readPrefsFile(path: string): Partial<Prefs> {
   try {
-    if (!existsSync(prefsPath())) return {}
-    const raw = JSON.parse(readFileSync(prefsPath(), "utf8")) as Record<string, unknown>
+    if (!existsSync(path)) return {}
+    const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>
     const out: Record<string, unknown> = {}
     for (const k of PREF_KEYS) if (raw[k] !== undefined) out[k] = raw[k]
     return out as Partial<Prefs>
@@ -82,11 +105,42 @@ export function loadPrefs(): Partial<Prefs> {
   }
 }
 
-export function savePrefs(p: Partial<Prefs>): void {
+/** Your saved runtime prefs: the global file, then this project's own (.baton/ui.json) over it. */
+export function loadPrefs(projectRoot?: string): Partial<Prefs> {
+  return { ...readPrefsFile(prefsPath()), ...(projectRoot ? readPrefsFile(prefsPath(projectRoot)) : {}) }
+}
+
+export function savePrefs(p: Partial<Prefs>, projectRoot?: string): void {
   try {
-    mkdirSync(stateDir(), { recursive: true })
-    writeFileSync(prefsPath(), JSON.stringify(p, null, 2))
+    const path = prefsPath(projectRoot)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, JSON.stringify(p, null, 2))
   } catch {}
+}
+
+/**
+ * Layer the prefs: built-in → global config → your saved runtime prefs → this project's `[ui]`
+ * (the project wins, so a repo can pin its theme or layout). Returns the prefs and, per key,
+ * where the value came from.
+ */
+export function layerPrefs(
+  base: Prefs,
+  saved: Partial<Prefs>,
+  pinned: Record<string, unknown>,
+): { prefs: Prefs; source: Partial<Record<keyof Prefs, "project" | "you">> } {
+  const prefs = { ...base }
+  const source: Partial<Record<keyof Prefs, "project" | "you">> = {}
+  // a project that picks a style also pins the parts of it it doesn't set itself
+  const pinnedKeys = new Set(PREF_KEYS.filter((k) => pinned[k] !== undefined))
+  if (pinnedKeys.has("style")) for (const k of Object.keys(STYLES[0]!.prefs) as (keyof Prefs)[]) pinnedKeys.add(k)
+  for (const k of PREF_KEYS) {
+    if (pinnedKeys.has(k)) source[k] = "project"
+    else if (saved[k] !== undefined) {
+      ;(prefs as Record<string, unknown>)[k] = saved[k]
+      source[k] = "you"
+    }
+  }
+  return { prefs, source }
 }
 
 export type Overlay =
@@ -109,6 +163,15 @@ export type Overlay =
   | "style"
   | "web"
   | "scores"
+  | "todos"
+  | "doctor"
+  | "init"
+  // team views (components/TeamViews.tsx)
+  | "timeline"
+  | "talk"
+  | "radar"
+  | "takeover"
+  | "digest"
 export type Focus = { kind: "input" } | { kind: "agent"; agentId: string }
 
 export interface Toast {
@@ -116,6 +179,9 @@ export interface Toast {
   text: string
   level: "info" | "warn" | "error"
 }
+
+// biome-ignore lint/suspicious/noConfusingVoidType: handlers that return nothing count as "handled"
+export type ComposerAction = (id: string) => boolean | undefined | void
 
 export interface UiState {
   client: BatonClient | undefined
@@ -126,6 +192,10 @@ export interface UiState {
   prefs: Prefs
   setPrefs: SetStoreFunction<Prefs>
   persistPrefs: () => void
+  /** Where a pref's value came from: the project's [ui] config, your saved prefs, or (undefined) the config files. */
+  prefSource: (k: keyof Prefs) => "project" | "you" | undefined
+  /** You changed a pref at runtime (it now shows as yours). */
+  notePrefChange: (k: keyof Prefs) => void
   /** False in tests / embedded use: nothing is written to the state dir, no first-run screens. */
   persistent: boolean
   /** The theme as painted (background mode applied). */
@@ -151,6 +221,17 @@ export interface UiState {
   /** Set by the zoom view: runs zoom.* keymap commands (search, copy, …). */
   zoomAction: Accessor<((id: string) => void) | undefined>
   setZoomAction: (fn: ((id: string) => void) | undefined) => void
+  /**
+   * Set by the composer (message box): runs input.* keymap commands (input.historySearch,
+   * input.editor, input.stash, input.undoClear) and input.escape (esc while typing; return true
+   * when the composer used it). Return `false` when it didn't handle the command: the key then does its
+   * global job (ctrl+r opens History, ctrl+g the task plan, ctrl+s Settings).
+   */
+  composerAction: Accessor<ComposerAction | undefined>
+  /** Vim mode of the composer (set by it): shown as {vim} in the status bar and the hint bar. */
+  vimMode: Accessor<"normal" | "insert" | undefined>
+  setVimMode: Setter<"normal" | "insert" | undefined>
+  setComposerAction: (fn: ComposerAction | undefined) => void
   /** Set by the orchestrator pane: scrolls its history (dir −1 up / +1 down, by a page). PgUp/PgDn while typing. */
   orchScroll: { current?: (dir: -1 | 1) => void }
   /** Agent shown in the peek overlay. */
@@ -163,9 +244,25 @@ export interface UiState {
   setPage: Setter<number>
   toasts: Accessor<Toast[]>
   toast: (text: string, level?: Toast["level"]) => void
+  /** `!!command` runs from this terminal, shown inline in the orchestrator pane (tool items, oldest first). */
+  shellRuns: Accessor<FeedItem[]>
+  setShellRuns: Setter<FeedItem[]>
   input: Accessor<string>
   setInput: Setter<string>
   keymap: Keymap
+  /** Rebuild the keymap after [keys] or ui.leader changed (the keybinding editor). */
+  setKeys: (keys: Record<string, string | string[]>, leader?: string) => void
+  /** Uses per command id (ui.hints = auto retires hints you know). */
+  hintUses: Accessor<Record<string, number>>
+  /** Where the rotating tips on the empty lead pane start this session. */
+  tipStart: number
+  noteUse: (id: string) => void
+  /** Composer sub-mode (set by it) so the hint bar can explain its keys: history search. */
+  inputMode: Accessor<"history" | undefined>
+  setInputMode: Setter<"history" | undefined>
+  /** First key of a chord in progress ("ctrl+x"), shown in the hint bar. */
+  chord: Accessor<string | undefined>
+  setChord: Setter<string | undefined>
   verbs: string[]
   spinnerFrames: Accessor<string[]>
   /** Whether the terminal window has focus (focus reporting; assumed true if unsupported). */
@@ -187,7 +284,9 @@ export interface UiState {
   /** Set when playing back a past run (read-only). */
   replay?: Replay
   /** Leave the live view and replay a past run (set by runTui). */
-  requestReplay: (runId: string) => void
+  requestReplay: (runId: string, atSeq?: number) => void
+  /** Fork the team at an event (set by runTui: works in replays too, which have no client). */
+  forkRun?: (p: { runId: string; seq: number }) => Promise<{ agents: { name: string; mode: "native" | "summary"; from: string }[] }>
   dispose: () => void
 }
 
@@ -224,20 +323,30 @@ export function createUiState(opts: {
     markdown: opts.config.ui.markdown,
     animations: opts.config.ui.animations,
     spinner: styled("spinner", opts.config.ui.spinner),
+    verbose: opts.config.ui.verbose,
+    vim: opts.config.ui.vim,
+    syntax: opts.config.ui.syntax,
   }
-  const [prefs, setPrefs] = createStore<Prefs>({ ...base, ...(opts.persist === false ? {} : loadPrefs()) })
+  const projectRoot = opts.run.projectRoot || undefined
+  const layered =
+    opts.persist === false ? { prefs: base, source: {} } : layerPrefs(base, loadPrefs(projectRoot), projectRoot ? projectUiOverrides(projectRoot) : {})
+  const [prefs, setPrefs] = createStore<Prefs>(layered.prefs)
+  const prefSource = { ...layered.source }
   const [rawTheme, setTheme] = createSignal(opts.theme)
   // cached: theme() is read hundreds of times per frame
   let paintedFrom: ResolvedTheme | undefined
   let paintedBg: Prefs["background"] | undefined
   let painted = opts.theme
+  let paintedSpin: string | undefined
   const theme = () => {
     const raw = rawTheme()
     const bg = prefs.background
-    if (raw !== paintedFrom || bg !== paintedBg) {
+    const spin = config.ui.spinner_color
+    if (raw !== paintedFrom || bg !== paintedBg || spin !== paintedSpin) {
       paintedFrom = raw
       paintedBg = bg
-      painted = paintedTheme(raw, bg)
+      paintedSpin = spin
+      painted = withSpinnerColor(paintedTheme(raw, bg), spin)
     }
     return painted
   }
@@ -260,7 +369,31 @@ export function createUiState(opts: {
   const [peekAgent, setPeekAgent] = createSignal<string | null>(null)
   const [capturing, setCapturing] = createSignal(false)
   const [zoomAction, setZoomActionSig] = createSignal<((id: string) => void) | undefined>(undefined)
+  const [composerAction, setComposerActionSig] = createSignal<ComposerAction | undefined>(undefined)
+  let keymap = new Keymap(opts.config.keys, { leader: opts.config.ui.leader })
+  const [keymapVersion, setKeymapVersion] = createSignal(0)
+  const [chord, setChord] = createSignal<string | undefined>(undefined)
+  const [inputMode, setInputMode] = createSignal<"history" | undefined>(undefined)
+  const [hintUses, setHintUses] = createSignal<Record<string, number>>(opts.persist === false ? {} : (loadOnboarding().keys ?? {}))
+  let saveUses: ReturnType<typeof setTimeout> | undefined
+  // each session starts at the next tip
+  let tipStart = 0
+  if (opts.persist !== false) {
+    const o = loadOnboarding()
+    tipStart = o.tip ?? 0
+    saveOnboarding({ ...o, tip: tipStart + 1 })
+  }
+  const noteUse = (id: string) => {
+    setHintUses((u) => ({ ...u, [id]: (u[id] ?? 0) + 1 }))
+    if (opts.persist === false || saveUses) return
+    saveUses = setTimeout(() => {
+      saveUses = undefined
+      saveOnboarding({ ...loadOnboarding(), keys: hintUses() })
+    }, 2000)
+  }
+  const [vimMode, setVimMode] = createSignal<"normal" | "insert" | undefined>(undefined)
   const [toasts, setToasts] = createSignal<Toast[]>([])
+  const [shellRuns, setShellRuns] = createSignal<FeedItem[]>([])
   const [input, setInput] = createSignal("")
   const [imageSupport, setImageSupport] = createSignal(false)
   const [termFocused, setTermFocused] = createSignal(true)
@@ -277,13 +410,13 @@ export function createUiState(opts: {
   }
 
   // Animation clock: only ticks while something is animating.
-  const spinnerFrames = () => (SPINNERS[prefs.spinner] ?? SPINNERS.star)!.frames
+  const spinnerFrames = () => spinnerOf(prefs.spinner, config.ui).frames
   let animTimer: ReturnType<typeof setInterval> | undefined
   const ensureAnim = () => {
     const anyBusy = [...opts.run.agents.values()].some((a) => a.status === "busy" || a.status === "starting")
     const want = anyBusy && prefs.animations
     if (want && !animTimer) {
-      const interval = (SPINNERS[prefs.spinner] ?? SPINNERS.star)!.interval
+      const interval = spinnerOf(prefs.spinner, config.ui).interval
       animTimer = setInterval(() => setFrame((f) => f + 1), interval)
     } else if (!want && animTimer) {
       clearInterval(animTimer)
@@ -338,7 +471,13 @@ export function createUiState(opts: {
     setPrefs,
     persistent: opts.persist !== false,
     persistPrefs: () => {
-      if (opts.persist !== false) savePrefs({ ...prefs })
+      if (opts.persist === false) return
+      const projectWide = config.ui.remember === "project" && projectRoot
+      savePrefs({ ...prefs }, projectWide ? projectRoot : undefined)
+    },
+    prefSource: (k) => prefSource[k],
+    notePrefChange: (k) => {
+      prefSource[k] = "you"
     },
     theme,
     rawTheme,
@@ -368,11 +507,31 @@ export function createUiState(opts: {
     zoomAction,
     orchScroll: {},
     setZoomAction: (fn) => setZoomActionSig(() => fn),
+    composerAction,
+    vimMode,
+    setVimMode,
+    setComposerAction: (fn) => setComposerActionSig(() => fn),
     toasts,
     toast,
+    shellRuns,
+    setShellRuns,
     input,
     setInput,
-    keymap: new Keymap(opts.config.keys),
+    get keymap() {
+      keymapVersion()
+      return keymap
+    },
+    setKeys: (keys, leader) => {
+      keymap = new Keymap(keys, { leader: leader ?? config.ui.leader })
+      setKeymapVersion((v) => v + 1)
+    },
+    chord,
+    setChord,
+    hintUses,
+    noteUse,
+    tipStart,
+    inputMode,
+    setInputMode,
     verbs: opts.config.ui.verbs?.length ? opts.config.ui.verbs : DEFAULT_VERBS,
     spinnerFrames,
     imageSupport,
@@ -395,6 +554,7 @@ export function createUiState(opts: {
       if (scheduled) clearTimeout(scheduled)
       for (const t of toastTimers) clearTimeout(t)
       if (focusTimer) clearTimeout(focusTimer)
+      if (saveUses) clearTimeout(saveUses)
     },
   }
 }

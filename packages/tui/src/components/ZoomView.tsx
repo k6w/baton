@@ -2,14 +2,16 @@
 
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { collapseEchoes } from "@batonsh/kernel"
+import { collapseEchoes, displayStatus } from "@batonsh/kernel"
 import type { ScrollBoxRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer } from "@opentui/solid"
-import { createMemo, createSignal, onCleanup, Show } from "solid-js"
+import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js"
 import { agentLook, whoFn } from "../agent-style.ts"
 import { copyText } from "../clipboard.ts"
 import { useUi } from "../context.ts"
-import { identityLines, renderFeed, statusLine } from "../lines.ts"
+import { enableTreeSitter, highlightVersion } from "../highlight.ts"
+import { contextGauge, FeedRenderer, identityLines, type Line, type Seg, statusLine } from "../lines.ts"
+import { contextPct } from "../models.ts"
 import { Frame, innerSize } from "../ui/Frame.tsx"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
@@ -28,30 +30,116 @@ export function ZoomView(props: { agentId: string; width: number; height: number
   })
   const look = createMemo(() => (agent() ? agentLook(ui, agent()!) : undefined))
   const inner = () => innerSize(props.width, props.height, ui.prefs.border, 1, ui.prefs.frame)
-  const lines = createMemo(() => {
+  const syntax = () => ui.prefs.syntax !== false
+  // tree-sitter refines ts/js code blocks once its worker answers (not under test: no worker)
+  const [hlVer, setHlVer] = createSignal(highlightVersion())
+  onMount(() => {
+    if (process.env.NODE_ENV === "test" || !syntax()) return
+    onCleanup(enableTreeSitter(() => setHlVer(highlightVersion())))
+  })
+  const verbose = () => ui.prefs.verbose === true
+  // tool calls are collapsed to one row; enter expands the selected one, e all of them
+  const [expanded, setExpanded] = createSignal<ReadonlySet<string>>(new Set())
+  const [allOpen, setAllOpen] = createSignal(false)
+  const [selected, setSelected] = createSignal<string | undefined>()
+  const items = createMemo(() => {
+    ver()
+    return collapseEchoes(ui.run.feed(props.agentId).items)
+  })
+  /** Tool calls the cursor can visit (the TodoWrite call is drawn as its todo list). */
+  const tools = createMemo(() =>
+    items()
+      .filter((it) => it.kind === "tool" && !(it.name === "TodoWrite" && !it.parentId))
+      .map((it) => it.id),
+  )
+  const renderer = new FeedRenderer()
+  let starts = new Map<string, number>()
+  const rendered = createMemo(() => {
     const a = agent()
     const l = look()
-    if (!a || !l) return []
-    const head = identityLines(a, { theme: ui.theme(), glyph: l.glyph, fields: ["version", "model", "dir", "approval", "role", "session"], home: ui.home })
-    const feed = renderFeed(collapseEchoes(ui.run.feed(props.agentId).items), {
-      theme: ui.theme(),
-      width: inner().width - 1,
+    if (!a || !l) return { lines: [] as Line[], headLen: 0 }
+    const t = ui.theme()
+    const head = identityLines(a, { theme: t, glyph: l.glyph, fields: ["version", "model", "dir", "approval", "role", "session"], home: ui.home })
+    const open = allOpen()
+    const exp = expanded()
+    const sel = selected()
+    const width = inner().width - 2
+    const ctx = {
+      theme: t,
+      width,
       look: l.look,
       showThoughts: true,
       markdown: ui.prefs.markdown,
+      syntax: syntax(),
+      verbose: verbose(),
+      collapsible: true,
+      expanded: open ? { has: () => true } : exp,
+      verboseKey: ui.keymap.keysFor("view.verbose")[0] ?? "ctrl+o",
       maxDiffLines: Number.POSITIVE_INFINITY,
-      maxOutputLines: 40,
+      maxOutputLines: 400,
       who: whoFn(ui),
       me: ui.me,
-    })
-    return [...head, { segs: [{ text: "" }] }, ...feed]
+    }
+    const ctxKey = `${t.name}|${t.background}|${width}|${l.look}|${ui.prefs.markdown}|${ctx.syntax}|${ctx.verbose}|${open}|${hlVer()}`
+    const blank: Seg = { text: " " }
+    const cursor: Seg = { text: "▌", fg: l.color ?? t.accent }
+    const feed = renderer.render(items(), ctx, ctxKey, (it) => (it.id === sel ? cursor : blank))
+    const headLen = head.length + 1
+    starts = feed.starts
+    return { lines: [...head, { segs: [{ text: "" }] }, ...feed.lines], headLen }
   })
+  const lines = () => rendered().lines
+  const scrollToTool = (id: string) => {
+    const at = starts.get(id)
+    if (at === undefined || !scroll) return
+    scroll.stickyScroll = false
+    scroll.scrollTo(Math.max(0, rendered().headLen + at - 2))
+  }
+  const moveTool = (dir: 1 | -1) => {
+    const ids = tools()
+    if (!ids.length) return
+    const cur = selected()
+    const i = cur ? ids.indexOf(cur) : -1
+    // nothing selected yet: start at the newest call (where the view usually is)
+    const next = i < 0 ? ids.length - 1 : Math.max(0, Math.min(ids.length - 1, i + dir))
+    const id = ids[next] as string
+    setSelected(id)
+    queueMicrotask(() => scrollToTool(id))
+  }
+  const toggleTool = () => {
+    const ids = tools()
+    const id = selected() ?? ids[ids.length - 1]
+    if (!id) return
+    setSelected(id)
+    if (allOpen()) {
+      // leaving "all expanded": keep everything but this one open
+      setAllOpen(false)
+      setExpanded(new Set(ids.filter((x) => x !== id)))
+    } else {
+      const s = new Set(expanded())
+      if (s.has(id)) s.delete(id)
+      else s.add(id)
+      setExpanded(s)
+    }
+    queueMicrotask(() => scrollToTool(id))
+  }
   const status = () => {
     const a = agent()
     const l = look()
     if (!a || !l) return []
     const frames = ui.spinnerFrames()
-    return [statusLine(a, { theme: ui.theme(), look: l.look, frame: frames[ui.frame() % frames.length] ?? "·", verbs: ui.verbs, now: ui.now() })]
+    return [
+      statusLine(a, {
+        theme: ui.theme(),
+        look: l.look,
+        frame: frames[ui.frame() % frames.length] ?? "·",
+        verbs: ui.verbs,
+        now: ui.now(),
+        shown: displayStatus(ui.run, a.agentId),
+        stallMs: ui.config.watchdog.stall_s * 1000,
+        shimmer: ui.prefs.animations,
+      }),
+    ]
   }
   const usage = () => {
     const a = agent()
@@ -63,11 +151,14 @@ export function ZoomView(props: { agentId: string; width: number; height: number
       { text: `+${a.diff.added} -${a.diff.removed}`, fg: t.textMuted },
       { text: " · ", fg: t.textSubtle },
       { text: `$${a.usage.costUsd.toFixed(2)}`, fg: t.textMuted },
+      ...(a.usage.contextTokens !== undefined || a.usage.contextPct !== undefined
+        ? [{ text: " · ", fg: t.textSubtle }, ...contextGauge(contextPct(a), t)]
+        : []),
       { text: "  esc to close", fg: t.textSubtle },
     ]
   }
   let scroll: ScrollBoxRenderable | undefined
-  const renderer = useRenderer()
+  const cliRenderer = useRenderer()
   const [searching, setSearchingSig] = createSignal(false)
   const setSearching = (v: boolean) => {
     setSearchingSig(v)
@@ -130,11 +221,25 @@ export function ZoomView(props: { agentId: string; width: number; height: number
           ui.toast("no message to copy", "warn")
           break
         }
-        ui.toast(`copied the last message via ${copyText(renderer, text)}`)
+        ui.toast(`copied the last message via ${copyText(cliRenderer, text)}`)
         break
       }
       case "zoom.copyAll":
-        ui.toast(`copied the transcript via ${copyText(renderer, transcript())}`)
+        ui.toast(`copied the transcript via ${copyText(cliRenderer, transcript())}`)
+        break
+      case "zoom.nextTool":
+        moveTool(1)
+        break
+      case "zoom.prevTool":
+        moveTool(-1)
+        break
+      case "zoom.toggleTool":
+        toggleTool()
+        break
+      case "zoom.expandAll":
+        setExpanded(new Set<string>())
+        setAllOpen(!allOpen())
+        ui.toast(allOpen() ? "every tool call expanded" : "tool calls collapsed")
         break
       case "zoom.save": {
         const a = agent()
@@ -170,6 +275,7 @@ export function ZoomView(props: { agentId: string; width: number; height: number
       title={[
         { text: agent()?.name ?? "?", fg: ui.theme().text, bold: true },
         { text: agent()?.label ? ` · ${agent()!.label}` : "", fg: ui.theme().textMuted },
+        { text: verbose() ? " · verbose" : "", fg: ui.theme().accent },
       ]}
       right={usage()}
     >

@@ -169,3 +169,58 @@ test("compare: two candidates side by side, picking one merges it and stops the 
   ui.dispose()
   t.renderer.destroy()
 })
+
+test("diff review: accept a hunk, reject one (reverted in the worktree)", async () => {
+  const long = Array.from({ length: 30 }, (_, i) => `row ${i}`)
+  writeFileSync(join(root, "multi.txt"), `${long.join("\n")}\n`)
+  const w = await client.spawn({ adapter: "mock", name: "hunky", label: "hunks", options: { speed: 0 } })
+  const path = live.state.workspaces.get(w.agentId)!.path
+  const edited = [...long]
+  edited[1] = "row one changed"
+  edited[25] = "row twentyfive changed"
+  writeFileSync(join(path, "multi.txt"), `${edited.join("\n")}\n`)
+  await d.runtime.collab.refresh(w.agentId)
+  await until(() => (live.state.workspaces.get(w.agentId)?.files.length ?? 0) === 1)
+  const config = (await client.call("config.get", {})).config as never
+  const ui = createUiState({ client, run: live.state, config, theme: loadTheme("baton"), persist: false })
+  const off = live.onEvent(() => ui.bump())
+  const t = await testRender(
+    () => (
+      <UiContext.Provider value={ui}>
+        <App onExit={() => {}} />
+      </UiContext.Provider>
+    ),
+    { width: 130, height: 44 },
+  )
+  const frame = async () => {
+    await Bun.sleep(40)
+    await t.renderOnce()
+    return t.captureCharFrame()
+  }
+  ui.setDiffAgent(w.agentId)
+  ui.setOverlay("diff")
+  let f = await frame()
+  for (let i = 0; i < 100 && !f.includes("row twentyfive changed"); i++) f = await frame()
+  if (process.env.BATON_PRINT) console.log(f)
+  expect(f).toContain("+ row one changed")
+  expect(f).toContain("a accept · x reject")
+  expect(f.match(/@@ -\d+,\d+ \+\d+,\d+ @@/g)?.length).toBe(2)
+  // accept the first hunk: marked, cursor moves on to the second
+  t.mockInput.pressKey("a")
+  f = await frame()
+  expect(f).toContain("✓ accepted")
+  // reject the second: reverse-applied in the worker's worktree
+  t.mockInput.pressKey("x")
+  await until(() => readFileSync(join(path, "multi.txt"), "utf8").includes("row 25\n"))
+  expect(readFileSync(join(path, "multi.txt"), "utf8")).toContain("row one changed")
+  for (let i = 0; i < 100 && f.includes("row twentyfive changed"); i++) f = await frame()
+  expect(f).not.toContain("row twentyfive changed")
+  expect(f).toContain("+ row one changed")
+  expect(f).toContain("✓ accepted")
+  // the worker is told not to redo it
+  await until(() => live.state.bus.some((b) => b.to === w.agentId && b.body.includes("rejected one of your changes in multi.txt")))
+  t.mockInput.pressEscape()
+  off()
+  ui.dispose()
+  t.renderer.destroy()
+})

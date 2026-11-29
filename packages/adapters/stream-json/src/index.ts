@@ -4,12 +4,12 @@
  */
 import type { AgentAdapter, DetectResult } from "../../../protocol/src/index.ts"
 import { defineAdapter, parseVersion, runCapture, which } from "../../../protocol/src/index.ts"
-import { ampPreset, claudeCliPreset, qwenStreamPreset } from "./presets.ts"
+import { ampPreset, claudeCliPreset, piPreset, qwenStreamPreset } from "./presets.ts"
 import { childEnv, startSession, type Timings } from "./session.ts"
 import type { StreamJsonPreset } from "./types.ts"
 
-export { type Dialect, normalizeMessage, normalizeTool } from "./dialect.ts"
-export { ampPreset, builtinPresets, claudeCliPreset, qwenStreamPreset } from "./presets.ts"
+export { type Dialect, normalizeMessage, normalizeTool, piToClaude } from "./dialect.ts"
+export { ampPreset, builtinPresets, claudeCliPreset, piPreset, qwenStreamPreset } from "./presets.ts"
 export { launchArgv } from "./session.ts"
 export type { AuthResult, LaunchContext, StreamJsonPreset, UserMessageOptions } from "./types.ts"
 
@@ -59,7 +59,8 @@ export function createStreamJsonAdapter(preset: StreamJsonPreset, opts: { timing
 export const claudeCliAdapter = createStreamJsonAdapter(claudeCliPreset)
 export const ampAdapter = createStreamJsonAdapter(ampPreset)
 export const qwenStreamAdapter = createStreamJsonAdapter(qwenStreamPreset)
+export const piAdapter = createStreamJsonAdapter(piPreset)
 
-export const streamJsonAdapters: AgentAdapter[] = [claudeCliAdapter, ampAdapter, qwenStreamAdapter]
+export const streamJsonAdapters: AgentAdapter[] = [claudeCliAdapter, ampAdapter, qwenStreamAdapter, piAdapter]
 
 export default createStreamJsonAdapter

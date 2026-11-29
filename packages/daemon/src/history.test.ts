@@ -51,3 +51,38 @@ test("history: runs persist across daemon restarts, export to markdown, resume r
   c.close()
   await d.stop()
 })
+
+test("history: rename and pin runs; pinned runs list first even beyond the limit", async () => {
+  process.env.BATON_STATE_DIR = mkdtempSync(join(tmpdir(), "baton-state-"))
+  const root = mkdtempSync(join(tmpdir(), "baton-hist-"))
+  const opts = { projectRoot: root, socketPath: join(root, "s.sock"), overrides: { orchestrator: { agent: "mock" }, bus: { heartbeat_s: 0 } } }
+  const ids: string[] = []
+  for (let i = 0; i < 3; i++) {
+    const d = await startDaemon(opts)
+    ids.push(d.runtime.runId)
+    await d.runtime.spawn({ adapter: "mock", name: `w${i}`, options: { speed: 0 } })
+    await d.stop()
+    await Bun.sleep(5)
+  }
+  const d = await startDaemon(opts)
+  const c = await BatonClient.open(d.socketPath)
+  const oldest = ids[0]!
+  expect(await c.call("run.meta", { runId: oldest, name: "  the   first one ", pinned: true })).toEqual({ name: "the first one", pinned: true })
+  let { runs } = await c.call("runs.list", { limit: 2 })
+  expect(runs[0]).toMatchObject({ runId: oldest, name: "the first one", pinned: true, agentNames: ["w0"] })
+  expect(runs.length).toBe(3) // 2 recent + the pinned one
+  // clearing the name and unpinning
+  await c.call("run.meta", { runId: oldest, name: null, pinned: false })
+  ;({ runs } = await c.call("runs.list", { limit: 10 }))
+  const r = runs.find((x) => x.runId === oldest)!
+  expect(r.name).toBeUndefined()
+  expect(r.pinned).toBeUndefined()
+  expect(runs[0]?.current).toBe(true)
+  const err = await c.call("run.meta", { runId: "run_nope", pinned: true }).then(
+    () => new Error("expected the call to fail"),
+    (e: unknown) => (e instanceof Error ? e : new Error(String(e))),
+  )
+  expect(err.message).toMatch(/no run/)
+  c.close()
+  await d.stop()
+}, 60_000)

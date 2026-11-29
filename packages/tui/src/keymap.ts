@@ -68,9 +68,25 @@ export const DEFAULT_COMMANDS: CommandDef[] = [
   { id: "zoom.copy", title: "Copy the agent's last message", context: "zoom", keys: ["y"] },
   { id: "zoom.copyAll", title: "Copy the whole transcript", context: "zoom", keys: ["shift+y"] },
   { id: "zoom.save", title: "Save the transcript to .baton/transcripts", context: "zoom", keys: ["w"] },
+  { id: "input.historySearch", title: "Search your message history", context: "input", keys: ["ctrl+r"] },
+  { id: "input.editor", title: "Edit the message in your $EDITOR", context: "input", keys: ["ctrl+g"] },
+  { id: "input.stash", title: "Stash the draft (again to restore it)", context: "input", keys: ["ctrl+s"] },
+  { id: "input.undoClear", title: "Bring back the draft you just cleared", context: "input", keys: ["ctrl+z"] },
+  { id: "zoom.toggleTool", title: "Expand / collapse the selected tool call", context: "zoom", keys: ["enter"] },
+  { id: "zoom.nextTool", title: "Select the next tool call", context: "zoom", keys: ["]"] },
+  { id: "zoom.prevTool", title: "Select the previous tool call", context: "zoom", keys: ["["] },
+  { id: "zoom.expandAll", title: "Expand / collapse every tool call", context: "zoom", keys: ["e"] },
   { id: "orch.interrupt", title: "Interrupt orchestrator / everyone", context: "input", keys: ["escape"] },
   { id: "toggle.bus", title: "Toggle bus pane", context: "global", keys: ["ctrl+b"] },
-  { id: "toggle.thoughts", title: "Toggle agent thoughts", context: "global", keys: ["ctrl+o"] },
+  { id: "view.verbose", title: "Verbose transcripts: thoughts, full tool output (toggle)", context: "global", keys: ["ctrl+o"] },
+  { id: "view.todos", title: "Every agent's todo list", context: "global", keys: ["alt+t"] },
+  { id: "toggle.thoughts", title: "Toggle agent thoughts", context: "global", keys: [] },
+  { id: "timeline.open", title: "Team timeline: who did what, when (scrub, open replay there)", context: "global", keys: ["alt+l"] },
+  { id: "talk.open", title: "Conversations between agents (reply times, unanswered requests)", context: "global", keys: ["alt+c"] },
+  { id: "talk.open", title: "Conversations of the focused agent", context: "grid", keys: ["b"], hidden: true },
+  { id: "radar.open", title: "Conflict radar: who touches which files, where worktrees collide", context: "global", keys: ["alt+r"] },
+  { id: "pane.takeover", title: "Take the wheel: drive the focused worker in its own CLI", context: "grid", keys: ["shift+t"] },
+  { id: "digest.open", title: "While you were away: what happened in the last 30 min", context: "global", keys: [] },
   { id: "toggle.icons", title: "Cycle icon style (logo / nerd / unicode / ascii)", context: "global", keys: [] },
   { id: "toggle.border", title: "Cycle border style", context: "global", keys: [] },
   { id: "toggle.look", title: "Toggle native / unified look", context: "global", keys: [] },
@@ -102,19 +118,46 @@ export function keyString(k: KeyLike): string {
   return [...mods, name].join("+")
 }
 
-function normalizeBinding(b: string): string {
+/** Returned by `resolve` when a key starts a chord (leader key): wait for the next key. */
+export const CHORD_PENDING = "chord.pending"
+
+/** Canonical binding: lower case, alt for cmd/meta/option, "<leader>" replaced by the leader key. */
+export function normalizeBinding(b: string, leader?: string): string {
   return b
-    .toLowerCase()
-    .replace(/\bcmd\b|\bmeta\b|\boption\b/g, "alt")
-    .replace(/\besc\b/g, "escape")
-    .replace(/\breturn\b/g, "enter")
+    .trim()
+    .split(/\s+/)
+    .map((part) =>
+      part === "<leader>"
+        ? (leader ?? part)
+        : part
+            .toLowerCase()
+            .replace(/\bcmd\b|\bmeta\b|\boption\b/g, "alt")
+            .replace(/\besc\b/g, "escape")
+            .replace(/\breturn\b/g, "enter"),
+    )
+    .join(" ")
+}
+
+export interface KeymapOptions {
+  /** Leader key for chords: with leader "ctrl+x", the binding "<leader> m" is ctrl+x then m. Empty = no leader. */
+  leader?: string
+  /** How long a started chord waits for its second key (ms). */
+  chordTimeoutMs?: number
 }
 
 export class Keymap {
   private byContext = new Map<KeyContext, Map<string, string>>()
+  /** First keys of chords, per context. */
+  private prefixes = new Map<KeyContext, Set<string>>()
   readonly commands: CommandDef[]
+  readonly leader: string | undefined
+  private chordTimeoutMs: number
+  private pendingKey: string | undefined
+  private pendingAt = 0
 
-  constructor(overrides: Record<string, string | string[]> = {}) {
+  constructor(overrides: Record<string, string | string[]> = {}, opts: KeymapOptions = {}) {
+    this.leader = opts.leader?.trim() ? normalizeBinding(opts.leader) : undefined
+    this.chordTimeoutMs = opts.chordTimeoutMs ?? 1500
     this.commands = DEFAULT_COMMANDS.map((c) => {
       const o = overrides[c.id]
       return o === undefined ? c : { ...c, keys: Array.isArray(o) ? o : [o] }
@@ -125,14 +168,56 @@ export class Keymap {
         m = new Map()
         this.byContext.set(c.context, m)
       }
-      for (const k of c.keys) m.set(normalizeBinding(k), c.id)
+      for (const k of c.keys) {
+        const b = normalizeBinding(k, this.leader)
+        // "<leader> m" while no leader is set: unusable, skipped
+        if (b.includes("<leader>")) continue
+        m.set(b, c.id)
+        const parts = b.split(" ")
+        if (parts.length > 1) {
+          let p = this.prefixes.get(c.context)
+          if (!p) {
+            p = new Set()
+            this.prefixes.set(c.context, p)
+          }
+          p.add(parts[0]!)
+        }
+      }
     }
   }
 
-  /** Resolve a key in the given contexts (first match wins). */
+  /** The first key of a chord in progress ("ctrl+x"), or undefined. */
+  get pending(): string | undefined {
+    if (this.pendingKey && Date.now() - this.pendingAt > this.chordTimeoutMs) this.pendingKey = undefined
+    return this.pendingKey
+  }
+
+  cancelChord(): void {
+    this.pendingKey = undefined
+  }
+
+  /**
+   * Resolve a key in the given contexts (first match wins). A key that starts a chord returns
+   * CHORD_PENDING; the next key completes it, or cancels it when nothing matches.
+   */
   resolve(key: KeyLike, contexts: KeyContext[]): string | undefined {
     const ks = keyString(key)
+    const first = this.pending
+    if (first) {
+      this.pendingKey = undefined
+      const chord = `${first} ${ks}`
+      for (const ctx of contexts) {
+        const id = this.byContext.get(ctx)?.get(chord)
+        if (id) return id
+      }
+      return undefined
+    }
     for (const ctx of contexts) {
+      if (this.prefixes.get(ctx)?.has(ks)) {
+        this.pendingKey = ks
+        this.pendingAt = Date.now()
+        return CHORD_PENDING
+      }
       const id = this.byContext.get(ctx)?.get(ks)
       if (id) return id
     }
@@ -143,13 +228,31 @@ export class Keymap {
     return this.commands.find((c) => c.id === id)?.keys ?? []
   }
 
+  /** How a binding reads: "<leader> m" with leader ctrl+x → "ctrl+x m". */
+  display(binding: string): string {
+    return normalizeBinding(binding, this.leader)
+  }
+
+  /** Other commands that a key already triggers where `context` is active. */
+  usedBy(binding: string, context: KeyContext, exceptId?: string): string[] {
+    const b = normalizeBinding(binding, this.leader)
+    const ctxs: KeyContext[] = context === "global" ? ["global", "input", "grid", "zoom"] : [context, "global"]
+    return [
+      ...new Set(
+        this.commands
+          .filter((c) => c.id !== exceptId && ctxs.includes(c.context) && c.keys.some((k) => normalizeBinding(k, this.leader) === b))
+          .map((c) => c.id),
+      ),
+    ]
+  }
+
   /** Bindings that collide inside the same context (shown in the help overlay). */
   conflicts(): string[] {
     const out: string[] = []
     for (const ctx of new Set(this.commands.map((c) => c.context))) {
       const seen = new Map<string, string>()
       for (const c of this.commands.filter((x) => x.context === ctx)) {
-        for (const k of c.keys.map(normalizeBinding)) {
+        for (const k of c.keys.map((x) => normalizeBinding(x, this.leader))) {
           const prev = seen.get(k)
           if (prev && prev !== c.id) out.push(`${k} (${ctx}): ${prev} vs ${c.id}`)
           seen.set(k, c.id)

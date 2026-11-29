@@ -20,6 +20,7 @@ import {
 } from "@batonsh/protocol"
 import { z } from "zod"
 import type { Sandbox } from "./sandbox.ts"
+import type { SessionHooks } from "./session-tools.ts"
 import { FETCH_MAX_CHARS, FetchRefused, webFetch } from "./webfetch.ts"
 import { formatResults, webSearch } from "./websearch.ts"
 import type { Workspace } from "./workspace.ts"
@@ -59,6 +60,10 @@ export interface ToolRunContext {
   vision?: boolean
   /** web_fetch may reach loopback / private addresses. */
   allowPrivateFetch?: boolean
+  /** Baton's id of this call (tool.call toolCallId). */
+  toolCallId?: string
+  /** The session, for tools that talk to Baton (todo list, questions, skills). */
+  hooks?: SessionHooks
 }
 
 export interface BuiltinTool<I = Record<string, unknown>> {
@@ -386,28 +391,85 @@ const editFileTool: BuiltinTool<{ path: string; old_string: string; new_string: 
     const abs = ws.resolve(i.path)
     const oldText = await readFile(abs, "utf8").catch(() => undefined)
     if (oldText === undefined) return { output: `File not found: ${i.path} (use write_file to create it)`, isError: true, summary: "Not found" }
-    if (i.old_string === "") return { output: "old_string must not be empty", isError: true, summary: "Invalid edit" }
-    if (i.old_string === i.new_string) return { output: "old_string and new_string are identical", isError: true, summary: "No change" }
-    const count = oldText.split(i.old_string).length - 1
-    if (count === 0) return { output: `old_string not found in ${i.path}. Re-read the file and copy the text exactly.`, isError: true, summary: "No match" }
-    if (count > 1 && !i.replace_all)
-      return {
-        output: `old_string occurs ${count} times in ${i.path}. Add surrounding context to make it unique, or set replace_all.`,
-        isError: true,
-        summary: "Ambiguous match",
-      }
-    let newText: string
-    if (i.replace_all) newText = oldText.split(i.old_string).join(i.new_string)
-    else {
-      const at = oldText.indexOf(i.old_string)
-      newText = oldText.slice(0, at) + i.new_string + oldText.slice(at + i.old_string.length)
-    }
-    await writeFile(abs, newText)
-    const d = diffContent(ws, abs, oldText, newText)
+    const r = applyEdit(oldText, i, i.path)
+    if ("error" in r) return { output: r.error, isError: true, summary: r.summary }
+    await writeFile(abs, r.text)
+    const d = diffContent(ws, abs, oldText, r.text)
     const n = Math.max(d.added, d.removed)
     return {
-      output: `Edited ${ws.rel(abs)}${count > 1 ? ` (${count} replacements)` : ""} (+${d.added} -${d.removed})`,
+      output: `Edited ${ws.rel(abs)}${r.count > 1 ? ` (${r.count} replacements)` : ""} (+${d.added} -${d.removed})`,
       summary: `Updated ${plural(n, "line")}`,
+      content: [d.content],
+    }
+  },
+}
+
+export interface EditSpec {
+  old_string: string
+  new_string: string
+  replace_all?: boolean
+}
+
+/** One exact-string replacement: unique match unless replace_all. Pure. */
+export function applyEdit(text: string, e: EditSpec, path: string): { text: string; count: number } | { error: string; summary: string } {
+  if (e.old_string === "") return { error: "old_string must not be empty", summary: "Invalid edit" }
+  if (e.old_string === e.new_string) return { error: "old_string and new_string are identical", summary: "No change" }
+  const count = text.split(e.old_string).length - 1
+  if (count === 0) {
+    // a near miss is the usual cause: say so when only whitespace differs
+    const squash = (s: string) => s.replace(/\s+/g, " ").trim()
+    const hint = squash(text).includes(squash(e.old_string)) ? " It matches when whitespace is ignored: copy the indentation and line breaks exactly." : ""
+    return { error: `old_string not found in ${path}.${hint || " Re-read the file and copy the text exactly."}`, summary: "No match" }
+  }
+  if (count > 1 && !e.replace_all)
+    return {
+      error: `old_string occurs ${count} times in ${path}. Add surrounding context to make it unique, or set replace_all.`,
+      summary: "Ambiguous match",
+    }
+  if (e.replace_all) return { text: text.split(e.old_string).join(e.new_string), count }
+  const at = text.indexOf(e.old_string)
+  return { text: text.slice(0, at) + e.new_string + text.slice(at + e.old_string.length), count }
+}
+
+const multiEditTool: BuiltinTool<{ path: string; edits: EditSpec[] }> = {
+  name: "multi_edit",
+  description:
+    "Make several exact-string edits to one file in one step. Edits apply in order, each to the result of the previous one, with the same rules as edit_file. All or nothing: if any edit fails, the file is left unchanged.",
+  schema: z.object({
+    path: z.string().describe("File path, relative to the workspace root"),
+    edits: z
+      .array(
+        z.object({
+          old_string: z.string().describe("Exact text to replace"),
+          new_string: z.string().describe("Replacement text"),
+          replace_all: z.boolean().optional().describe("Replace every occurrence (default false)"),
+        }),
+      )
+      .min(1)
+      .max(50),
+  }),
+  kind: "edit",
+  category: "edit",
+  title: (i) => `Update(${i.path}, ${plural(i.edits.length, "edit")})`,
+  permissionKey: (i) => `edit_file:${i.path}`,
+  locations: (i, ws) => [{ path: safeRel(ws, i.path) }],
+  async run(i, { ws }) {
+    const abs = ws.resolve(i.path)
+    const oldText = await readFile(abs, "utf8").catch(() => undefined)
+    if (oldText === undefined) return { output: `File not found: ${i.path} (use write_file to create it)`, isError: true, summary: "Not found" }
+    let text = oldText
+    let total = 0
+    for (const [n, e] of i.edits.entries()) {
+      const r = applyEdit(text, e, i.path)
+      if ("error" in r) return { output: `Edit ${n + 1} of ${i.edits.length} failed, nothing was written: ${r.error}`, isError: true, summary: r.summary }
+      text = r.text
+      total += r.count
+    }
+    await writeFile(abs, text)
+    const d = diffContent(ws, abs, oldText, text)
+    return {
+      output: `Edited ${ws.rel(abs)}: ${plural(total, "replacement")} (+${d.added} -${d.removed})`,
+      summary: `Updated ${plural(Math.max(d.added, d.removed), "line")}`,
       content: [d.content],
     }
   },
@@ -501,8 +563,8 @@ async function runCommand(command: string, timeoutMs: number, ctx: ToolRunContex
   const kill = (why: "timeout" | "interrupted") => {
     if (reason) return
     reason = why
-    killProcessTree(proc.pid, "SIGTERM", proc)
-    setTimeout(() => killProcessTree(proc.pid, "SIGKILL"), 1500).unref?.()
+    void killProcessTree(proc.pid, "SIGTERM", proc)
+    setTimeout(() => void killProcessTree(proc.pid, "SIGKILL"), 1500).unref?.()
   }
   const timer = setTimeout(() => kill("timeout"), timeoutMs)
   const onAbort = () => kill("interrupted")
@@ -617,6 +679,7 @@ export const BUILTIN_TOOLS: AnyTool[] = [
   grepTool,
   writeFileTool,
   editFileTool,
+  multiEditTool,
   runCommandTool,
   webFetchTool,
   webSearchTool,

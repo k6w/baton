@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { EventStore, RunState } from "@batonsh/kernel"
-import { buildView, describeTool, parseRelay, shortenPaths, stripAnsi, webItem } from "./web-view.ts"
+import { buildView, contextOf, describeTool, parseRelay, planEntriesOf, shortenPaths, stripAnsi, webItem } from "./web-view.ts"
 
 // shapes taken from a real project's event log
 const WT = "C:\\Users\\me\\.local\\state\\baton\\worktrees\\trading-bot-b285159c\\codex-6"
@@ -164,5 +164,58 @@ describe("the view", () => {
         ctx,
       )[0],
     ).toMatchObject({ k: "tool", verb: "Run", target: "ls", output: "a" })
+  })
+})
+
+describe("agent cards: to-dos and context, read defensively", () => {
+  test("planEntries become a checklist; junk and missing fields are tolerated", () => {
+    expect(planEntriesOf({})).toBeUndefined()
+    expect(planEntriesOf({ planEntries: "nope" })).toBeUndefined()
+    expect(planEntriesOf({ planEntries: [] })).toBeUndefined()
+    expect(
+      planEntriesOf({
+        planEntries: [
+          { content: "Read the styles", status: "completed" },
+          { content: "Ask the user", status: "in_progress" },
+          { content: "Write tests" },
+          { status: "completed" },
+          null,
+          "Plain string entry",
+        ],
+      }),
+    ).toEqual([
+      { content: "Read the styles", status: "completed" },
+      { content: "Ask the user", status: "in_progress" },
+      { content: "Write tests", status: "pending" },
+      { content: "Plain string entry", status: "pending" },
+    ])
+  })
+
+  test("context: from contextPct (0–1 or 0–100) or tokens / limit, clamped; nothing when unknown", () => {
+    expect(contextOf(undefined)).toBeUndefined()
+    expect(contextOf({ input: 5 })).toBeUndefined()
+    expect(contextOf({ contextPct: 0.4 })).toBe(0.4)
+    expect(contextOf({ contextPct: 64 })).toBe(0.64)
+    expect(contextOf({ contextTokens: 50_000, contextLimit: 200_000 })).toBe(0.25)
+    expect(contextOf({ contextTokens: 300_000, contextLimit: 200_000 })).toBe(1)
+    expect(contextOf({ contextTokens: 10, contextLimit: 0 })).toBeUndefined()
+    expect(contextOf({ contextPct: Number.NaN })).toBeUndefined()
+  })
+
+  test("the view carries them on each agent", () => {
+    const store = new EventStore()
+    const s = new RunState()
+    store.subscribe((e) => s.apply(e))
+    const id = store.createRun("/p")
+    store.append(id, { type: "agent.spawned", data: { agentId: "a", name: "claude-1", adapter: "claude", cwd: "/p" } }, { agentId: "a" })
+    const a = s.agents.get("a") as unknown as { planEntries?: unknown; usage: Record<string, number> }
+    a.planEntries = [{ content: "Ship it", status: "in_progress" }]
+    a.usage.contextTokens = 100
+    a.usage.contextLimit = 400
+    const v = buildView(s)
+    const card = v.agents.find((x) => x.id === "a")
+    expect(card?.todos).toEqual([{ content: "Ship it", status: "in_progress" }])
+    expect(card?.context).toBe(0.25)
+    expect(card?.startedAt).toBeDefined()
   })
 })

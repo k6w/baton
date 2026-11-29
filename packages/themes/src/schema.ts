@@ -53,6 +53,14 @@ export const TOKENS = [
   "toolName",
   "toolArgs",
   "thought",
+  // syntax highlighting (names match OpenCode's theme format)
+  "syntaxKeyword",
+  "syntaxString",
+  "syntaxComment",
+  "syntaxFunction",
+  "syntaxNumber",
+  "syntaxType",
+  "syntaxOperator",
   // baton: agent brand accents
   "agentClaude",
   "agentCodex",
@@ -77,6 +85,8 @@ export type ColorValue = string | { dark: string; light: string }
 export interface ThemeFile {
   $schema?: string
   name?: string
+  /** Which kind of terminal background the theme is made for (optional; used for the dark/light tabs). */
+  appearance?: "dark" | "light"
   /** Named palette colors, referenced by name from `theme`. */
   defs?: Record<string, ColorValue>
   theme: Partial<Record<Token | (string & {}), ColorValue>>
@@ -84,3 +94,17 @@ export interface ThemeFile {
 
 /** Fully resolved theme: every token is a concrete "#rrggbb" or "transparent". */
 export type ResolvedTheme = Record<Token, string> & { name: string; appearance: "dark" | "light" }
+
+/** Syntax tokens and the core token each one falls back to when a theme file leaves it out. */
+export const SYNTAX_FALLBACK: Record<
+  "syntaxKeyword" | "syntaxString" | "syntaxComment" | "syntaxFunction" | "syntaxNumber" | "syntaxType" | "syntaxOperator",
+  Token
+> = {
+  syntaxKeyword: "secondary",
+  syntaxString: "success",
+  syntaxComment: "textMuted",
+  syntaxFunction: "primary",
+  syntaxNumber: "warning",
+  syntaxType: "info",
+  syntaxOperator: "accent",
+}

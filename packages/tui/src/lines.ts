@@ -9,8 +9,10 @@
 import type { FeedItem } from "@batonsh/kernel"
 import { formatClock, formatDuration, formatTokens } from "@batonsh/kernel"
 import type { AgentView } from "@batonsh/protocol"
-import type { ResolvedTheme } from "@batonsh/themes"
+import { mix, type ResolvedTheme } from "@batonsh/themes"
+import { highlightCode, langFromPath } from "./highlight.ts"
 import { renderMarkdown } from "./markdown.ts"
+import { mixHex, pairChangedLines, type WordSpan, wordDiff } from "./word-diff.ts"
 
 export interface Seg {
   text: string
@@ -46,11 +48,28 @@ export interface RenderCtx {
   me?: string
   /** Render agents' Markdown (default); false shows the raw text. */
   markdown?: boolean
+  /** Syntax-highlight code fences and diffs (default true). */
+  syntax?: boolean
+  /** Verbose: thoughts in full, long tool output, diff context, raw tool input. */
+  verbose?: boolean
+  /** Zoom: tool calls collapse to one summary row unless expanded (or verbose); thoughts to one row. */
+  collapsible?: boolean
+  /** Tool calls the user expanded (ids). */
+  expanded?: { has(id: string): boolean }
+  /** Key shown in "(ctrl+o)" hints for the verbose toggle. */
+  verboseKey?: string
+  /** For durations of items still streaming. */
+  now?: number
 }
 
 export const width = (s: string): number => Bun.stringWidth(s)
 
-const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][^\x1b]*\x1b\\|\x1b[@-Z\\-_]/g
+// 7-bit escapes, plus their 8-bit C1 forms (CSI U+009B, OSC U+009D … ST U+009C) that some terminals act on
+const ANSI_RE =
+  /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[PX^_][^\x1b]*\x1b\\|\x1b[@-Z\\-_]|\x9b[0-9;?]*[ -/]*[@-~]|[\x9d\x90\x98\x9e\x9f][^\x07\x1b\x9c]*(?:\x07|\x9c|\x1b\\)/g
+
+/** C0 controls, DEL and the C1 controls (U+0080–U+009F). */
+export const CONTROL_RE = /[\x00-\x1f\x7f-\x9f]/
 
 /**
  * Make agent-supplied text safe for a single terminal row: strip escape sequences, apply
@@ -58,7 +77,7 @@ const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1
  * other control characters. Raw codes would otherwise be drawn literally or break rows.
  */
 export function sanitize(s: string): string {
-  if (!/[\x00-\x1f\x7f]/.test(s)) return s
+  if (!CONTROL_RE.test(s)) return s
   let t = s.replace(ANSI_RE, "")
   if (t.includes("\r"))
     t = t
@@ -71,7 +90,13 @@ export function sanitize(s: string): string {
             .pop() ?? "",
       )
       .join("\n")
-  return t.replace(/[\n\t]/g, " ").replace(/[\x00-\x1f\x7f]/g, "")
+  return t.replace(/[\n\t]/g, " ").replace(/[\x00-\x1f\x7f-\x9f]/g, "")
+}
+
+/** Like `sanitize`, but keeps line breaks (text drawn over several rows). */
+export function stripControls(s: string): string {
+  if (!CONTROL_RE.test(s)) return s
+  return s.replace(ANSI_RE, "").split("\n").map(sanitize).join("\n")
 }
 
 /** Truncate to a display width, adding an ellipsis. */
@@ -236,11 +261,112 @@ function batonToolTitle(item: Extract<FeedItem, { kind: "tool" }>): { name: stri
 
 export function renderFeed(items: readonly FeedItem[], ctx: RenderCtx): Line[] {
   const out: Line[] = []
-  for (const it of items) renderItem(it, ctx, out)
+  items.forEach((it, i) => {
+    renderItem(it, ctx, out, items[i + 1]?.ts)
+  })
   return out
 }
 
-export function renderItem(it: FeedItem, ctx: RenderCtx, out: Line[]): void {
+/** Content hashes per item field, recomputed only when the string changes. */
+const hashes = new WeakMap<object, Map<string, { s: string; h: string }>>()
+function hashOf(owner: object, field: string, s: string | undefined): string {
+  if (!s) return ""
+  let m = hashes.get(owner)
+  if (!m) {
+    m = new Map()
+    hashes.set(owner, m)
+  }
+  const hit = m.get(field)
+  if (hit && hit.s === s) return hit.h
+  const h = Bun.hash(s).toString(36)
+  m.set(field, { s, h })
+  return h
+}
+
+/** A fingerprint of an item's mutable state (the projection updates items in place): lengths plus content hashes, so a same-length edit still shows. */
+export function itemStamp(it: FeedItem): string {
+  switch (it.kind) {
+    case "message":
+      return `${it.text.length}:${hashOf(it, "text", it.text)}|${it.done}`
+    case "tool":
+      return `${it.status}|${it.title}|${it.summary ?? ""}|${it.output?.length ?? 0}:${hashOf(it, "output", it.output)}|${it.exitCode}|${it.diffs.map((d) => d.lines.length).join(",")}`
+    case "question":
+      return `${it.resolved ?? ""}|${Object.keys(it.answers ?? {}).length}`
+    case "permission":
+      return it.resolved ?? ""
+    case "todo":
+      return it.entries.map((e) => `${e.status[0]}${e.content.length}:${hashOf(e, "content", e.content)}`).join(",")
+    default:
+      return ""
+  }
+}
+
+/**
+ * Renders a feed, reusing the lines of items that haven't changed since the last call (keyed by
+ * item id, its stamp, the render context key and its marker), so a long transcript only
+ * re-wraps the message that is streaming. Optionally prefixes every line with a 1-column
+ * marker per item (the zoom view's tool cursor).
+ */
+export class FeedRenderer {
+  private cache = new Map<string, { key: string; lines: Line[] }>()
+  /** Items rendered (not reused) by the last call: for tests. */
+  rendered = 0
+
+  render(items: readonly FeedItem[], ctx: RenderCtx, ctxKey: string, mark?: (it: FeedItem) => Seg): { lines: Line[]; starts: Map<string, number> } {
+    const next = new Map<string, { key: string; lines: Line[] }>()
+    const lines: Line[] = []
+    const starts = new Map<string, number>()
+    this.rendered = 0
+    items.forEach((it, i) => {
+      const nextTs = items[i + 1]?.ts
+      const m = mark?.(it)
+      const expanded = it.kind === "tool" && ctx.expanded?.has(it.id) ? "x" : ""
+      // a thought still streaming shows a live duration: never reuse it
+      const key = `${ctxKey}|${itemStamp(it)}|${m ? `${m.text}${m.fg}` : ""}|${expanded}|${it.kind === "message" && it.role === "thought" ? nextTs : ""}`
+      let hit = this.cache.get(it.id)
+      if (!hit || hit.key !== key) {
+        const out: Line[] = []
+        renderItem(it, ctx, out, nextTs)
+        hit = { key, lines: m ? out.map((l) => ({ ...l, segs: [m, ...l.segs] })) : out }
+        this.rendered++
+      }
+      next.set(it.id, hit)
+      starts.set(it.id, lines.length)
+      for (const l of hit.lines) lines.push(l)
+    })
+    this.cache = next
+    return { lines, starts }
+  }
+
+  /** The last `rows` lines of the feed, rendering (or reusing) items from the newest back only as far as needed (cards). */
+  renderTail(items: readonly FeedItem[], ctx: RenderCtx, ctxKey: string, rows: number): Line[] {
+    const next = new Map<string, { key: string; lines: Line[] }>()
+    const chunks: Line[][] = []
+    let count = 0
+    this.rendered = 0
+    for (let i = items.length - 1; i >= 0 && count < rows; i--) {
+      const it = items[i] as FeedItem
+      const nextTs = items[i + 1]?.ts
+      const key = `${ctxKey}|${itemStamp(it)}|${it.kind === "message" && it.role === "thought" ? nextTs : ""}`
+      let hit = this.cache.get(it.id)
+      if (!hit || hit.key !== key) {
+        const out: Line[] = []
+        renderItem(it, ctx, out, nextTs)
+        hit = { key, lines: out }
+        this.rendered++
+      }
+      next.set(it.id, hit)
+      chunks.push(hit.lines)
+      count += hit.lines.length
+    }
+    this.cache = next
+    const lines = chunks.reverse().flat()
+    return lines.slice(Math.max(0, lines.length - rows))
+  }
+}
+
+/** `nextTs`: when the item after this one started (how long a thought took). */
+export function renderItem(it: FeedItem, ctx: RenderCtx, out: Line[], nextTs?: number): void {
   const t = ctx.theme
   const w = Math.max(8, ctx.width)
   const claude = ctx.look === "claude"
@@ -284,9 +410,13 @@ export function renderItem(it: FeedItem, ctx: RenderCtx, out: Line[]): void {
     }
     case "message": {
       if (it.role === "thought") {
-        if (!ctx.showThoughts) return
+        if (!ctx.showThoughts && !ctx.verbose) return
+        if (ctx.collapsible && !ctx.verbose) {
+          out.push(thoughtRow(it, ctx, w, nextTs))
+          return
+        }
         const lines = wrap(it.text, w - 2)
-        lines.slice(-6).forEach((l, i) => {
+        ;(ctx.verbose ? lines : lines.slice(-6)).forEach((l, i) => {
           out.push({
             segs: [
               { text: i === 0 ? "✻ " : "  ", fg: t.thought },
@@ -299,7 +429,10 @@ export function renderItem(it: FeedItem, ctx: RenderCtx, out: Line[]): void {
       const text = it.text.trim()
       if (!text) return
       // agents answer in Markdown: render it (bold, code, lists, tables, …) instead of showing ** and `
-      const lines = ctx.markdown === false ? wrap(text, w - 2).map((l): Line => ({ segs: [{ text: l, fg: t.text }] })) : renderMarkdown(text, w - 2, t)
+      const lines =
+        ctx.markdown === false
+          ? wrap(text, w - 2).map((l): Line => ({ segs: [{ text: l, fg: t.text }] }))
+          : renderMarkdown(text, w - 2, t, { fg: t.text }, { syntax: ctx.syntax })
       const cut = ctx.compact && lines.length > 4
       const shown = cut ? lines.slice(-4) : lines
       shown.forEach((l, i) => {
@@ -330,6 +463,43 @@ export function renderItem(it: FeedItem, ctx: RenderCtx, out: Line[]): void {
       const headW = head.reduce((n, s) => n + width(s.text), 0)
       const body = wrap(it.body.split("\n")[0] ?? "", Math.max(8, w - headW))
       out.push({ segs: [...head, { text: body[0] ?? "", fg: t.textMuted }] })
+      return
+    }
+    case "question": {
+      if (it.resolved) {
+        const ok = !!it.answers && Object.keys(it.answers).length > 0
+        out.push({
+          segs: [
+            { text: ok ? "✓ " : "✗ ", fg: ok ? t.success : t.textMuted },
+            { text: clip(`asked you — ${it.resolved}`, w - 2), fg: t.textMuted },
+          ],
+        })
+        for (const q of it.questions) {
+          const a = it.answers?.[q.question]
+          if (a)
+            out.push({
+              segs: [
+                { text: `  ${q.header || "answer"}: `, fg: t.textMuted },
+                { text: clip(a, Math.max(8, w - 4 - width(q.header || "answer"))), fg: t.text },
+              ],
+            })
+        }
+      } else {
+        for (const q of it.questions) {
+          const head = q.header ? `[${q.header}] ` : ""
+          const body = wrap(q.question, Math.max(8, w - 2 - width(head)))
+          out.push({
+            segs: [
+              { text: "? ", fg: t.accent, bold: true },
+              { text: head, fg: t.accent },
+              { text: body[0] ?? "", fg: t.text, bold: true },
+            ],
+          })
+          for (const l of body.slice(1, 3)) out.push({ segs: [{ text: `  ${" ".repeat(width(head))}${l}`, fg: t.text, bold: true }] })
+          out.push({ segs: [{ text: `  ${clip(q.options.map((o, i) => `${i + 1} ${o.label}`).join(" · "), w - 4)}`, fg: t.textMuted }] })
+        }
+        out.push({ segs: [{ text: "  ctrl+a to answer", fg: t.accent }] })
+      }
       return
     }
     case "permission": {
@@ -364,6 +534,9 @@ export function renderItem(it: FeedItem, ctx: RenderCtx, out: Line[]): void {
           ],
         })
       return
+    case "todo":
+      renderTodo(it, ctx, out)
+      return
     case "note":
       out.push({
         segs: [
@@ -375,8 +548,146 @@ export function renderItem(it: FeedItem, ctx: RenderCtx, out: Line[]): void {
   }
 }
 
+/**
+ * The agent's todo list, the way its own CLI shows it:
+ *   ● Update Todos
+ *     ⎿  ☒ Read config
+ *        ☐ Fix redirect      (in progress: bold)
+ * Compact (cards): the count and a window of entries around the current one.
+ */
+function renderTodo(it: Extract<FeedItem, { kind: "todo" }>, ctx: RenderCtx, out: Line[]) {
+  const t = ctx.theme
+  const w = Math.max(8, ctx.width)
+  const claude = ctx.look === "claude"
+  const done = it.entries.filter((e) => e.status === "completed").length
+  out.push(
+    clipLine(
+      {
+        segs: [
+          { text: claude ? "● " : "• ", fg: done === it.entries.length ? t.success : t.textMuted },
+          { text: claude ? "Update Todos" : "Updated Plan", fg: t.toolName, bold: true },
+          { text: ` ${done}/${it.entries.length}`, fg: t.textMuted },
+        ],
+      },
+      w,
+    ),
+  )
+  let shown = it.entries.map((e, i) => ({ e, i }))
+  if (ctx.compact && shown.length > 3) {
+    const cur = Math.max(
+      0,
+      it.entries.findIndex((e) => e.status !== "completed"),
+    )
+    const from = Math.max(0, Math.min(cur - 1, shown.length - 3))
+    shown = shown.slice(from, from + 3)
+  }
+  const branch = claude ? "⎿  " : "└ "
+  shown.forEach(({ e }, k) => {
+    const box = e.status === "completed" ? (claude ? "☒ " : "✔ ") : claude ? "☐ " : "□ "
+    const active = e.status === "in_progress"
+    out.push(
+      clipLine(
+        {
+          segs: [
+            { text: k === 0 ? `  ${branch}` : " ".repeat(2 + width(branch)), fg: t.textSubtle },
+            { text: box, fg: e.status === "completed" ? t.success : active ? t.accent : t.textMuted },
+            {
+              text: e.content,
+              fg: e.status === "completed" ? t.textMuted : t.text,
+              ...(active ? { bold: true } : {}),
+              ...(e.status === "completed" ? { dim: true } : {}),
+            },
+          ],
+        },
+        w,
+      ),
+    )
+  })
+}
+
+/** The current todo entry and the count, for a card's subtitle: `▸ Add test · 2/3`. */
+export function todoSubtitle(entries: AgentView["planEntries"]): string | undefined {
+  if (!entries?.length) return undefined
+  const done = entries.filter((e) => e.status === "completed").length
+  const cur = entries.find((e) => e.status === "in_progress") ?? entries.find((e) => e.status === "pending")
+  if (!cur) return `✓ ${done}/${entries.length}`
+  return `▸ ${cur.content} · ${done}/${entries.length}`
+}
+
+/** A thought as one row: `✻ Thought for 12s (ctrl+o)`, or its latest line while it streams. */
+export function thoughtRow(it: Extract<FeedItem, { kind: "message" }>, ctx: RenderCtx, w: number, nextTs?: number): Line {
+  const t = ctx.theme
+  const key = ctx.verboseKey ?? "ctrl+o"
+  if (!it.done) {
+    const last =
+      it.text
+        .trim()
+        .split("\n")
+        .filter((l) => l.trim())
+        .pop() ?? ""
+    return clipLine(
+      {
+        segs: [
+          { text: "✻ ", fg: t.thought },
+          { text: "Thinking… ", fg: t.thought },
+          { text: sanitize(last), fg: t.thought, italic: true },
+        ],
+      },
+      w,
+    )
+  }
+
+  const took = nextTs && nextTs > it.ts ? ` for ${formatDuration(nextTs - it.ts)}` : ""
+  return clipLine(
+    {
+      segs: [
+        { text: "✻ ", fg: t.thought },
+        { text: `Thought${took}`, fg: t.thought, italic: true },
+        { text: ` (${key})`, fg: t.textSubtle },
+      ],
+    },
+    w,
+  )
+}
+
+/** Paint `bg` under the changed spans of a line (span texts concatenate to the segments' text). */
+export function overlayBg(segs: Seg[], spans: readonly WordSpan[], bg: string): Seg[] {
+  const ranges: [number, number][] = []
+  let at = 0
+  for (const s of spans) {
+    if (s.changed) ranges.push([at, at + s.text.length])
+    at += s.text.length
+  }
+  if (!ranges.length) return segs
+  const out: Seg[] = []
+  let pos = 0
+  for (const seg of segs) {
+    const end = pos + seg.text.length
+    let cut = pos
+    // split this segment at every range edge inside it
+    const edges = ranges.flat().filter((x) => x > pos && x < end)
+    for (const e of [...edges, end]) {
+      const text = seg.text.slice(cut - pos, e - pos)
+      if (text) {
+        const changed = ranges.some(([a, b]) => cut >= a && cut < b)
+        out.push(changed ? { ...seg, text, bg } : { ...seg, text })
+      }
+      cut = e
+    }
+    pos = end
+  }
+  return out
+}
+
+/** Is this tool call drawn collapsed (zoom, not expanded, not verbose)? */
+export function isCollapsed(it: FeedItem, ctx: Pick<RenderCtx, "collapsible" | "verbose" | "expanded">): boolean {
+  return it.kind === "tool" && !!ctx.collapsible && !ctx.verbose && !ctx.expanded?.has(it.id)
+}
+
 function renderTool(it: Extract<FeedItem, { kind: "tool" }>, ctx: RenderCtx, out: Line[]) {
   const t = ctx.theme
+  // the todo list itself is drawn by its own feed item (plan.updated)
+  if (it.name === "TodoWrite" && !it.parentId) return
   const w = Math.max(8, ctx.width)
   const claude = ctx.look === "claude"
   const indent = it.parentId ? "  " : ""
@@ -444,42 +755,109 @@ function renderTool(it: Extract<FeedItem, { kind: "tool" }>, ctx: RenderCtx, out
     return
   }
 
+  const collapsed = isCollapsed(it, ctx)
+  const maxDiff = collapsed ? 0 : ctx.maxDiffLines
+  const maxOut = collapsed ? 1 : ctx.verbose ? Math.max(ctx.maxOutputLines, 40) : ctx.maxOutputLines
+  const hideCtx = !ctx.verbose && Number.isFinite(maxDiff) && maxDiff < 12
+
+  // verbose: the raw input, as the agent sent it
+  if (ctx.verbose && !collapsed && !ctx.compact && it.input !== undefined) {
+    let raw = ""
+    try {
+      raw = JSON.stringify(it.input, null, 2) ?? ""
+    } catch {}
+    const rawLines = raw.split("\n")
+    for (const l of rawLines.slice(0, 20)) sub(l, t.textSubtle)
+    if (rawLines.length > 20) sub(`… ${rawLines.length - 20} more lines`, t.textSubtle)
+  }
+
   // diffs
   let diffShown = 0
+  const strongAdd = mixHex(t.diffAddedBg, t.diffAdded, 0.3)
+  const strongDel = mixHex(t.diffRemovedBg, t.diffRemoved, 0.3)
+  const fileHeaders = maxDiff > 0 && (!ctx.compact || it.diffs.length > 1)
   for (const d of it.diffs) {
+    if (diffShown >= maxDiff) break
+    const lang = ctx.syntax === false ? undefined : langFromPath(d.path)
     const numW = Math.max(3, String(Math.max(0, ...d.lines.map((l) => l.newLine ?? l.oldLine ?? 0))).length)
-    for (const l of d.lines) {
-      if (l.kind === "ctx" && Number.isFinite(ctx.maxDiffLines) && ctx.maxDiffLines < 12) continue
-      if (diffShown >= ctx.maxDiffLines) break
-      const ln = String(l.kind === "del" ? (l.oldLine ?? "") : (l.newLine ?? l.oldLine ?? "")).padStart(numW)
-      const sign = l.kind === "add" ? "+" : l.kind === "del" ? "-" : " "
-      const bg = l.kind === "add" ? t.diffAddedBg : l.kind === "del" ? t.diffRemovedBg : undefined
-      const fg = l.kind === "add" ? t.diffAdded : l.kind === "del" ? t.diffRemoved : t.diffContext
+    // which file, and how much changed in it
+    if (fileHeaders)
       out.push(
         clipLine(
           {
             segs: [
-              { text: `${ln} ${sign} `, fg: l.kind === "ctx" ? t.diffLineNumber : fg, bg },
-              { text: l.text, fg, bg },
+              { text: `${indent}± `, fg: t.textSubtle },
+              { text: d.path, fg: t.text, bold: true },
+              { text: ` +${d.added}`, fg: t.success },
+              { text: ` −${d.removed}`, fg: t.error },
             ],
+          },
+          w,
+        ),
+      )
+    // a removed line and the added line replacing it: the changed words get a stronger background
+    const partner = pairChangedLines(d.lines.map((l) => l.kind))
+    d.lines.forEach((l, li) => {
+      if (l.kind === "ctx" && hideCtx) return
+      if (diffShown >= maxDiff) return
+      const ln = String(l.kind === "del" ? (l.oldLine ?? "") : (l.newLine ?? l.oldLine ?? "")).padStart(numW)
+      const sign = l.kind === "add" ? "+" : l.kind === "del" ? "-" : " "
+      const bg = l.kind === "add" ? t.diffAddedBg : l.kind === "del" ? t.diffRemovedBg : undefined
+      const numBg = l.kind === "add" ? t.diffAddedLineNumberBg : l.kind === "del" ? t.diffRemovedLineNumberBg : undefined
+      const fg = l.kind === "add" ? t.diffAdded : l.kind === "del" ? t.diffRemoved : t.diffContext
+      let body = (lang && highlightCode(l.text, lang, t, bg ? { bg } : {})?.[0]) || [{ text: l.text, fg, bg }]
+      const other = d.lines[partner[li] ?? -1]
+      const strong = l.kind === "add" ? strongAdd : strongDel
+      if (other && l.kind !== "ctx" && strong) {
+        const spans = l.kind === "del" ? wordDiff(l.text, other.text).del : wordDiff(other.text, l.text).add
+        // a line rewritten from scratch isn't highlighted word by word
+        if (spans.some((s) => !s.changed)) body = overlayBg(body, spans, strong)
+      }
+      out.push(
+        clipLine(
+          {
+            segs: [{ text: `${ln} `, fg: l.kind === "ctx" ? t.diffLineNumber : fg, bg: numBg ?? bg }, { text: `${sign} `, fg, bg }, ...body],
             bg,
           },
           w,
         ),
       )
       diffShown++
-    }
+    })
   }
   const hidden = it.diffs.reduce((n, d) => n + d.lines.filter((l) => l.kind !== "ctx").length, 0) - diffShown
+  // terminal output (codex look shows it; claude look only when no summary; verbose: any tool's output)
+  const outLines =
+    it.output && (it.toolKind === "execute" || (ctx.verbose && !collapsed)) && (!claude || !it.summary || collapsed || ctx.verbose)
+      ? it.output.split("\n").filter((l) => l.trim() && l.trim() !== it.summary?.trim())
+      : []
+  if (collapsed) {
+    // one row: the summary (or the first output line) and how much is folded away
+    const more = hidden + Math.max(0, outLines.length - (it.summary ? 0 : 1))
+    const hint = more > 0 ? ` (+${more} line${more === 1 ? "" : "s"}, enter)` : ""
+    const first = it.summary ?? outLines[0] ?? (it.status === "failed" ? "failed" : undefined)
+    const fg = it.status === "failed" || (it.exitCode && it.exitCode !== 0) ? t.error : t.textMuted
+    if (first !== undefined || hint) {
+      out.push(
+        clipLine(
+          {
+            segs: [
+              { text: `${indent}  ${branch}`, fg: t.textSubtle },
+              { text: first ?? "", fg },
+              { text: hint, fg: t.textSubtle },
+            ],
+          },
+          w,
+        ),
+      )
+    }
+    return
+  }
   if (it.summary) sub(hidden > 0 && !it.summary.includes("lines") ? `${it.summary} (+${hidden} more)` : it.summary)
   else if (it.status === "failed") sub("failed", t.error)
-
-  // terminal output (codex look shows it; claude look only when no summary)
-  if (it.output && it.toolKind === "execute" && (!claude || !it.summary)) {
-    const lines = it.output.split("\n").filter((l) => l.trim())
-    const take = lines.slice(0, ctx.maxOutputLines)
-    for (const l of take) if (l.trim() !== it.summary?.trim()) sub(l, it.exitCode && it.exitCode !== 0 ? t.error : t.textMuted)
-  }
+  const take = outLines.slice(0, maxOut)
+  for (const l of take) sub(l, it.exitCode && it.exitCode !== 0 ? t.error : t.textMuted)
+  if (outLines.length > take.length && !ctx.compact) sub(`… +${outLines.length - take.length} lines`, t.textSubtle)
 }
 
 // ───────────────────────────── status / identity lines ─────────────────────────────
@@ -491,28 +869,79 @@ export function spinnerVerb(agent: AgentView, verbs: readonly string[]): string 
   return verbs[(h >>> 0) % verbs.length] ?? "Working"
 }
 
+/**
+ * A bright band sweeping across `seg`'s text (one step per 90 ms, with a pause between sweeps):
+ * characters near the band are mixed towards the theme's text colour.
+ */
+export function shimmer(seg: Seg, now: number, t: ResolvedTheme): Seg[] {
+  const chars = [...seg.text]
+  const base = seg.fg ?? t.text
+  if (!base.startsWith("#") || !t.text.startsWith("#")) return [seg]
+  const period = chars.length + 8
+  const pos = (Math.floor(now / 90) % period) - 2
+  const out: Seg[] = []
+  chars.forEach((ch, i) => {
+    const d = Math.abs(i - pos)
+    const fg = d === 0 ? mix(base, t.text, 0.75) : d === 1 ? mix(base, t.text, 0.4) : base
+    const last = out[out.length - 1]
+    if (last && last.fg === fg) last.text += ch
+    else out.push({ ...seg, text: ch, fg })
+  })
+  return out
+}
+
 export function statusLine(
   agent: AgentView,
-  ctx: { theme: ResolvedTheme; look: LookStyle; frame: string; verbs: readonly string[]; now: number; orchestrator?: boolean; subagents?: number },
+  ctx: {
+    theme: ResolvedTheme
+    look: LookStyle
+    frame: string
+    verbs: readonly string[]
+    now: number
+    orchestrator?: boolean
+    subagents?: number
+    /** displayStatus(): "question" = waiting on its own question (status still says awaiting_approval). */
+    shown?: string
+    /** Watchdog stall time (ms): after half of it without events the line says "quiet 2m". */
+    stallMs?: number
+    /** Animate the verb with a moving bright band (ui.animations). */
+    shimmer?: boolean
+  },
 ): Line {
   const t = ctx.theme
   const tokens = agent.usage.input + agent.usage.output
   if (agent.status === "busy") {
     const elapsed = agent.turnStartedAt ? formatDuration(ctx.now - agent.turnStartedAt) : "0s"
     const verb = ctx.orchestrator ? "Orchestrating" : ctx.look === "claude" ? spinnerVerb(agent, ctx.verbs) : "Working"
+    // always: time, tokens and cost; the lead also counts its busy subagents
     const parts = [elapsed]
-    if (ctx.orchestrator && ctx.subagents) parts.push(`${ctx.subagents} subagents`)
-    else parts.push(`↓ ${formatTokens(tokens)}`)
-    if (!ctx.orchestrator && agent.usage.costUsd >= 0.01) parts.push(`$${agent.usage.costUsd.toFixed(2)}`)
+    if (tokens > 0) parts.push(`↓ ${formatTokens(tokens)}`)
+    if (agent.usage.costUsd >= 0.01) parts.push(`$${agent.usage.costUsd.toFixed(2)}`)
+    if (ctx.orchestrator && ctx.subagents) parts.push(`${ctx.subagents} subagent${ctx.subagents === 1 ? "" : "s"}`)
     if (ctx.orchestrator) parts.push("esc to interrupt")
+    const verbText = `${verb}${ctx.look === "claude" ? "…" : ""}`
+    const verbStyle: Seg = { text: verbText, fg: ctx.look === "claude" ? t.spinner : t.text, bold: ctx.look !== "claude" }
+    // quiet for a while (half the watchdog's stall time): say so before the watchdog flags it
+    const quietMs = agent.lastEventAt ? ctx.now - agent.lastEventAt : 0
+    const quiet = ctx.stallMs && quietMs >= ctx.stallMs / 2 ? [{ text: ` · quiet ${formatDuration(quietMs)}`, fg: t.warning }] : []
     return {
       segs: [
         { text: `${ctx.frame} `, fg: t.spinner },
-        { text: `${verb}${ctx.look === "claude" ? "…" : ""}`, fg: ctx.look === "claude" ? t.spinner : t.text, bold: ctx.look !== "claude" },
-        { text: ` (${parts.join(" · ")})`, fg: t.textMuted },
+        ...(ctx.shimmer ? shimmer(verbStyle, ctx.now, t) : [verbStyle]),
+        { text: ` (${parts.join(" · ")}`, fg: t.textMuted },
+        ...quiet,
+        { text: ")", fg: t.textMuted },
       ],
     }
   }
+  if (ctx.shown === "question")
+    return {
+      segs: [
+        { text: "? ", fg: t.accent },
+        { text: "Waiting for you", fg: t.accent, bold: true },
+        { text: " · question · ctrl+a", fg: t.textMuted },
+      ],
+    }
   if (agent.status === "awaiting_approval")
     return {
       segs: [
@@ -526,6 +955,13 @@ export function statusLine(
       segs: [
         { text: `${ctx.frame} `, fg: t.textMuted },
         { text: "starting…", fg: t.textMuted },
+      ],
+    }
+  if (agent.status === "sleeping")
+    return {
+      segs: [
+        { text: "z ", fg: t.textSubtle },
+        { text: "sleeping · wakes on the next message", fg: t.textSubtle },
       ],
     }
   if (agent.status === "error")
@@ -550,6 +986,20 @@ export function statusLine(
       { text: `idle · ready${extra}`, fg: t.textMuted },
     ],
   }
+}
+
+/** `ctx ▰▰▰▱▱ 62%`: how full an agent's context window is; warning from 80%, error from 95%. */
+export function contextGauge(pct: number | undefined, t: ResolvedTheme, cells = 5): Seg[] {
+  if (pct === undefined || !Number.isFinite(pct)) return []
+  const p = Math.max(0, Math.min(100, Math.round(pct)))
+  const on = Math.min(cells, Math.round((p / 100) * cells))
+  const fg = p >= 95 ? t.error : p >= 80 ? t.warning : t.textMuted
+  return [
+    { text: "ctx ", fg: t.textSubtle },
+    { text: "▰".repeat(on), fg: p >= 80 ? fg : t.accent },
+    { text: "▱".repeat(cells - on), fg: t.textSubtle },
+    { text: ` ${p}%`, fg },
+  ]
 }
 
 const ADAPTER_TITLES: Record<string, string> = {
@@ -615,6 +1065,98 @@ export function busLine(
     },
     ctx.width,
   )
+}
+
+// ───────────────────────────── bus threads ─────────────────────────────
+
+export interface BusMsg {
+  messageId: string
+  ts: number
+  from: string
+  to: string
+  kind: string
+  body: string
+  replyTo?: string
+}
+
+/** A bus row: one message, or a request and the reply / result that answered it. */
+export type BusRow = { kind: "single"; m: BusMsg } | { kind: "thread"; req: BusMsg; res?: BusMsg }
+
+/**
+ * Group the bus into rows: a `request` opens a thread (shown with a spinner until answered); a
+ * `reply` / `result` closes the thread it names (`replyTo`), else the oldest open request
+ * (or the latest message) from its recipient to its sender. Heartbeats are left out.
+ */
+export function busThreads(msgs: readonly BusMsg[]): BusRow[] {
+  const rows: BusRow[] = []
+  const byId = new Map<string, BusRow>()
+  for (const m of msgs) {
+    if (m.kind === "heartbeat") continue
+    if (m.kind === "reply" || m.kind === "result") {
+      let open: BusRow | undefined = m.replyTo ? byId.get(m.replyTo) : undefined
+      if (!open || (open.kind === "thread" && open.res)) {
+        open = rows.find((r) => r.kind === "thread" && !r.res && r.req.from === m.to && r.req.to === m.from)
+        // no request: the result answers the last message sent to that agent (a delegated task)
+        if (!open)
+          for (let i = rows.length - 1; i >= 0; i--) {
+            const r = rows[i] as BusRow
+            if (r.kind === "single" && r.m.from === m.to && r.m.to === m.from && r.m.kind === "chat") {
+              open = r
+              break
+            }
+          }
+      }
+      if (open) {
+        const req = open.kind === "thread" ? open.req : open.m
+        const thread: BusRow = { kind: "thread", req, res: m }
+        rows[rows.indexOf(open)] = thread
+        byId.set(req.messageId, thread)
+        byId.set(m.messageId, thread)
+        continue
+      }
+    }
+    const row: BusRow = m.kind === "request" ? { kind: "thread", req: m } : { kind: "single", m }
+    rows.push(row)
+    byId.set(m.messageId, row)
+  }
+  return rows
+}
+
+/** `c1→lead ✓ result ok (14s)` for an answered thread, `lead→c1 ◐ review this (8s)` for an open one. */
+export function busThreadLine(
+  row: Extract<BusRow, { kind: "thread" }>,
+  ctx: { theme: ResolvedTheme; width: number; who: RenderCtx["who"]; clock: "ss.mmm" | "hh:mm:ss" | "relative"; now: number; frame: string },
+): Line {
+  const t = ctx.theme
+  const m = row.res ?? row.req
+  const from = ctx.who(m.from)
+  const to = ctx.who(m.to)
+  const body = (m.body.split("\n")[0] ?? "").trim()
+  const failed = !!row.res && /^(result )?(failed|error)|✗/i.test(body)
+  const mark = row.res ? (failed ? "✗ " : "✓ ") : `${ctx.frame} `
+  const markFg = row.res ? (failed ? t.error : t.success) : t.spinner
+  const took = formatDuration((row.res?.ts ?? ctx.now) - row.req.ts)
+  const tail = ` (${took})`
+  const head: Seg[] = [
+    { text: `${formatClock(m.ts, ctx.clock, ctx.now)} `, fg: t.busTime },
+    { text: from.name, fg: t.busFrom },
+    { text: "→", fg: t.textMuted },
+    { text: to.name, fg: t.busTo },
+    { text: " " },
+    { text: mark, fg: markFg },
+  ]
+  const room = ctx.width - head.reduce((n, s) => n + width(s.text), 0) - width(tail)
+  return clipLine(
+    { segs: [...head, { text: clip(body, Math.max(4, room)), fg: row.res ? t.busBody : t.textMuted }, { text: tail, fg: t.textSubtle }] },
+    ctx.width,
+  )
+}
+
+/** Peers that sent a heartbeat within `windowMs`. */
+export function alivePeers(msgs: readonly BusMsg[], now: number, windowMs: number): number {
+  const seen = new Set<string>()
+  for (const m of msgs) if (m.kind === "heartbeat" && now - m.ts <= windowMs) seen.add(m.from)
+  return seen.size
 }
 
 // ───────────────────────────── workspace badge ─────────────────────────────

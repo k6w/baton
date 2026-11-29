@@ -4,8 +4,9 @@
  * The web view's behaviour. Plain DOM, no framework: a render function builds HTML strings,
  * and a keyed patch only replaces what changed, so live updates (a few a second) never reset
  * scrolling, text selection or what you've expanded.
+ * `lib` brings the pure helpers from ./compose.ts: fuzzyMatch, highlight and the paste chips.
  */
-export function webClient(mdToHtml) {
+export function webClient(mdToHtml, lib) {
   const doc = document
   const $ = (id) => doc.getElementById(id)
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c])
@@ -40,6 +41,20 @@ export function webClient(mdToHtml) {
 
   // ── access ──
   const TOKEN_KEY = `baton-token:${location.host}`
+  // a scanned pairing QR code: trade its one-time code for this device's own key, then start over
+  const pm = /[#&]p=([^&]+)/.exec(location.hash)
+  if (pm) {
+    history.replaceState(null, "", `${location.pathname}#/`)
+    gate("Pairing…", "Getting this device its own key.")
+    fetch("/api/pair", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: decodeURIComponent(pm[1]) }) })
+      .then((r) => r.json().then((j) => (r.ok ? j : Promise.reject(new Error(j.error || `HTTP ${r.status}`)))))
+      .then((j) => {
+        localStorage.setItem(TOKEN_KEY, j.token)
+        location.reload()
+      })
+      .catch((e) => gate("Couldn't pair this device", esc(e.message)))
+    return
+  }
   const tm = /[#&]t=([^&]+)/.exec(location.hash)
   if (tm) {
     try {
@@ -59,7 +74,7 @@ export function webClient(mdToHtml) {
   if (!token)
     return gate(
       "Open the link from Baton",
-      "Run <b>baton web</b> (or <b>/web</b> in the app) and open the link it shows, or scan its QR code. The link carries the access key.",
+      "Run <b>baton web</b> (or <b>/web</b> in the app) and scan its QR code, or open the link it shows. It pairs this device once.",
     )
 
   function gate(title, body) {
@@ -78,6 +93,10 @@ export function webClient(mdToHtml) {
     coord: store.get("coord") === true,
     filter: store.get("filter") || "all",
     dismissed: new Set(store.get("dismissed") || []),
+    /** Answers being put together, per question request: { [qi]: { picked: [labels], other: bool, text } } */
+    qd: {},
+    /** Question requests being sent (their buttons wait). */
+    qsending: new Set(),
     details: false,
     me:
       store.get("name") ||
@@ -91,6 +110,19 @@ export function webClient(mdToHtml) {
       })(),
     sent: store.get("sent") || [],
     hist: -1,
+    /** What you were typing before ↑ went into the history: ↓ past the newest brings it back. */
+    draft: "",
+    /** Thoughts open and tool calls expanded with all their output. */
+    verbose: store.get("verbose") === true,
+    /** How a message reaches a busy agent: auto (steer when it can) · steer · queue (until its turn ends). */
+    delivery: "auto",
+    /** Long pastes collapsed into chips in the composer: { n, text }. */
+    pastes: [],
+    pasteN: 0,
+    /** Files picked from @ completion (a message starting with one goes to the lead, not an agent). */
+    picked: new Set(),
+    /** @path completions by query, and the query being fetched. */
+    files: new Map(),
     sugg: null,
     menu: false,
     announced: 0,
@@ -141,6 +173,23 @@ export function webClient(mdToHtml) {
   const money = (n) => (n >= 100 ? `$${n.toFixed(0)}` : n >= 0.01 ? `$${n.toFixed(2)}` : n > 0 ? "<$0.01" : "$0")
   const count = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n || 0))
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`
+  /** "~12m" left: the forecast's ETA, counted from when the view was built. */
+  const etaText = (e) => {
+    if (!e || e.ms == null) return ""
+    const m = Math.round(Math.max(0, e.ms - (now() - (S.view?.now ?? now()))) / 60000)
+    return m < 1 ? "<1m" : m < 60 ? `~${m}m` : `~${Math.floor(m / 60)}h ${m % 60}m`
+  }
+  /** Spend rate and projected total (against the budget when there is one), for the run summaries. */
+  function forecastKv(v) {
+    const f = v.forecast
+    if (!f) return ""
+    return (
+      (f.spendPerHour > 0 ? `<dt>Spend rate</dt><dd>${money(f.spendPerHour)}/h</dd>` : "") +
+      (f.projectedUsd > v.totals.costUsd
+        ? `<dt>Projected</dt><dd${f.budgetProjected > 1 ? ' class="minus"' : ""}>${money(f.projectedUsd)}${f.budgetUsd ? ` of ${money(f.budgetUsd)}` : ""}</dd>`
+        : "")
+    )
+  }
 
   // ── routes: #/inbox · #/lead · #/agents · #/agent/<id> · #/activity · #/changes ──
   function parseRoute() {
@@ -195,7 +244,7 @@ export function webClient(mdToHtml) {
           try {
             localStorage.removeItem(TOKEN_KEY)
           } catch (_e) {}
-          gate("This link has expired", "Its access key was replaced. Run <b>baton web</b> again for a fresh link.")
+          gate("This device was signed out", "Its access key was revoked or replaced. Run <b>baton web</b> and scan the QR code to pair it again.")
           return
         }
         if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`)
@@ -266,7 +315,8 @@ export function webClient(mdToHtml) {
       let el = old.get(it.k)
       if (el) {
         old.delete(it.k)
-        if (el._h !== it.h) {
+        const typing = doc.activeElement?.matches?.("input[type=text], textarea") && el.contains(doc.activeElement)
+        if (el._h !== it.h && !typing) {
           const n = make(it)
           el.replaceWith(n)
           el = n
@@ -288,8 +338,17 @@ export function webClient(mdToHtml) {
     return (v.lead ? [v.lead] : []).concat(v.agents)
   }
   const agentById = (id) => agentsAll().find((a) => a.id === id)
-  const STATUS = { starting: "starting", ready: "idle", busy: "working", awaiting_approval: "needs approval", error: "error", exited: "stopped" }
-  const statusText = (a) => STATUS[a.status] || a.status
+  const STATUS = {
+    starting: "starting",
+    ready: "idle",
+    busy: "working",
+    awaiting_approval: "needs approval",
+    sleeping: "sleeping",
+    error: "error",
+    exited: "stopped",
+  }
+  // an agent waiting on its own question reports awaiting_approval: it is asking, not asking permission
+  const statusText = (a) => (a.question ? "waiting for you" : STATUS[a.status] || a.status)
   const needs = () => (S.view ? S.view.attention.filter((a) => a.kind !== "ready" && !S.dismissed.has(dkey(a))).length : 0)
   const withChanges = () => (S.view ? S.view.agents.filter((a) => a.workspace?.files.length) : [])
   function defaultRoute() {
@@ -317,11 +376,14 @@ export function webClient(mdToHtml) {
     }
     return byVerb[t.verb] || TK[t.tk] || "tool"
   }
+  const unesc = (s) => s.replace(/&(amp|lt|gt|quot|#39);/g, (_m, e) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[e])
   function md(text) {
-    return mdToHtml(text).replace(
-      /<\/code><\/pre>/g,
-      `</code><button class="btn sm icon copy" data-copy-pre title="Copy" type="button">${icon("copy", "xs")}</button></pre>`,
-    )
+    return mdToHtml(text)
+      .replace(
+        /<pre data-lang="([\w+#.-]+)"><code>([\s\S]*?)<\/code>/g,
+        (_m, lang, body) => `<pre data-lang="${lang}"><code>${lib.highlight(unesc(body), lang)}</code>`,
+      )
+      .replace(/<\/code><\/pre>/g, `</code><button class="btn sm icon copy" data-copy-pre title="Copy" type="button">${icon("copy", "xs")}</button></pre>`)
   }
   function isOpen(key, dflt) {
     if (S.open.has(key)) return true
@@ -348,7 +410,7 @@ export function webClient(mdToHtml) {
     })
     if (t.output) {
       const lines = t.output.split("\n")
-      const full = isOpen(`full:${t.id}`)
+      const full = S.verbose || isOpen(`full:${t.id}`)
       const shown = full || lines.length <= 60 ? t.output : lines.slice(-60).join("\n")
       h +=
         '<div class="term"><pre>' +
@@ -373,8 +435,8 @@ export function webClient(mdToHtml) {
       `<span class="sr">${t.status === "completed" ? "done" : t.status === "failed" ? "failed" : "running"}</span>`
     const diff = (t.diffs || []).reduce((s, d) => [s[0] + d.added, s[1] + d.removed], [0, 0])
     const sum = diff[0] || diff[1] ? `<span class="plus num">+${diff[0]}</span> <span class="minus num">−${diff[1]}</span>` : t.summary ? esc(t.summary) : ""
-    const open = isOpen(`t:${t.id}`)
     const expandable = !t.coord || t.output
+    const open = isOpen(`t:${t.id}`, S.verbose && expandable)
     return (
       '<div class="tl ' +
       esc(t.status) +
@@ -428,7 +490,9 @@ export function webClient(mdToHtml) {
     const words = Object.keys(by)
       .map((k) => plural(by[k], k === "search" ? "search" : k).replace("searchs", "searches"))
       .join(" · ")
-    const open = isOpen(key, live && running)
+    // collapsed to one line by default (verbose opens everything); while it runs, the line says what it's doing
+    const open = isOpen(key, S.verbose)
+    const cur = !open && live && running ? shown.filter((t) => t.status === "in_progress" || t.status === "pending").pop() : null
     return (
       '<div class="tools' +
       (open ? " open" : "") +
@@ -442,6 +506,9 @@ export function webClient(mdToHtml) {
       "<span>" +
       esc(words) +
       "</span>" +
+      (cur
+        ? `<span class="tnow" title="${esc(cur.verb + (cur.target ? ` ${cur.target}` : ""))}">${esc(cur.verb)}${cur.target ? ` <code>${esc(cur.target)}</code>` : ""}</span>`
+        : "") +
       '<span class="tsum">' +
       (failed ? `<span class="chip err">${failed} failed</span>` : "") +
       (coord && !S.coord ? `<span class="chip">+${coord} coordination</span>` : "") +
@@ -535,7 +602,7 @@ export function webClient(mdToHtml) {
       if (it.k === "text") {
         if (it.role === "thought") {
           const tk = `th:${it.id}`
-          const to = isOpen(tk)
+          const to = isOpen(tk, S.verbose)
           h =
             '<div class="thought"><button data-toggle="' +
             esc(tk) +
@@ -562,6 +629,12 @@ export function webClient(mdToHtml) {
         head = true
       } else if (it.k === "ask") {
         h = `<div class="alert warn">${icon("alert", "sm")}<div><b>Asked:</b> ${esc(it.text)}${it.resolved ? ` <span class="dim">— ${esc(it.resolved)}</span>` : ""}</div></div>`
+      } else if (it.k === "question") {
+        const open = it.open && S.view.attention.some((a) => a.requestId === it.id)
+        h = open
+          ? `<div class="qhead">${icon("alert", "sm")}<b>${esc(owner?.lead ? "The lead" : owner?.name || "The agent")} asks you</b></div>${questionCard(it.id, owner?.id, it.questions, owner?.name)}`
+          : questionDone(it)
+        head = true
       } else if (it.k === "error") h = `<div class="alert err">${icon("alert", "sm")}<div>${esc(it.text)}</div></div>`
       else if (it.k === "note") h = `<div class="note"><span>${esc(it.text)}</span></div>`
       if (h) out.push({ k: `${it.k}:${it.id}`, h: `<div class="blk">${h}</div>` })
@@ -570,6 +643,146 @@ export function webClient(mdToHtml) {
     flush(true)
     return out
   }
+
+  // ── questions an agent asks you ──
+  const qdraft = (rid, qi) => {
+    S.qd[rid] = S.qd[rid] || {}
+    S.qd[rid][qi] = S.qd[rid][qi] || { picked: [], other: false, text: "" }
+    return S.qd[rid][qi]
+  }
+  /** One question's answer as the agent gets it: picked labels in option order, your own text last. */
+  function qanswer(q, d) {
+    const text = (d.text || "").trim()
+    if (!q.multiSelect) return d.other ? text : d.picked[0] || ""
+    const labels = q.options.map((o) => o.label).filter((l) => d.picked.indexOf(l) >= 0)
+    return labels.concat(d.other && text ? [text] : []).join(", ")
+  }
+  /**
+   * A question card: each question with its header chip, the options as big radio / checkbox rows
+   * (with what each means), "Other" with a text field, then Send / Decline.
+   */
+  function questionCard(rid, agentId, questions, who) {
+    const busy = S.qsending.has(rid)
+    const qs = questions
+      .map((q, qi) => {
+        const d = qdraft(rid, qi)
+        const type = q.multiSelect ? "checkbox" : "radio"
+        const name = `q-${esc(rid)}-${qi}`
+        const opts = q.options
+          .map((o, oi) => {
+            const on = d.picked.indexOf(o.label) >= 0
+            return (
+              `<label class="qopt"><input type="${type}" name="${name}" data-q="${esc(rid)}" data-qi="${qi}" data-oi="${oi}"${on ? " checked" : ""}>` +
+              `<span class="qbody"><b>${esc(o.label)}</b>${o.description ? `<span class="qd">${esc(o.description)}</span>` : ""}` +
+              (o.preview ? `<pre class="qpre">${esc(o.preview)}</pre>` : "") +
+              "</span></label>"
+            )
+          })
+          .join("")
+        const other =
+          `<label class="qopt qother"><input type="${type}" name="${name}" data-q="${esc(rid)}" data-qi="${qi}" data-oi="other"${d.other ? " checked" : ""} aria-label="Other: write your own answer">` +
+          `<span class="qbody"><b>Other</b><input type="text" class="qtext" data-qtext="${esc(rid)}" data-qi="${qi}" value="${esc(d.text)}" placeholder="Write your own answer" aria-label="Your own answer to: ${esc(q.question)}" autocomplete="off"></span></label>`
+        return (
+          `<fieldset class="qq" data-qset="${esc(rid)}:${qi}"><legend>${q.header ? `<span class="chip">${esc(q.header)}</span>` : ""}<span class="qt">${esc(q.question)}</span></legend>` +
+          `<div class="qhint">${q.multiSelect ? "Pick any" : "Pick one"}</div>${opts}${other}</fieldset>`
+        )
+      })
+      .join("")
+    const many = questions.length > 1
+    return (
+      `<div class="qcard" data-qcard="${esc(rid)}">${qs}<div class="acts">` +
+      `<button class="btn go" type="button" data-qsend="${esc(rid)}" data-qagent="${esc(agentId)}"${busy ? " disabled" : ""}>${icon("send", "sm")} ${many ? "Send answers" : "Send answer"}</button>` +
+      '<span class="spacer"></span>' +
+      `<button class="btn ghost bad" type="button" data-qdecline="${esc(rid)}" data-qagent="${esc(agentId)}"${busy ? " disabled" : ""} aria-label="Decline to answer ${esc(who || "the agent")}">Decline</button>` +
+      "</div></div>"
+    )
+  }
+  /** An answered (or declined) question in the conversation. */
+  function questionDone(it) {
+    const rows = it.questions
+      .map((q) => {
+        const a = it.answers?.[q.question]
+        return a ? `<div class="qa"><span class="chip">${esc(q.header || "Answer")}</span><span class="qt">${esc(q.question)}</span><b>${esc(a)}</b></div>` : ""
+      })
+      .join("")
+    const ok = !!rows
+    return `<div class="qcard done"><div class="qstate">${icon(ok ? "ok" : "x", "xs")}<span>${esc(ok ? "You answered" : "Not answered")}${it.resolved ? ` · ${esc(it.resolved)}` : ""}</span></div>${rows || it.questions.map((q) => `<div class="qa"><span class="qt">${esc(q.question)}</span></div>`).join("")}</div>`
+  }
+  function sendAnswers(rid, agentId) {
+    const item = S.view.attention.find((a) => a.requestId === rid)
+    const questions = item?.questions || (S.feeds[agentId] || []).find((x) => x.id === rid)?.questions || []
+    const answers = {}
+    let missing = -1
+    questions.forEach((q, qi) => {
+      const a = qanswer(q, qdraft(rid, qi))
+      if (a) answers[q.question] = a
+      else if (missing < 0) missing = qi
+    })
+    if (missing >= 0) {
+      const set = doc.querySelector(`[data-qset="${CSS.escape(`${rid}:${missing}`)}"]`)
+      if (set) {
+        set.setAttribute("aria-invalid", "true")
+        set.querySelector("input")?.focus()
+      }
+      return toast(`Pick an answer for “${questions[missing].header || questions[missing].question}” first`, "err")
+    }
+    postAnswer(rid, agentId, { answers: answers }, "Answer sent")
+  }
+  function postAnswer(rid, agentId, body, ok) {
+    S.qsending.add(rid)
+    render()
+    act("/api/answer", Object.assign({ agentId: agentId, requestId: rid }, body), ok).then((r) => {
+      S.qsending.delete(rid)
+      if (r) delete S.qd[rid]
+      render()
+    })
+  }
+  function onQuestionInput(t) {
+    if (t.dataset.qtext !== undefined) {
+      const d = qdraft(t.dataset.qtext, Number(t.dataset.qi))
+      d.text = t.value
+      // typing your own answer picks "Other"
+      const box = t.closest(".qopt")?.querySelector("input[data-oi]")
+      if (box && t.value.trim() && !box.checked) {
+        box.checked = true
+        onQuestionInput(box)
+      }
+      return true
+    }
+    if (t.dataset.q === undefined) return false
+    const rid = t.dataset.q
+    const qi = Number(t.dataset.qi)
+    const d = qdraft(rid, qi)
+    const set = t.closest("fieldset")
+    if (set) set.removeAttribute("aria-invalid")
+    const item = S.view.attention.find((a) => a.requestId === rid)
+    const q = (item?.questions || [])[qi]
+    const label = t.dataset.oi === "other" ? null : q ? q.options[Number(t.dataset.oi)]?.label : null
+    if (t.type === "radio") {
+      d.picked = label ? [label] : []
+      d.other = !label
+      if (!label) t.closest(".qopt")?.querySelector(".qtext")?.focus()
+    } else if (!label) {
+      d.other = t.checked
+      if (t.checked) t.closest(".qopt")?.querySelector(".qtext")?.focus()
+    } else d.picked = t.checked ? d.picked.filter((l) => l !== label).concat([label]) : d.picked.filter((l) => l !== label)
+    return true
+  }
+  doc.addEventListener("change", (e) => {
+    if (e.target?.dataset) onQuestionInput(e.target)
+  })
+  doc.addEventListener("input", (e) => {
+    if (e.target?.dataset?.qtext !== undefined) onQuestionInput(e.target)
+  })
+  doc.addEventListener("keydown", (e) => {
+    // Enter in "Other" sends, like a form
+    if (e.key === "Enter" && e.target?.dataset?.qtext !== undefined) {
+      e.preventDefault()
+      const card = e.target.closest("[data-qcard]")
+      const btn = card?.querySelector("[data-qsend]")
+      if (btn && !btn.disabled) sendAnswers(btn.dataset.qsend, btn.dataset.qagent)
+    }
+  })
 
   // ── views ──
   /** An empty view: what belongs here, and the one thing you can do about it. */
@@ -581,6 +794,7 @@ export function webClient(mdToHtml) {
   ]
   const WRITE = (label, cmd) => `<button class="btn" type="button" data-cmd="${esc(cmd || "")}">${icon("send", "sm")} ${label}</button>`
   const KIND = {
+    question: "Question",
     approval: "Approval",
     plan: "Plan",
     failed: "Failed",
@@ -629,6 +843,15 @@ export function webClient(mdToHtml) {
         const i = x.i
         let acts = ""
         let keys = ""
+        if (a.kind === "question" && a.questions) {
+          return {
+            k: `a:${a.requestId}`,
+            h:
+              `<article class="card q${n === 0 ? " sel" : ""}" aria-label="Question from ${esc(a.agent || "an agent")}"><div class="card-k k-question"><span class="led q"></span>Question` +
+              `<span class="ago">${a.agent ? `${esc(a.agent)} · ` : ""}${stamp(a.ts)}</span></div>` +
+              `<h3>${esc(a.agent || "An agent")} asks you</h3>${questionCard(a.requestId, a.agentId, a.questions, a.agent)}</article>`,
+          }
+        }
         if (a.kind === "approval") {
           const always = (a.options || []).filter((o) => o.kind === "allow_always")
           acts =
@@ -716,13 +939,15 @@ export function webClient(mdToHtml) {
       )
     const live = a.status === "busy" || a.status === "starting" || a.status === "awaiting_approval"
     const out = conversation(items, a, live)
+    // its own to-do list, where you're reading: right above what it's doing now
+    if (a.todos?.length) out.push({ k: "todos", h: `<div class="blk">${todoList(a.todos, `todo:${a.id}`)}</div>` })
     // what it's doing right now, at the end of the conversation
     if (live)
       out.push({
         k: "live",
         h:
           `<div class="live">${a.status === "awaiting_approval" ? icon("alert", "sm") : '<span class="spin"></span>'}` +
-          `<span>${esc(a.status === "awaiting_approval" ? "Waiting for your approval" : a.activity || statusText(a))}</span>` +
+          `<span>${esc(a.question ? "Waiting for your answer" : a.status === "awaiting_approval" ? "Waiting for your approval" : a.activity || statusText(a))}</span>` +
           (a.turnStartedAt ? since(a.turnStartedAt, "faint num") : "") +
           (a.status === "awaiting_approval" ? '<button class="btn sm" type="button" data-go="inbox">Open inbox</button>' : "") +
           "</div>",
@@ -731,7 +956,31 @@ export function webClient(mdToHtml) {
     out.push(...pend)
     return out
   }
-  const ORDER = { awaiting_approval: 0, error: 1, busy: 2, starting: 3, ready: 4, exited: 5 }
+  /** An agent's to-do list as a checklist: done ticked, the current one marked, the rest open. */
+  function todoList(todos, key) {
+    const done = todos.filter((t) => t.status === "completed").length
+    const open = isOpen(key, true)
+    const rows = todos
+      .map((t) => {
+        const st = t.status === "completed" ? "done" : t.status === "in_progress" ? "now" : ""
+        const word = st === "done" ? "done" : st === "now" ? "in progress" : "to do"
+        return `<li class="todo ${st}"><span class="tick" aria-hidden="true">${st === "done" ? icon("ok", "xs") : ""}</span><span class="tt">${esc(t.content)}</span><span class="sr">, ${word}</span></li>`
+      })
+      .join("")
+    return (
+      `<section class="todos" aria-label="To-do list"><button class="todos-h" type="button" data-toggle="${esc(key)}" aria-expanded="${open}">${icon("chev", "xs chev")}` +
+      `<b>To-do</b><span class="num dim">${done}/${todos.length} done</span>${meter(done / todos.length)}</button>` +
+      (open ? `<ul class="todo-l">${rows}</ul>` : "") +
+      "</section>"
+    )
+  }
+  /** How full an agent's context window is, as a small gauge with the number beside it. */
+  function contextGauge(p, bare) {
+    const pc = Math.round(p * 100)
+    const lvl = pc >= 90 ? " err" : pc >= 75 ? " warn" : ""
+    return `<span class="ctx${lvl}" title="Context window ${pc}% full"><span class="gauge" role="meter" aria-label="Context window" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pc}"><i style="width:${pc}%"></i></span>${pc}%${bare ? "" : " context"}</span>`
+  }
+  const ORDER = { awaiting_approval: 0, error: 1, busy: 2, starting: 3, ready: 4, sleeping: 5, exited: 6 }
   function agentsView() {
     const list = S.view.agents.slice().sort((x, y) => (ORDER[x.status] ?? 9) - (ORDER[y.status] ?? 9) || (y.lastEventAt || 0) - (x.lastEventAt || 0))
     const F = { all: "All", busy: "Working", waiting: "Needs you", idle: "Idle", stopped: "Stopped" }
@@ -810,13 +1059,18 @@ export function webClient(mdToHtml) {
         ? `<div class="ac-now" title="${esc(a.status === "busy" ? a.activity || a.detail : a.detail || a.activity)}">${esc(a.status === "busy" ? a.activity || a.detail : a.detail || a.activity)}</div>`
         : "") +
       (a.progress != null ? meter(a.progress) : "") +
-      '<div class="ac-stats num"><span>' +
+      '<div class="ac-stats num">' +
+      (a.startedAt && a.status !== "exited" ? `<span title="Running for">${icon("wait", "xs")}${since(a.startedAt)}</span>` : "") +
+      `<span title="Cost">${money(a.cost || 0)}</span>` +
+      (a.eta && (a.status === "busy" || a.status === "awaiting_approval") ? `<span title="Estimated time left">${etaText(a.eta)} left</span>` : "") +
+      "<span>" +
       count(a.toolCalls) +
       " tools</span>" +
+      (a.todos?.length ? `<span>${a.todos.filter((t) => t.status === "completed").length}/${a.todos.length} to-dos</span>` : "") +
       (ws?.files.length
         ? `<span><span class="plus">+${ws.added}</span> <span class="minus">−${ws.removed}</span> · ${plural(ws.files.length, "file")}</span>`
         : "") +
-      (a.cost ? `<span>${money(a.cost)}</span>` : "") +
+      (a.context != null ? contextGauge(a.context) : "") +
       "</div></div>"
     )
   }
@@ -872,7 +1126,7 @@ export function webClient(mdToHtml) {
   }
   function taskRow(t) {
     const cls = t.state === "completed" ? "done" : t.state === "working" ? "running" : t.state === "failed" || t.state === "rejected" ? "failed" : ""
-    return `<div class="task ${cls}"><span class="tick2">${cls === "done" ? icon("ok", "xs") : cls === "failed" ? icon("x", "xs") : ""}</span><div class="tb2">${esc(t.title)}${t.owner ? `<small>${esc(t.owner)} · ${esc(t.state)}</small>` : `<small>${esc(t.state)}</small>`}</div></div>`
+    return `<div class="task ${cls}"><span class="tick2">${cls === "done" ? icon("ok", "xs") : cls === "failed" ? icon("x", "xs") : ""}</span><div class="tb2">${esc(t.title)}${t.owner ? `<small>${esc(t.owner)} · ${esc(t.state)}</small>` : `<small>${esc(t.state)}</small>`}${t.doneWhen ? `<small>done when: ${esc(t.doneWhen.join("; "))}</small>` : ""}${t.boundaries ? `<small>don't touch: ${esc(t.boundaries.join("; "))}</small>` : ""}${t.evidence ? "<small>evidence: screenshots</small>" : ""}</div></div>`
   }
   function changesView() {
     const list = withChanges()
@@ -966,7 +1220,9 @@ export function webClient(mdToHtml) {
       live +
       "</dd><dt>Cost</dt><dd>" +
       money(t.costUsd) +
-      "</dd><dt>Tokens</dt><dd>" +
+      "</dd>" +
+      forecastKv(v) +
+      "<dt>Tokens</dt><dd>" +
       count(t.input + t.output) +
       "</dd><dt>Tool calls</dt><dd>" +
       count(t.toolCalls) +
@@ -1025,6 +1281,7 @@ export function webClient(mdToHtml) {
       row("Tool calls", count(a.toolCalls)) +
       row("Tokens", a.tokens ? count(a.tokens) : "") +
       row("Cost", a.cost ? money(a.cost) : "") +
+      (a.context != null ? `<dt>Context</dt><dd>${contextGauge(a.context, true)}</dd>` : "") +
       "</dl>" +
       (a.progress != null ? meter(a.progress) : "") +
       '<div class="acts">' +
@@ -1033,6 +1290,7 @@ export function webClient(mdToHtml) {
         : "") +
       (a.lead || a.status === "exited" ? "" : `<button class="btn sm bad" type="button" data-kill="${esc(a.id)}">Stop ${esc(a.name)}</button>`) +
       "</div></div>" +
+      (a.todos?.length ? `<div class="insp-s">${todoList(a.todos, `todo-i:${a.id}`)}</div>` : "") +
       (a.workspace && (a.workspace.files.length || a.workspace.mode === "worktree")
         ? `<div class="insp-s"><h4>${icon("changes", "xs")} Changes</h4>${workspaceBlock(a, false)}</div>`
         : "")
@@ -1093,7 +1351,13 @@ export function webClient(mdToHtml) {
         ? list
             .map((a) => {
               const line =
-                a.status === "busy" ? a.activity || a.detail || "working" : a.status === "awaiting_approval" ? "needs approval" : a.detail || statusText(a)
+                a.status === "busy"
+                  ? a.activity || a.detail || "working"
+                  : a.question
+                    ? "question"
+                    : a.status === "awaiting_approval"
+                      ? "needs approval"
+                      : a.detail || statusText(a)
               return (
                 '<button type="button" class="agent-link' +
                 (S.route.name === "agent" && S.route.id === a.id ? ' on" aria-current="page' : "") +
@@ -1120,9 +1384,12 @@ export function webClient(mdToHtml) {
     const t = v.totals
     setHTML(
       $("foot"),
-      '<dl class="runline"><dt>Cost</dt><dd>' +
+      `<button class="vswitch" type="button" role="switch" aria-checked="${S.verbose}" data-verbose><span class="track" aria-hidden="true"><i></i></span><span>Show thoughts and full tool output</span></button>` +
+        '<dl class="runline"><dt>Cost</dt><dd>' +
         money(t.costUsd) +
-        "</dd><dt>Tokens</dt><dd>" +
+        "</dd>" +
+        forecastKv(v) +
+        "<dt>Tokens</dt><dd>" +
         count(t.input + t.output) +
         "</dd><dt>Tool calls</dt><dd>" +
         count(t.toolCalls) +
@@ -1240,7 +1507,10 @@ export function webClient(mdToHtml) {
     sidebar()
     setHTML($("bar"), bar())
     setHTML($("tabbar"), tabbar())
-    setHTML($("banner"), S.conn === "offline" ? '<div class="banner"><span class="spin"></span> Lost the connection to Baton — reconnecting…</div>' : "")
+    setHTML(
+      $("banner"),
+      (S.conn === "offline" ? '<div class="banner"><span class="spin"></span> Lost the connection to Baton — reconnecting…</div>' : "") + awayCard(),
+    )
     const a = r.name === "agent" ? agentById(r.id) : r.name === "lead" ? S.view.lead : null
     let items = []
     if (a && S.details) items = [{ k: "details", h: `<div class="card" style="padding:0">${agentDetails(a)}</div>` }]
@@ -1292,6 +1562,18 @@ export function webClient(mdToHtml) {
     const a = r.name === "agent" ? agentById(r.id) : null
     const at = /^@([\w.-]+)/.exec(v)
     const to = v[0] === "/" ? "" : at ? at[1] : a ? a.name : S.view.lead ? "lead" : ""
+    // steer or queue: only a choice while the agent it goes to is working
+    const ta = !to ? null : to === "lead" ? S.view.lead : agentsAll().find((x) => x.name === to) || (a && a.name === to ? a : null)
+    const busy = !!ta && (ta.status === "busy" || ta.status === "awaiting_approval")
+    const dlv = $("dlv")
+    if (dlv) {
+      dlv.hidden = !busy
+      dlv.querySelectorAll("[data-dlv]").forEach((b) => {
+        const on = b.getAttribute("data-dlv") === S.delivery
+        b.classList.toggle("on", on)
+        b.setAttribute("aria-pressed", on ? "true" : "false")
+      })
+    }
     setHTML(
       $("to"),
       v[0] === "/" ? `${icon("cmd", "xs")} <b>command</b>` : to ? `${icon("send", "xs")} to <b>${esc(to)}</b>` : `${icon("send", "xs")} <b>command</b>`,
@@ -1346,8 +1628,8 @@ export function webClient(mdToHtml) {
     }
   }
   function toggle(key, el) {
-    // a group's default (open while it runs) is whatever is on screen
-    const open = S.open.has(key) || (!S.shut.has(key) && key.indexOf("g:") === 0 && !!el?.parentElement?.classList.contains("open"))
+    // whatever is on screen (defaults included: verbose opens everything) is what flips
+    const open = el?.hasAttribute("aria-expanded") ? el.getAttribute("aria-expanded") === "true" : S.open.has(key)
     if (open) {
       S.open.delete(key)
       S.shut.add(key)
@@ -1363,15 +1645,78 @@ export function webClient(mdToHtml) {
   }
   function merge(id) {
     const a = agentById(id)
-    act("/api/merge", { agentId: id }).then((r) => {
-      if (r) toast(`${a ? `${a.name}: ` : ""}merge ${r.status}${r.detail ? ` — ${r.detail}` : ""}`, r.status === "merged" || r.status === "queued" ? "" : "err")
+    dialog({
+      title: `Merge ${esc(a ? a.name : "this agent")}'s changes?`,
+      body: "Its work lands in the project.",
+      ok: "Merge",
+      done: () => {
+        act("/api/merge", { agentId: id, confirm: true }).then((r) => {
+          if (r)
+            toast(`${a ? `${a.name}: ` : ""}merge ${r.status}${r.detail ? ` — ${r.detail}` : ""}`, r.status === "merged" || r.status === "queued" ? "" : "err")
+        })
+      },
     })
   }
-  function submit(text) {
+  /** Settings → paired devices: who can reach this run, and signing them out. */
+  function devices() {
+    api("/api/devices").then(
+      (r) => {
+        const row = (id, name, meta, me) =>
+          `<li class="dev"><span><b>${esc(name)}</b>${me ? ' <span class="dim">· this device</span>' : ""}<br><span class="dim">${meta}</span></span><span>${id === "legacy" ? "" : `<button class="btn ghost sm" type="button" data-dev-rename="${esc(id)}">Rename</button>`}<button class="btn ghost sm" type="button" data-dev-revoke="${esc(id)}">${id === "legacy" ? "Revoke" : "Sign out"}</button></span></li>`
+        const list =
+          r.devices
+            .map((x) =>
+              row(
+                x.id,
+                x.name,
+                `seen ${ago(x.lastSeen) === "now" ? "just now" : `${ago(x.lastSeen)} ago`} · paired ${new Date(x.createdAt).toLocaleDateString()}`,
+                r.current === x.id,
+              ),
+            )
+            .join("") + (r.legacy ? row("legacy", "Legacy link", "a shared key: works for anyone with the old link", r.current === "legacy") : "")
+        dialog({
+          title: "Paired devices",
+          body: `<ul class="devs">${list || '<li class="dim">None yet</li>'}</ul><button class="btn bad sm" type="button" data-dev-revoke="all">Sign out everything</button>`,
+          ok: "Done",
+          cancel: false,
+          done: () => {},
+        })
+        const layer = $("layer")
+        layer.querySelectorAll("[data-dev-revoke]").forEach((b) => {
+          b.onclick = () => {
+            const id = b.dataset.devRevoke
+            const body = id === "all" ? { all: true } : id === "legacy" ? { legacy: true } : { deviceId: id }
+            act("/api/devices/revoke", body, "Signed out").then(() => {
+              if (id === "all" || id === r.current) location.reload()
+              else devices()
+            })
+          }
+        })
+        layer.querySelectorAll("[data-dev-rename]").forEach((b) => {
+          b.onclick = () => {
+            const id = b.dataset.devRename
+            const cur = r.devices.find((x) => x.id === id)
+            dialog({
+              title: "Rename device",
+              label: "Name",
+              input: cur ? cur.name : "",
+              ok: "Rename",
+              done: (v) => {
+                if (v) act("/api/devices/rename", { deviceId: id, name: v }).then(devices)
+                else devices()
+              },
+            })
+          }
+        })
+      },
+      (e) => toast(e.message, "err"),
+    )
+  }
+  function submit(text, delivery) {
     // a message shows up as a pending bubble (then in the conversation): only commands need a toast
     return act(
       "/api/submit",
-      { text: text },
+      delivery && delivery !== "auto" ? { text: text, delivery: delivery } : { text: text },
       (r) => r.output || (r.inputIds?.length ? "" : `Sent to ${r.routedTo?.length ? r.routedTo.join(", ") : "the lead"}`),
     )
   }
@@ -1412,6 +1757,15 @@ export function webClient(mdToHtml) {
       ;(f.v || f.querySelector("[type=submit]")).focus()
     }, 20)
   }
+  function setVerbose(on) {
+    S.verbose = on
+    store.set("verbose", on)
+    // what you opened or closed by hand gives way to the new default
+    S.open.clear()
+    S.shut.clear()
+    store.set("open", [])
+    render()
+  }
   function setAutonomy(mode) {
     const run = () => {
       act("/api/autonomy", { mode: mode }, `Autonomy: ${mode}`)
@@ -1440,10 +1794,60 @@ export function webClient(mdToHtml) {
     })
   }
 
+  // ── while you were away: back after 5+ minutes hidden, a card says what happened meanwhile ──
+  const AWAY_MS = 5 * 60_000
+  function awayCard() {
+    const g = S.away
+    if (!g) return ""
+    const row = (cls, ic, text) => `<li class="${cls}">${icon(ic, "xs")}<span>${esc(text)}</span></li>`
+    const who = (x) => `${x.agent}${x.detail ? `: ${x.detail}` : ""}`
+    const rows = [
+      ...g.merged.map((x) => row("ok", "ok", `${x.agent} merged ${plural(x.files, "file")}`)),
+      ...g.failed.map((x) => row("bad", "alert", `${who(x)}`)),
+      ...g.completed.slice(0, 4).map((x) => row("ok", "ok", who(x))),
+      ...g.reviews.map((x) =>
+        row(x.verdict === "approve" ? "ok" : "bad", "ok", `${x.reviewer} ${x.verdict === "approve" ? "approved" : "asked for changes on"} ${x.agent}`),
+      ),
+      ...(g.questionsWaiting.length ? [row("wait", "inbox", `${plural(g.questionsWaiting.length, "question")} waiting for you`)] : []),
+      ...(g.approvalsWaiting.length ? [row("wait", "inbox", `${plural(g.approvalsWaiting.length, "approval")} waiting for you`)] : []),
+      ...(g.planWaiting ? [row("wait", "inbox", "The plan is waiting for your approval")] : []),
+    ]
+    return (
+      '<section class="away" aria-label="While you were away"><div class="away-h"><b>While you were away</b><span class="faint">' +
+      esc(g.headline) +
+      '</span><span class="grow"></span><button class="btn ghost icon sm" type="button" data-away-close aria-label="Dismiss">' +
+      icon("x", "xs") +
+      "</button></div>" +
+      (rows.length ? `<ul>${rows.slice(0, 8).join("")}</ul>` : "") +
+      "</section>"
+    )
+  }
+  doc.addEventListener("visibilitychange", () => {
+    if (doc.visibilityState === "hidden") {
+      S.hiddenAt = now()
+      return
+    }
+    const since = S.hiddenAt
+    S.hiddenAt = 0
+    if (!since || now() - since < AWAY_MS) return
+    api(`/api/digest?since=${since}`).then(
+      (r) => {
+        if (!r.digest || r.digest.empty) return
+        S.away = r.digest
+        render()
+      },
+      () => {},
+    )
+  })
+
   doc.addEventListener("click", (e) => {
     const t = e.target.closest("button, a, [data-agent], [data-go]")
     if (!t) return
     const d = t.dataset
+    if (t.hasAttribute("data-away-close")) {
+      S.away = null
+      return render()
+    }
     if (d.toggle) return toggle(d.toggle, t)
     if (t.hasAttribute("data-coord")) {
       e.preventDefault()
@@ -1487,6 +1891,8 @@ export function webClient(mdToHtml) {
         $("text").focus()
       })
     }
+    if (d.qsend) return sendAnswers(d.qsend, d.qagent)
+    if (d.qdecline) return postAnswer(d.qdecline, d.qagent, { decline: true }, "Question declined")
     if (d.kill) return stopAgent(d.kill)
     if (d.cmd !== undefined) {
       if (d.cmd) $("text").value = d.cmd
@@ -1495,6 +1901,7 @@ export function webClient(mdToHtml) {
       return $("text").focus()
     }
     if (t.hasAttribute("data-palette")) return palette()
+    if (t.hasAttribute("data-verbose")) return setVerbose(!S.verbose)
     if (t.hasAttribute("data-dismiss-all"))
       return dismiss(
         inbox()
@@ -1591,62 +1998,136 @@ export function webClient(mdToHtml) {
     text.style.height = "auto"
     text.style.height = `${Math.min(text.scrollHeight, 220)}px`
   }
+  /** Commands whose first argument is an agent: complete its name after the space. */
+  const AGENT_ARG = { "/kill": 1, "/interrupt": 1, "/merge": 1, "/review": 1, "/diff": 1, "/sync": 1, "/model": 1, "/rename": 1, "/label": 1 }
+  /** Candidates ranked by fuzzy match against q: [{ c, hits }], best first, ties in input order. */
+  function rank(list, q, key) {
+    return list
+      .map((c, i) => ({ c, i, m: lib.fuzzyMatch(q, key(c)) }))
+      .filter((x) => x.m)
+      .sort((x, y) => y.m.score - x.m.score || x.i - y.i)
+      .map((x) => ({ c: x.c, hits: x.m.positions }))
+  }
+  const agentNames = () => agentsAll().map((a) => ({ n: a.lead ? "lead" : a.name, a }))
+  const agentLine = (a) => `${statusText(a)} · ${a.model || a.adapter}${a.label && !a.lead ? ` · ${a.label}` : ""}`
+  /**
+   * What fits where the cursor is: /commands at the start, an agent after a command that takes
+   * one, @agents and @files anywhere. Each: { label, d, hits (into label), insert }.
+   */
   function suggestions() {
     const v = text.value.slice(0, text.selectionStart)
-    const at = /(^|\s)@([\w.-]*)$/.exec(v)
+    const at = /(^|\s)@([^\s@`]*)$/.exec(v)
     if (at && S.view) {
-      const q = at[2].toLowerCase()
+      const q = at[2]
+      const from = v.length - q.length - 1
+      const list = []
+      // names can't contain "/": a path query only lists files
+      if (q.indexOf("/") < 0)
+        rank([{ n: "all", a: null }].concat(agentNames()), q, (x) => x.n)
+          .slice(0, 6)
+          .forEach((x) => {
+            list.push({ label: `@${x.c.n}`, d: x.c.a ? agentLine(x.c.a) : "everyone working", hits: x.hits.map((h) => h + 1), insert: `@${x.c.n} ` })
+          })
+      if (q.length || !list.length) {
+        const got = S.files.get(q)
+        if (got)
+          got
+            .filter((f) => f.path !== q)
+            .slice(0, Math.max(0, 10 - list.length))
+            .forEach((f) => {
+              list.push({ label: `@${f.path}`, d: "file", hits: f.hits.map((h) => h + 1), insert: `@${f.path} `, file: f.path })
+            })
+        else fetchFiles(q)
+      }
+      return { from, list }
+    }
+    const arg = /^(\/[\w-]+)\s+([\w.-]*)$/.exec(v)
+    if (arg && AGENT_ARG[arg[1]] && S.view) {
       return {
-        from: v.length - at[2].length - 1,
-        list: ["all"]
-          .concat(agentsAll().map((a) => (a.lead ? "lead" : a.name)))
-          .filter((n) => n.toLowerCase().indexOf(q) === 0)
+        from: v.length - arg[2].length,
+        list: rank(
+          agentNames().filter((x) => !x.a.lead),
+          arg[2],
+          (x) => x.n,
+        )
           .slice(0, 8)
-          .map((n) => {
-            const a = agentsAll().find((x) => x.name === n || (n === "lead" && x.lead))
-            return [`@${n}`, n === "all" ? "everyone working" : a ? `${statusText(a)} · ${a.model || a.adapter}` : ""]
-          }),
+          .map((x) => ({ label: x.c.n, d: agentLine(x.c.a), hits: x.hits, insert: `${x.c.n} ` })),
       }
     }
     const sl = /^\/([\w-]*)$/.exec(v)
     if (sl) {
       return {
         from: 0,
-        list: COMMANDS.filter((c) => c[0].indexOf(`/${sl[1]}`) === 0).slice(0, 10),
+        list: rank(COMMANDS, sl[1], (c) => c[0].slice(1))
+          .slice(0, 10)
+          .map((x) => ({ label: x.c[0], d: x.c[1], hits: x.hits.map((h) => h + 1), insert: `${x.c[0]} ` })),
       }
     }
     return null
+  }
+  /** @path completions come from the daemon (git ls-files): fetched once per query, a beat after you stop typing. */
+  let filesTimer = 0
+  function fetchFiles(q) {
+    clearTimeout(filesTimer)
+    filesTimer = setTimeout(() => {
+      if (S.files.has(q)) return
+      api(`/api/files?q=${encodeURIComponent(q)}`).then(
+        (r) => {
+          if (S.files.size > 60) S.files.clear()
+          S.files.set(q, r.files || [])
+          // still the word being typed: show them
+          const cur = /(^|\s)@([^\s@`]*)$/.exec(text.value.slice(0, text.selectionStart))
+          if (cur && cur[2] === q && doc.activeElement === text) showSuggest()
+        },
+        () => {
+          S.files.set(q, [])
+        },
+      )
+    }, 120)
   }
   function showSuggest() {
     const s = suggestions()
     S.sugg = s?.list.length ? { from: s.from, list: s.list, i: 0 } : null
     drawSuggest()
   }
+  /** A label with the characters the query matched in bold. */
+  function marked(label, hits) {
+    const on = new Set(hits || [])
+    let h = ""
+    for (let i = 0; i < label.length; i++) h += on.has(i) ? `<mark>${esc(label[i])}</mark>` : esc(label[i])
+    return h
+  }
   function drawSuggest() {
     const box = $("suggest")
     if (!S.sugg) {
       box.hidden = true
+      text.removeAttribute("aria-activedescendant")
       return
     }
     box.hidden = false
     box.innerHTML = S.sugg.list
       .map(
         (x, i) =>
-          `<div class="sg${i === S.sugg.i ? " on" : ""}" role="option" aria-selected="${i === S.sugg.i}" data-sg="${i}"><b>${esc(x[0])}</b><span>${esc(x[1])}</span></div>`,
+          `<div class="sg${i === S.sugg.i ? " on" : ""}${x.file ? " file" : ""}" id="sg-${i}" role="option" aria-selected="${i === S.sugg.i}" data-sg="${i}"><b title="${esc(x.label)}">${marked(x.label, x.hits)}</b><span>${esc(x.d)}</span></div>`,
       )
       .join("")
+    text.setAttribute("aria-activedescendant", `sg-${S.sugg.i}`)
+    box.querySelector(".sg.on")?.scrollIntoView({ block: "nearest" })
   }
   function accept(i) {
     const s = S.sugg
     if (!s) return
-    const pick = s.list[i][0]
+    const pick = s.list[i]
     const before = text.value.slice(0, s.from)
-    const after = text.value.slice(text.selectionStart)
-    text.value = `${before + pick} ${after.replace(/^\S*/, "")}`
-    const pos = `${before + pick} `.length
+    const after = text.value.slice(text.selectionStart).replace(/^\S*\s?/, "")
+    if (pick.file) S.picked.add(pick.file)
+    text.value = before + pick.insert + after
+    const pos = (before + pick.insert).length
     text.setSelectionRange(pos, pos)
     S.sugg = null
     drawSuggest()
+    grow()
+    target()
     text.focus()
   }
   $("suggest").addEventListener("mousedown", (e) => {
@@ -1655,12 +2136,74 @@ export function webClient(mdToHtml) {
     e.preventDefault()
     accept(Number(el.getAttribute("data-sg")))
   })
+
+  // long pastes: a chip in the message, the full text when it's sent
+  function drawPastes() {
+    // a chip deleted from the text is gone
+    S.pastes = S.pastes.filter((p) => text.value.indexOf(p.label) >= 0)
+    const box = $("pastes")
+    box.hidden = !S.pastes.length
+    setHTML(
+      box,
+      S.pastes
+        .map(
+          (p) =>
+            `<span class="pchip" title="${esc(p.text.slice(0, 600))}">${icon("read", "xs")}<span>${esc(p.label.slice(1, -1))}</span><button type="button" class="x" data-unpaste="${p.n}" aria-label="Remove ${esc(p.label.slice(1, -1))}">${icon("x", "xs")}</button></span>`,
+        )
+        .join(""),
+    )
+  }
+  text.addEventListener("paste", (e) => {
+    const t = e.clipboardData?.getData("text/plain") || ""
+    if (!lib.isLongPaste(t)) return
+    e.preventDefault()
+    const n = ++S.pasteN
+    const label = lib.pasteLabel(n, t)
+    S.pastes.push({ n, text: t, label })
+    const a = text.selectionStart
+    const b = text.selectionEnd
+    const pad = a > 0 && !/\s/.test(text.value[a - 1]) ? " " : ""
+    text.value = `${text.value.slice(0, a)}${pad}${label} ${text.value.slice(b)}`
+    const pos = a + pad.length + label.length + 1
+    text.setSelectionRange(pos, pos)
+    grow()
+    target()
+    drawPastes()
+  })
+  $("pastes").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-unpaste]")
+    if (!b) return
+    const p = S.pastes.find((x) => String(x.n) === b.dataset.unpaste)
+    if (p) text.value = text.value.replace(`${p.label} `, "").replace(p.label, "")
+    drawPastes()
+    grow()
+    text.focus()
+  })
+
   text.addEventListener("input", () => {
     grow()
     showSuggest()
     target()
+    if (S.pastes.length) drawPastes()
     S.hist = -1
   })
+  /** One step through what you sent before on this device (↑ older, ↓ newer, back to your draft). */
+  function recall(dir) {
+    if (dir < 0) {
+      if (S.hist + 1 >= S.sent.length) return false
+      if (S.hist < 0) S.draft = text.value
+      S.hist++
+    } else {
+      if (S.hist < 0) return false
+      S.hist--
+    }
+    text.value = S.hist >= 0 ? S.sent[S.sent.length - 1 - S.hist] : S.draft
+    const end = text.value.length
+    text.setSelectionRange(end, end)
+    grow()
+    target()
+    return true
+  }
   text.addEventListener("keydown", (e) => {
     if (S.sugg) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -1677,21 +2220,28 @@ export function webClient(mdToHtml) {
         return drawSuggest()
       }
     }
-    // earlier messages, like a shell
-    if (e.key === "ArrowUp" && !text.value.slice(0, text.selectionStart).includes("\n") && (S.hist >= 0 || !text.value)) {
-      if (S.hist + 1 < S.sent.length) {
+    // backspace right after a chip takes the whole chip
+    if (e.key === "Backspace" && S.pastes.length && text.selectionStart === text.selectionEnd) {
+      const before = text.value.slice(0, text.selectionStart)
+      const p = S.pastes.find((x) => before.endsWith(x.label) || before.endsWith(`${x.label} `))
+      if (p) {
         e.preventDefault()
-        S.hist++
-        text.value = S.sent[S.sent.length - 1 - S.hist]
+        const cut = before.endsWith(`${p.label} `) ? p.label.length + 1 : p.label.length
+        const at = text.selectionStart - cut
+        text.value = text.value.slice(0, at) + text.value.slice(text.selectionStart)
+        text.setSelectionRange(at, at)
+        drawPastes()
         grow()
+        return
       }
+    }
+    // earlier messages, like a shell: ↑ on the first line, ↓ on the last
+    if (e.key === "ArrowUp" && !e.shiftKey && !text.value.slice(0, text.selectionStart).includes("\n")) {
+      if (recall(-1)) e.preventDefault()
       return
     }
-    if (e.key === "ArrowDown" && S.hist >= 0) {
-      e.preventDefault()
-      S.hist--
-      text.value = S.hist >= 0 ? S.sent[S.sent.length - 1 - S.hist] : ""
-      grow()
+    if (e.key === "ArrowDown" && !e.shiftKey && S.hist >= 0 && !text.value.slice(text.selectionEnd).includes("\n")) {
+      if (recall(1)) e.preventDefault()
       return
     }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !("ontouchstart" in window && window.innerWidth < 820)) {
@@ -1706,22 +2256,55 @@ export function webClient(mdToHtml) {
       drawSuggest()
     }, 120)
   })
+  /**
+   * A message that starts with @name goes to that agent: one that starts with a file you picked
+   * is for the lead, so those mentions are quoted.
+   */
+  function quoteLeadingFiles(t) {
+    let head = ""
+    let rest = t
+    for (let m = /^@(\S+)(\s*)/.exec(rest); m; m = /^@(\S+)(\s*)/.exec(rest)) {
+      const tok = m[1].replace(/[,.;:!?)]+$/, "")
+      if (!S.picked.has(tok)) break
+      head += `\`@${tok}\`${m[0].slice(1 + tok.length)}`
+      rest = rest.slice(m[0].length)
+    }
+    return head + rest
+  }
+  $("dlv")?.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-dlv]")
+    if (!b) return
+    S.delivery = b.getAttribute("data-dlv")
+    target()
+    $("text").focus()
+  })
   $("composer").addEventListener("submit", (e) => {
     e.preventDefault()
-    const t = text.value.trim()
-    if (!t) return
+    const typed = text.value.trim()
+    if (!typed) return
+    const t = quoteLeadingFiles(lib.expandPastes(typed, S.pastes)).trim()
     const a = S.route.name === "agent" ? agentById(S.route.id) : null
     // on an agent's page, plain text goes to that agent
     const send = a && t[0] !== "@" && t[0] !== "/" ? `@${a.name} ${t}` : t
+    // history keeps what you'd want to send again: the full text, not a chip that no longer means anything
     S.sent = S.sent
       .filter((x) => x !== t)
       .concat([t])
       .slice(-50)
-    store.set("sent", S.sent)
+    store.set(
+      "sent",
+      S.sent.map((x) => (x.length > 20000 ? x.slice(0, 20000) : x)),
+    )
     S.hist = -1
+    S.draft = ""
+    S.pastes = []
     text.value = ""
+    drawPastes()
     grow()
-    submit(send)
+    const dlv = $("dlv")
+    submit(send, dlv && !dlv.hidden ? S.delivery : "auto")
+    S.delivery = "auto"
+    target()
     $("scroll").scrollTop = 1e9
   })
 
@@ -1831,6 +2414,15 @@ export function webClient(mdToHtml) {
     ])
     items.push([
       "View",
+      S.verbose ? "Hide thoughts and full tool output" : "Show thoughts and full tool output",
+      "think",
+      () => {
+        setVerbose(!S.verbose)
+      },
+      "verbose: thinking open, every tool call expanded",
+    ])
+    items.push([
+      "View",
       "Expand everything here",
       "chev",
       () => {
@@ -1854,15 +2446,7 @@ export function webClient(mdToHtml) {
       "",
     ])
     items.push(["You", `Change your name (${S.me || "web"})`, "agents", askName, "shown to others watching"])
-    items.push([
-      "You",
-      "Copy this page's link",
-      "link",
-      () => {
-        copy(`${location.origin}/#t=${token}`)
-      },
-      "it carries the access key",
-    ])
+    items.push(["You", "Paired devices", "link", devices, "see who can reach this run, rename or sign them out"])
     // one heading per group, in the order groups first appear
     const groups = []
     items.forEach((x) => {

@@ -2,7 +2,7 @@
 
 import { appendFileSync } from "node:fs"
 import { join } from "node:path"
-import { type AttentionItem, attentionItems, configDir, projectBatonDir, urgentCount } from "@batonsh/kernel"
+import { type AttentionItem, attentionItems, configDir, type FeedItem, projectBatonDir, urgentCount } from "@batonsh/kernel"
 import { FRAME_STYLES, listThemes, loadTheme, matchStyle, STYLES, type StylePrefs } from "@batonsh/themes"
 import { onBlur, onFocus, useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createMemo, Match, onCleanup, Show, Switch } from "solid-js"
@@ -15,20 +15,22 @@ import { CostsOverlay } from "./components/Costs.tsx"
 import { type Cell, computeGrid, Grid } from "./components/Grid.tsx"
 import { HintBar } from "./components/HintBar.tsx"
 import { HistoryOverlay } from "./components/History.tsx"
-import { GuideOverlay, RecipesOverlay, WelcomeOverlay } from "./components/Learn.tsx"
-import { StylePicker, ThemePicker } from "./components/Looks.tsx"
+import { DoctorOverlay, GuideOverlay, InitOverlay, RecipesOverlay, WelcomeOverlay } from "./components/Learn.tsx"
+import { exportThemeFile, StylePicker, ThemePicker } from "./components/Looks.tsx"
 import { Orchestrator } from "./components/Orchestrator.tsx"
-import { CommandPalette, HelpOverlay, Inbox, type PaletteItem, Toasts } from "./components/Overlays.tsx"
+import { CommandPalette, HelpOverlay, Inbox, type PaletteItem, Toasts, TodosOverlay } from "./components/Overlays.tsx"
 import { PeekOverlay } from "./components/Peek.tsx"
 import { RemoteOverlay } from "./components/Remote.tsx"
 import { ReplayBar } from "./components/ReplayBar.tsx"
 import { ScoresOverlay } from "./components/Scores.tsx"
 import { SettingsOverlay } from "./components/Settings.tsx"
 import { StatusBar } from "./components/StatusBar.tsx"
+import { openDigest, openTakeover, openTalk, TeamViews } from "./components/TeamViews.tsx"
 import { ChangesOverlay, DiffOverlay, TasksOverlay } from "./components/Workspace.tsx"
 import { ZoomView } from "./components/ZoomView.tsx"
 import { useUi } from "./context.ts"
-import type { KeyContext } from "./keymap.ts"
+import type { DigestJump } from "./digest.ts"
+import { CHORD_PENDING, type KeyContext } from "./keymap.ts"
 import { loadOnboarding, saveOnboarding } from "./onboarding.ts"
 import type { Prefs } from "./state.ts"
 import { buildSystemTheme } from "./system-theme.ts"
@@ -39,6 +41,16 @@ const LAYOUTS: Prefs["layout"][] = ["grid", "list", "focus", "swarm", "wide"]
 const ICON_MODES: Prefs["icons"][] = ["auto", "unicode", "nerd", "ascii"]
 const BORDERS: Prefs["border"][] = ["rounded", "single", "heavy", "double", "ascii", "none"]
 const STYLE_KEYS = Object.keys(STYLES[0]!.prefs) as (keyof StylePrefs)[]
+
+// TUI-only slash commands (they show up in the completion popup like the others)
+const CHROME_COMMANDS: Record<string, string> = {
+  doctor: "/doctor — check your terminal, agents, logins and config (fix-it keys)",
+  init: "/init — set up this project (baton init), then keep or discard what it wrote",
+  vim: "/vim — vim-style normal / insert modes in the message box (toggle)",
+  verbose: "/verbose — verbose transcripts: thoughts, full tool output (ctrl+o)",
+  todos: "/todos — every agent's todo list (alt+t)",
+}
+for (const [k, v] of Object.entries(CHROME_COMMANDS)) if (!(k in LOCAL_COMMANDS)) LOCAL_COMMANDS[k] = v
 
 export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
   const ui = useUi()
@@ -103,11 +115,12 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
   onCleanup(() => clearInterval(capPoll))
 
   // focus mode is calmer: no hint bar
-  const showHints = () => ui.config.ui.hints && !ui.replay && ui.focusUntil() === undefined
+  const showHints = () => ui.config.ui.hints !== "never" && !ui.replay && ui.focusUntil() === undefined
   const chromeH = () => (showHints() ? 2 : 1) + (ui.replay ? 2 : 0)
 
   const setPref = <K extends keyof Prefs>(k: K, v: Prefs[K]) => {
     ui.setPrefs(k, v as never)
+    ui.notePrefChange(k)
     // tweaking one part of a style turns it into "custom" (or back into the style it matches)
     if (STYLE_KEYS.includes(k as keyof StylePrefs)) ui.setPrefs("style", matchStyle(ui.prefs))
     ui.persistPrefs()
@@ -256,7 +269,7 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
   const jumpTo = (it: AttentionItem) => {
     ui.setZoomed(null)
     if (it.kind === "plan") return ui.setOverlay("tasks")
-    if (it.kind === "approval") return ui.setOverlay("inbox")
+    if (it.kind === "approval" || it.kind === "question") return ui.setOverlay("inbox")
     if (!it.agentId) return ui.toast(it.title)
     const idx = cells()
       .filter((c) => c.kind === "agent")
@@ -296,7 +309,20 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
     }, 0)
   }
 
+  /** Where a "while you were away" jump key leads. */
+  const digestJump = (j: DigestJump) => {
+    // next tick: the jump key must not reach what opens next
+    setTimeout(() => {
+      if (j.kind === "agent") {
+        if (ui.run.agents.has(j.agentId)) ui.setFocus({ kind: "agent", agentId: j.agentId })
+      } else if (j.kind === "questions" || j.kind === "approvals") ui.setOverlay("inbox")
+      else if (j.kind === "plan") ui.setOverlay("tasks")
+      else ui.setOverlay("timeline")
+    }, 0)
+  }
+
   const run = (id: string) => {
+    ui.noteUse(id)
     switch (id) {
       case "app.palette":
         ui.setOverlay("palette")
@@ -353,6 +379,24 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       case "costs.open":
         ui.setOverlay("costs")
         break
+      case "timeline.open":
+        ui.setOverlay("timeline")
+        break
+      case "talk.open":
+        openTalk(ui, ui.focus().kind === "agent" ? focusedAgent()?.agentId : undefined)
+        break
+      case "radar.open":
+        ui.setOverlay("radar")
+        break
+      case "digest.open":
+        void openDigest(ui, Date.now() - 30 * 60_000)
+        break
+      case "pane.takeover": {
+        const a = focusedAgent()
+        if (a && !a.isOrchestrator) openTakeover(ui, a.agentId)
+        else ui.toast("focus a worker's card (tab) to take it over", "warn")
+        break
+      }
       case "history.open":
         ui.setOverlay("history")
         break
@@ -454,7 +498,26 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       case "zoom.copy":
       case "zoom.copyAll":
       case "zoom.save":
+      case "zoom.toggleTool":
+      case "zoom.nextTool":
+      case "zoom.prevTool":
+      case "zoom.expandAll":
         ui.zoomAction()?.(id)
+        break
+      case "input.historySearch":
+      case "input.editor":
+      case "input.stash":
+      case "input.undoClear":
+        // from the palette: the composer runs it (focused first)
+        ui.setFocus({ kind: "input" })
+        ui.composerAction()?.(id)
+        break
+      case "view.verbose":
+        setPref("verbose", !ui.prefs.verbose)
+        ui.toast(ui.prefs.verbose ? "verbose: thoughts and full tool output" : "condensed view")
+        break
+      case "view.todos":
+        ui.setOverlay("todos")
         break
       case "pane.message": {
         const a = focusedAgent()
@@ -478,6 +541,8 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         break
       }
       case "orch.interrupt": {
+        // the composer takes esc first (esc-esc to clear, closing history search, leaving vim insert mode)
+        if (ui.composerAction()?.("input.escape") === true) break
         const o = ui.run.orchestratorId ? ui.run.agents.get(ui.run.orchestratorId) : undefined
         if (ui.input()) {
           ui.setInput("")
@@ -545,7 +610,14 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
     switch (m[1]) {
       case "theme":
         if (!arg) ui.setOverlay("theme")
-        else {
+        else if (arg === "export" || arg.startsWith("export ")) {
+          try {
+            const r = exportThemeFile(ui.rawTheme(), ui.run.projectRoot || process.cwd(), arg.slice(6).trim() || undefined)
+            ui.toast(`theme saved to ${r.path} — edit it, then /theme ${r.name}`)
+          } catch (e) {
+            ui.toast(`couldn't export the theme: ${e instanceof Error ? e.message : String(e)}`, "error")
+          }
+        } else {
           setPref("theme", arg)
           void applyTheme(arg)
         }
@@ -601,6 +673,46 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       case "costs":
         ui.setOverlay("costs")
         break
+      case "timeline":
+        ui.setOverlay("timeline")
+        break
+      case "talk":
+        openTalk(ui, arg || undefined)
+        break
+      case "radar":
+        ui.setOverlay("radar")
+        break
+      case "away":
+        void openDigest(ui, Date.now() - (Number(arg) > 0 ? Number(arg) : 30) * 60_000)
+        break
+      case "takeover": {
+        const a = arg ? ui.run.findAgent(arg) : focusedAgent()
+        if (!a) ui.toast(arg ? `no agent "${arg}"` : "/takeover <agent>", arg ? "error" : "warn")
+        else if (a.isOrchestrator) ui.toast("the lead can't be taken over", "warn")
+        else openTakeover(ui, a.agentId)
+        break
+      }
+      case "fork": {
+        const [first, ...rest] = arg.split(/\s+/).filter(Boolean)
+        const seq = Number(first?.replace(/^#/, ""))
+        const r = ui.replay
+        const at =
+          Number.isFinite(seq) && first
+            ? { runId: ui.run.runId || r?.events[0]?.runId || "", seq }
+            : r
+              ? { runId: r.events[0]?.runId ?? "", seq: r.events[Math.max(0, r.index - 1)]?.seq ?? 0 }
+              : undefined
+        if (!at) {
+          ui.toast("/fork <event#> [agents…] — or press f in a replay at the moment to branch from", "warn")
+          break
+        }
+        const p = { runId: at.runId, seq: at.seq, ...(rest.length ? { agents: rest } : {}) }
+        const go = ui.client ? ui.client.call("run.fork", p) : ui.forkRun?.(p)
+        void call(go, (res) =>
+          ui.toast(`forked at #${at.seq}: ${res.agents.map((x) => `${x.name} (${x.mode === "native" ? "session fork" : "from a summary"})`).join(", ")}`),
+        )
+        break
+      }
       case "history":
       case "resume":
         ui.setOverlay("history")
@@ -634,6 +746,22 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       case "scores":
         ui.setOverlay("scores")
         break
+      case "doctor":
+        ui.setOverlay("doctor")
+        break
+      case "init":
+        ui.setOverlay("init")
+        break
+      case "vim":
+        setPref("vim", arg === "on" ? true : arg === "off" ? false : !ui.prefs.vim)
+        ui.toast(`vim mode ${ui.prefs.vim ? "on: esc for normal mode, i to insert" : "off"}`)
+        break
+      case "verbose":
+        run("view.verbose")
+        break
+      case "todos":
+        run("view.todos")
+        break
       case "quit":
         props.onExit({ shutdown: false })
         break
@@ -644,10 +772,33 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
     return true
   }
 
-  const submit = (text: string) => {
-    if (localCommand(text)) return
+  /** `!!command`: runs in the project root; shown in the orchestrator pane while it runs and after. */
+  const runShell = (text: string) => {
+    const command = text.trim().slice(2).trim()
+    const id = `sh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+    const item: FeedItem = { kind: "tool", id, toolKind: "execute", name: "shell", title: `! ${command}`, status: "in_progress", diffs: [], ts: Date.now() }
+    const update = (patch: Partial<Extract<FeedItem, { kind: "tool" }>>) =>
+      ui.setShellRuns((list) => list.map((x) => (x.id === id && x.kind === "tool" ? { ...x, ...patch } : x)))
+    if (command) ui.setShellRuns((list) => [...list.slice(-49), item])
+    ui.client
+      ?.submit(text)
+      .then((r) => {
+        if (r.shell) update({ status: r.shell.exitCode === 0 ? "completed" : "failed", output: r.shell.output || "(no output)", exitCode: r.shell.exitCode })
+      })
+      .catch((e: unknown) => {
+        const msg = e instanceof Error ? e.message : String(e)
+        update({ status: "failed", output: msg })
+        ui.toast(msg, "error")
+      })
+  }
+
+  const submit = (text: string, opts: { plain?: boolean } = {}) => {
+    const lead = text.trimStart()
+    ui.noteUse(opts.plain ? "input.submit" : lead.startsWith("/") ? "input.slash" : lead.startsWith("@") ? "input.mention" : "input.submit")
+    if (!opts.plain && localCommand(text)) return
+    if (!opts.plain && text.trim().startsWith("!!")) return runShell(text)
     // a message shows up through the daemon's input.pending / input.delivered events (pending until the agent has it)
-    void call(ui.client?.submit(text), (r) => {
+    void call(ui.client?.submit(text, undefined, opts), (r) => {
       if (r.output) ui.toast(r.output)
     })
   }
@@ -679,7 +830,8 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       ui.setCapturing(false)
     }
     if (ui.overlay()) {
-      if (key.ctrl && key.name === "c") ui.setOverlay(null)
+      // in a taken-over CLI, ctrl+c belongs to the CLI (ctrl+] hands back)
+      if (key.ctrl && key.name === "c" && ui.overlay() !== "takeover") ui.setOverlay(null)
       return
     }
     const contexts: KeyContext[] = []
@@ -696,13 +848,44 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       ui.orchScroll.current(key.name === "pageup" ? -1 : 1)
       return
     }
-    const id = ui.keymap.resolve(key, contexts)
-    if (!id) return
-    // while typing, only fire global commands bound to modifier / special keys
-    if (typing && contexts[0] === "input" && id !== "orch.interrupt") {
-      const special = key.ctrl || key.meta || key.option || ["tab", "pageup", "pagedown", "f1", "f2", "escape"].includes(key.name)
-      if (!special) return
+    const special = key.ctrl || key.meta || key.option || ["tab", "pageup", "pagedown", "f1", "f2", "escape"].includes(key.name)
+    // leader chords: the second key of a started chord always belongs to the chord
+    const inChord = ui.keymap.pending !== undefined
+    let id = ui.keymap.resolve(key, contexts)
+    if (inChord) {
+      ui.setChord(undefined)
+      key.preventDefault?.()
+      if (id && id !== CHORD_PENDING) run(id)
+      return
     }
+    if (id === CHORD_PENDING) {
+      // a plain-letter chord start must not eat what you type
+      if (typing && !special) {
+        ui.keymap.cancelChord()
+        return
+      }
+      key.preventDefault?.()
+      const first = ui.keymap.pending
+      ui.setChord(first)
+      setTimeout(() => {
+        if (ui.keymap.pending === undefined && ui.chord() === first) ui.setChord(undefined)
+      }, 1600)
+      return
+    }
+    if (!id) return
+    // input.* keys shadow global ones only while the composer takes them (ctrl+r, ctrl+g, ctrl+s);
+    // a composer that returns false (or none at all) lets the key do its global job
+    if (id.startsWith("input.") && typing) {
+      const act = ui.composerAction()
+      if (act && act(id) !== false) {
+        key.preventDefault?.()
+        return
+      }
+      id = ui.keymap.resolve(key, ["global"])
+      if (!id) return
+    }
+    // while typing, only fire global commands bound to modifier / special keys
+    if (typing && contexts[0] === "input" && id !== "orch.interrupt" && !special) return
     if (id === "app.quit" && !ui.input()) {
       lastCtrlC = Date.now()
       ui.toast("press ctrl+c again to quit and stop all agents · /quit leaves them running")
@@ -848,6 +1031,26 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
             }}
           />
         </Match>
+        <Match when={ui.overlay() === "doctor"}>
+          <DoctorOverlay
+            onClose={() => ui.setOverlay(null)}
+            onFix={(fix) => {
+              if (fix.kind === "copy") ui.toast(`${fix.value} — copied via ${copyText(renderer, fix.value)}`)
+              else if (fix.kind === "init") ui.setOverlay("init")
+              else if (fix.kind === "overlay") ui.setOverlay(fix.value as never)
+              else {
+                ui.setOverlay(null)
+                prefill(fix.value)
+              }
+            }}
+          />
+        </Match>
+        <Match when={ui.overlay() === "init"}>
+          <InitOverlay onClose={() => ui.setOverlay(null)} />
+        </Match>
+        <Match when={ui.overlay() === "todos"}>
+          <TodosOverlay onClose={() => ui.setOverlay(null)} />
+        </Match>
         <Match when={ui.overlay() === "help"}>
           <HelpOverlay onClose={() => ui.setOverlay(null)} />
         </Match>
@@ -928,6 +1131,7 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
           <TasksOverlay onClose={() => ui.setOverlay(null)} onPrefill={prefill} />
         </Match>
       </Switch>
+      <TeamViews onJump={digestJump} />
     </box>
   )
 }

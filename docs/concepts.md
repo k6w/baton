@@ -119,12 +119,16 @@ Some things happen automatically:
 
 **The inbox** (<kbd>ctrl</kbd>+<kbd>a</kbd>) collects everything that needs you:
 - approvals ("codex-1: Bash(rm -rf dist)");
+- questions an agent asks you: a decision only you can make, with options to pick from or your own
+  answer (number keys pick, Enter sends);
 - plans waiting for your OK;
 - agents that got stuck, loop, or ran out of quota;
 - conflicts and finished work.
 
 <kbd>ctrl</kbd>+<kbd>n</kbd> jumps to the next item, and <kbd>ctrl</kbd>+<kbd>y</kbd> approves the
-oldest request. When Baton isn't the focused window, you get a desktop notification.
+oldest request. When Baton isn't the focused window, you get a desktop notification, and
+`ui.notify` decides which workers you hear about: one that asks a question or needs approval
+(`needs-you`, the default), also one that finishes (`needs-you-or-finished`), or none (`off`).
 
 **The autonomy dial** (<kbd>shift</kbd>+<kbd>tab</kbd>) sets how freely *all* agents act:
 
@@ -154,6 +158,10 @@ action = "deny"
 - **The daemon.** Baton runs a small background process per project (`batond`). The screen you
   see is just a window onto it. Quit with <kbd>ctrl</kbd>+<kbd>c</kbd> and your agents keep
   working; run `baton` again to come back. `baton stop` ends everything.
+- **Memory.** A worker idle for `resources.idle_sleep_s` (2 minutes) goes to sleep: its session is
+  closed, its worktree, claims and name stay, and the next message wakes it with its conversation.
+  The lead never sleeps. New workers are refused while free RAM is below `resources.min_free_gib`
+  (1.5 GiB), with a hint about what to do.
 - **History.** Every event is saved, so you can resume, replay or export any run
   (<kbd>ctrl</kbd>+<kbd>r</kbd>, `baton replay`, `baton export`).
 - **Adapters.** Baton talks to each agent through its real programming interface (Codex's app
@@ -166,5 +174,7 @@ action = "deny"
 
 - [Quickstart](quickstart.md): install and the first run, step by step.
 - [Workspaces, reviews & merging](workspaces.md): every option for worktrees and merges.
+- [The terminal app](tui.md): writing messages, reading transcripts, answering questions, history.
+- [Running a team](orchestration.md): review loops, polls, team templates, schedules, forecasts and the HTML report.
 - [Configuration](configuration.md): every setting.
 - [Troubleshooting & FAQ](troubleshooting.md): when something's off.

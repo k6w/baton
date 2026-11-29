@@ -101,6 +101,57 @@ describe("WorkspaceManager", () => {
     expect((await wm.merge("a1")).status).toBe("empty")
   })
 
+  test("revertHunk reverse-applies one hunk in the worktree and keeps the others", async () => {
+    const long = Array.from({ length: 30 }, (_, i) => `line ${i}`)
+    writeFileSync(join(root, "long.txt"), `${long.join("\n")}\n`)
+    await git(root, ["add", "-A"])
+    await git(root, ["commit", "-q", "-m", "long"])
+    const wm = new WorkspaceManager(root, cfg(), "run_x")
+    const ws = await wm.create("a1", "codex-1", "worktree")
+    const edited = [...long]
+    edited[1] = "LINE 1"
+    edited[25] = "LINE 25"
+    writeFileSync(join(ws.path, "long.txt"), `${edited.join("\n")}\n`)
+    const patch = await wm.patch("a1")
+    const { splitPatch } = await import("@batonsh/protocol")
+    const hunks = splitPatch(patch)[0]?.hunks ?? []
+    expect(hunks.length).toBe(2)
+    // a stale view is refused without touching anything
+    await expect(wm.revertHunk("a1", "long.txt", 1, ["-nope", "+nope"])).rejects.toThrow(/diff changed/)
+    const r = await wm.revertHunk("a1", "long.txt", 1, hunks[1]?.lines)
+    expect(r).toEqual({ file: "long.txt", removed: 1, added: 1 })
+    const now = readFileSync(join(ws.path, "long.txt"), "utf8")
+    expect(now).toContain("LINE 1\n")
+    expect(now).toContain("line 25\n")
+    expect(now).not.toContain("LINE 25")
+    expect(ws.files).toEqual([{ path: "long.txt", added: 1, removed: 1 }])
+    await expect(wm.revertHunk("a1", "long.txt", 3)).rejects.toThrow(/no hunk 4/)
+  })
+
+  test("revertHunk works on a file committed with CRLF line endings", async () => {
+    await git(root, ["config", "core.autocrlf", "false"])
+    const long = Array.from({ length: 30 }, (_, i) => `line ${i}`)
+    writeFileSync(join(root, "crlf.txt"), `${long.join("\r\n")}\r\n`)
+    await git(root, ["add", "-A"])
+    await git(root, ["commit", "-q", "-m", "crlf"])
+    const wm = new WorkspaceManager(root, cfg(), "run_crlf")
+    const ws = await wm.create("a1", "codex-1", "worktree")
+    const edited = [...long]
+    edited[1] = "LINE 1"
+    edited[25] = "LINE 25"
+    writeFileSync(join(ws.path, "crlf.txt"), `${edited.join("\r\n")}\r\n`)
+    const { splitPatch } = await import("@batonsh/protocol")
+    const hunks = splitPatch(await wm.patch("a1"))[0]?.hunks ?? []
+    expect(hunks.length).toBe(2)
+    // what the user is shown has no stray carriage returns
+    expect(hunks[1]?.lines.some((l) => l.endsWith("\r"))).toBe(false)
+    await wm.revertHunk("a1", "crlf.txt", 1, hunks[1]?.lines)
+    const now = readFileSync(join(ws.path, "crlf.txt"), "utf8")
+    expect(now).toContain("LINE 1\r\n")
+    expect(now).toContain("line 25\r\n")
+    expect(now).not.toContain("LINE 25")
+  })
+
   test("merge never misses a same-size edit whose mtime was restored (stat data looks clean)", async () => {
     const wm = new WorkspaceManager(root, cfg({ merge: "working-tree" }), "run_mtime")
     const ws = await wm.create("a1", "codex-1", "worktree")

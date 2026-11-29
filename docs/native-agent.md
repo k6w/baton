@@ -120,9 +120,14 @@ agent is running (`setApproval`) applies from the agent's next action.
 | `glob` | search | skips `node_modules`, `.git` and build directories |
 | `grep` | search | uses `rg` if it is installed (respects `.gitignore`), otherwise a JS fallback |
 | `write_file` | edit | creates parent directories; emits a diff |
-| `edit_file` | edit | exact string replacement; must match exactly once unless `replace_all`; emits a diff |
+| `edit_file` | edit | exact string replacement; must match exactly once unless `replace_all`; emits a diff. A miss that only differs in whitespace says so |
+| `multi_edit` | edit | several `edit_file`-style edits to one file, applied in order; all or nothing (one failed edit writes nothing); one diff |
 | `run_command` | execute | `bash -lc` in the workspace root, no stdin, timeout (default 120 s), capped output, live terminal updates; on timeout or interrupt the whole process group is killed; sandboxed (see below) |
 | `web_fetch` | fetch | GET an http(s) URL; see below |
+| `web_search` | search | see below |
+| `todo_write` | think | the agent's todo list, sent whole each time; emitted as `plan.updated`, so the agent's card shows progress and the list. Never asks |
+| `ask_user` | other | 1–4 multiple-choice questions, emitted as `question.requested`; see below |
+| `load_skill` | read | a skill's instructions or one of its files; see Skills |
 
 Every path is confined to the agent's working directory. Paths are resolved through symlinks, including dangling
 ones, before the check, and anything outside the working directory is refused.
@@ -176,6 +181,14 @@ DNS rebinding is covered:
 - Plain-`http` requests connect to the exact address that passed the check, with the original `Host` header kept.
 - `https` needs no pinning, because a rebound name can't present a valid certificate for the internal service.
 
+### `ask_user`
+
+Sends `question.requested` (each question has a short header and 2–4 options; the user can always type their own
+answer) and waits for `answerQuestion`. The answers go back to the model as `Q: … / A: …`. It is never decided by
+the approval mode or "always allow": only the user answers. A declined question tells the model not to ask again.
+An interrupt cancels an open question and emits `question.answered` with `by: "cancelled"`. The prompt tells the
+model to ask only about decisions that are really the user's.
+
 ### `web_search`
 
 Returns titles, URLs and snippets for a query (6 by default, up to 15). The engine depends on which key is set:
@@ -194,6 +207,21 @@ result. OpenAI-compatible providers get it as a user message right after the too
 messages are text only. Images over 5 MB, and any image when the model has no vision, are replaced by a short text
 note. Prompts themselves (`PromptInput`) are text only.
 
+## Skills
+
+Skills are SKILL.md folders with know-how for one kind of work: the built-in ones (`debugging`, `test-driven`,
+`code-review`, `planning`, …), the project's `.baton/skills/` and `.claude/skills/`, and `~/.config/baton/skills/`.
+The system prompt lists them by name and description. Skills in `options.skills` (a list of names) are listed first,
+as assigned ones to load before starting. The model reads one with `load_skill(name)`, and a reference file with
+`load_skill(name, file)` or `load_skill("name/file")`.
+
+- **On Baton's bus**, the bus's own `load_skill` is used instead of the built-in one. It is the same catalog, it
+  honours `[skills]` and `[features]`, and the daemon logs each load. The skills a role or `spawn_agent(skills)`
+  assigns are listed by the daemon in the agent's instructions. If the bus is connected but offers no `load_skill`
+  (skills are switched off in `[features]`), the agent gets no skills at all.
+- **Without a bus** (or if it could not be reached), the agent reads the catalog itself. `options.skills = false`
+  turns skills off.
+
 ## MCP and the bus
 
 Every server in the session's `mcpServers` list is connected over Streamable HTTP with its headers. Baton's own bus
@@ -207,6 +235,9 @@ the system prompt. The clients are closed when the agent exits.
 | Option | Default | |
 |---|---|---|
 | `maxSteps` | `40` | model steps per turn; the turn then ends with `stopReason = "max_steps"` |
+| `maxRetries` | `4` | retries of a failed model request (rate limit, overload, 5xx, dropped connection) |
+| `retryBaseMs`, `retryMaxDelayMs` | `1000`, `60000` | first backoff step (doubles each retry, ±25 % jitter) and the longest single wait |
+| `skills` | — | skill names to list as assigned, or `false` for no skills |
 | `contextTokens` | the model's context window from models.dev, else a built-in table, else `128000` | the context window used for compaction |
 | `compactThreshold` | `0.75` | compact when the prompt reaches this share of `contextTokens` |
 | `compactKeepMessages` | `8` | recent messages kept verbatim when compacting |
@@ -227,7 +258,25 @@ the system prompt. The clients are closed when the agent exits.
 ## Behaviour
 
 - **Streaming:** text and reasoning arrive as `message.delta` events (reasoning has role `thought`). Usage is reported
-  after every model step as cumulative `usage.updated`. `cachedInput` counts prompt-cache reads.
+  after every model step as cumulative `usage.updated`. `cachedInput` counts prompt-cache reads. `contextTokens` is
+  what the context window holds now (the last step's prompt plus its output, or an estimate right after a
+  compaction), and `contextLimit` is the window size used for compaction. The compaction call's own prompt does not
+  count as context.
+- **Retries:** the agent retries a failed model request itself (the AI SDK's retries are off), but only if nothing
+  of that step reached the user yet. It retries rate limits (429), overload (529) and other 5xx errors, 408/409, and
+  dropped connections, after `Retry-After` / `retry-after-ms` when the provider sends one, else with exponential
+  backoff. It shows a `(provider error: HTTP 429; retrying in 2s)` thought and logs a warning. An interrupt ends the
+  wait at once.
+- **Quota and key errors:** quota and credit errors are not retried: 402, `insufficient_quota`, "exceeded your current
+  quota", "credit balance is too low", billing errors. The turn ends with an `error` whose message starts with
+  `<provider> usage limit reached`, so the daemon marks the agent out of quota. A 401 ends the turn with
+  `<provider> rejected the API key (HTTP 401 unauthorized)`, so the daemon shows its login hint.
+- **Prompt:** the built-in system prompt covers the coding loop: read before editing, run independent reads in
+  parallel, make minimal diffs in the file's style, verify with the project's tests or type checker, use a todo list
+  for multi-step work, and end with a short report (what changed, how it was verified, what is left). On Baton's bus
+  it adds team rules, naming only the bus tools that are there: `claim_files` before editing, `send_message` before
+  touching another agent's files, `report_progress` at milestones, no commits unless told to, `$PORT` for servers.
+  The role, Baton's instructions and `systemPrompt` follow it.
 - **Pricing and models:** prices (input, output, cache read, cache write per million tokens) and context windows come
   from the [models.dev](https://models.dev) catalogue. It is fetched at most once a day (5 s timeout) in the background
   into `<stateDir>/models-dev.json`, as a slim copy of the fields Baton uses. A start never waits for it: the agent
@@ -245,7 +294,8 @@ the system prompt. The clients are closed when the agent exits.
   sees the tool calls, not their output). The summary call's tokens count towards usage. The agent logs
   `orch.note: context compacted …` and emits a `(context compacted)` thought. If the summary call fails, it falls back
   to trimming: old tool outputs are replaced with a stub, then the oldest exchanges are dropped. It only tries again
-  after the context grows by another 10 %. Character-based trimming at the full window size also stays on as a last
+  after the context grows by another 10 % (having nothing old enough to summarise yet does not count as a
+  failure). Character-based trimming at the full window size also stays on as a last
   guard.
 - **Steering:** a steer message waits until the current model step or tool finishes. It is then added as a user
   message before the next model call. If it arrives while the model is writing its final answer, the agent takes one
@@ -257,17 +307,20 @@ the system prompt. The clients are closed when the agent exits.
 - **Sessions, resume and fork:** after every turn and on close, the conversation is saved to
   `<stateDir>/native-sessions/<sessionId>.json`. The file is written atomically with mode `0600`, and the directory
   is `0700`. It holds the messages, the model, the provider id and kind, and the working directory, never API keys,
-  headers or base URLs. `resumeId` therefore works across daemon restarts. A resumed session keeps its model unless
+  headers or base URLs. It also holds the latest todo list (re-sent as `plan.updated` on resume) and the usage
+  totals (a resumed session keeps counting from them; a fork starts at zero). `resumeId` therefore works across
+  daemon restarts. A resumed session keeps its model unless
   the agent config pins one. `options.fork = true` together with a `resumeId` copies that conversation into a new
   session id and leaves the original untouched. Sessions not updated for 30 days are deleted (checked at most once a
   day). An unknown `resumeId` starts a fresh conversation and logs a warning.
 
 ## Known gaps
 
-- No web search tool and no sub-agents. Delegation goes through the bus (`spawn_agent`, `send_message`).
+- No sub-agents of its own. Delegation goes through the bus (`spawn_agent`, `send_message`).
 - Prompts cannot carry images (`PromptInput` is text only). The model sees images only through `read_file`.
-- On Linux without `bwrap`, and on other platforms, `run_command` is not sandboxed. The sandbox restricts writes and,
-  optionally, network access. It does not restrict reads.
-- `web_fetch`'s private-address guard does not cover DNS rebinding.
+- On Linux without `bwrap`, `firejail` or `landrun`, and on Windows, `run_command` is not sandboxed (except with
+  `sandbox = "container"`). The sandbox restricts writes and, optionally, network access. It does not restrict reads.
 - Before the first reported usage (for example right after a resume or a compaction), the prompt size is estimated
   from characters.
+- A provider error after part of a step was already streamed is not retried. The turn ends with the error, and the
+  next prompt continues from what was kept.

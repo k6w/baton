@@ -4,12 +4,14 @@
  * the per-agent token in the URL path is the caller's identity.
  */
 
-import { addNote, formatAgentLoad, formatCost, readSkill, roleFor, searchNotes } from "@batonsh/kernel"
+import { addNote, formatAgentLoad, formatCost, readSkill, readSkillFile, roleFor, searchNotes, suggestSkills } from "@batonsh/kernel"
 import { BATON_VERSION } from "@batonsh/protocol"
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js"
 import { z } from "zod"
 import { hostAllowed, misdirected } from "./host-guard.ts"
+import { formatPoll, getPoll, startPoll } from "./poll.ts"
+import { listReports, readReport, saveReport } from "./reports.ts"
 import type { AgentRuntime, Runtime } from "./runtime.ts"
 import { pickForTask } from "./scores.ts"
 
@@ -276,6 +278,35 @@ export function buildMcpServer(rt: Runtime, caller: AgentRuntime, signal?: Abort
     (a) => guard(() => ok(`review submitted for ${rt.collab.submitReview(me, a.verdict, a.notes).author}`)),
   )
 
+  server.registerTool(
+    "submit_report",
+    {
+      description:
+        "Hand back a long report (findings, audit, research, review notes) as markdown. Baton stores it and links it in your result, so nothing is cut off — use it instead of writing a file (read-only agents can't) or pasting pages into your final answer.",
+      inputSchema: {
+        title: z.string().describe("Short title, e.g. 'Auth security audit'"),
+        markdown: z.string().describe("The full report in markdown"),
+      },
+    },
+    (a) =>
+      guard(() => {
+        const r = saveReport(rt.projectRoot, rt.runId, caller.info.name, a.title, a.markdown)
+        if (caller.resultTo.size) caller.reports = [...(caller.reports ?? []), r]
+        else {
+          // nobody is waiting for a result from this agent: tell whoever it works for now
+          const target = caller.info.parentId ?? rt.orchestrator()?.info.agentId
+          if (target && target !== me)
+            rt.send({
+              from: me,
+              to: target,
+              kind: "chat",
+              body: `${caller.info.name} submitted a report "${r.title}" (${r.bytes} bytes): read_report("${r.id}")`,
+            })
+        }
+        return ok(`report stored as "${r.id}" (${r.bytes} bytes) — it is linked in your result; finish with a short summary`)
+      }),
+  )
+
   // ───────────── skills and team notes (every agent; each can be switched off in [features]) ─────────────
   const f = rt.config.features
   if (f.skills) {
@@ -293,13 +324,25 @@ export function buildMcpServer(rt: Runtime, caller: AgentRuntime, signal?: Abort
     server.registerTool(
       "load_skill",
       {
-        description: "Load a skill's full instructions (and the list of files it comes with). Use it before the part of the work the skill covers.",
-        inputSchema: { name: z.string() },
+        description:
+          "Load a skill's full instructions (and the list of files it comes with). Use it before the part of the work the skill covers. Pass `file` to read one of those files.",
+        inputSchema: {
+          name: z.string(),
+          file: z.string().optional().describe("One of the skill's files, e.g. references/mocking.md (omit for SKILL.md)"),
+        },
       },
       (a) =>
         guard(() => {
-          const skill = rt.skills().get(a.name.toLowerCase())
-          if (!skill) return fail(`no skill "${a.name}" (list_skills shows them)`)
+          // "<skill>/<file>" in name is an alias for (name, file)
+          const slash = a.file ? -1 : a.name.indexOf("/")
+          const name = slash > 0 ? a.name.slice(0, slash) : a.name
+          const file = slash > 0 ? a.name.slice(slash + 1) : a.file
+          const skill = rt.skills().get(name.toLowerCase())
+          if (!skill) return fail(`no skill "${name}" (list_skills shows them)`)
+          if (file) {
+            const text = readSkillFile(skill, file)
+            return text === undefined ? fail(`skill "${skill.name}" has no file "${file}" (load_skill("${skill.name}") lists them)`) : ok(text)
+          }
           rt.emit({ type: "log", data: { level: "info", message: `[${caller.info.name}] loaded skill ${skill.name}` } }, me)
           return ok(readSkill(skill))
         }),
@@ -380,6 +423,12 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
             .enum(["worktree", "shared"])
             .optional()
             .describe("worktree (default): own git worktree, merge later · shared: edit the project directly"),
+          review: z
+            .boolean()
+            .optional()
+            .describe(
+              "Auto-review loop: a reviewer (another vendor/model) checks its result, changes go back to it until approved; you get one result with the verdict history",
+            ),
         },
       },
       (a) =>
@@ -418,11 +467,21 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
               taskId: a.task_id,
               tier: a.tier,
               isolation: a.isolation,
+              ...(a.review !== undefined ? { review: a.review } : {}),
             })
             names.push(info.name)
           }
           const roleNote = a.role && !rt.roles().has(a.role.toLowerCase()) ? ` (note: no role "${a.role}" is defined; list_roles shows them)` : ""
-          return ok(`spawned: ${names.join(", ")}${a.task ? " (task dispatched)" : ""}${roleNote}`)
+          // no skills given (directly or through the role): point the lead at the ones that fit the task
+          const roleSkills = a.role ? rt.roles().get(a.role.toLowerCase())?.skills : undefined
+          const fit =
+            f.skills && !a.skills?.length && !roleSkills?.length
+              ? suggestSkills([a.label, a.task, a.instructions].filter(Boolean).join("\n"), rt.skills().values())
+              : []
+          const skillNote = fit.length
+            ? `\nskills that may fit (pass skills: next time, or tell the worker to load_skill them): ${fit.map((x) => x.name).join(", ")}`
+            : ""
+          return ok(`spawned: ${names.join(", ")}${a.task ? " (task dispatched)" : ""}${roleNote}${skillNote}`)
         }),
     )
   }
@@ -449,6 +508,48 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
       )
 
     server.registerTool(
+      "poll_team",
+      {
+        description:
+          "Ask several agents the same read-only question and get their answers side by side — for decisions (which approach, is it safe to ship, what's the root cause), not code. Default: every live worker; fresh: n starts n read-only agents just for the poll (adapters: which ones, round-robin) and stops them after. They answer in their next turn with edits refused. If it returns before everyone answered, call it again with poll_id.",
+        inputSchema: {
+          question: z.string().optional(),
+          agents: z.array(z.string()).optional().describe("who to ask (default: every live worker)"),
+          fresh: z.number().int().min(1).max(8).optional().describe("start this many fresh read-only agents for the poll instead"),
+          adapters: z.array(z.string()).optional().describe('adapters for fresh agents (e.g. ["claude", "codex"])'),
+          timeout_s: z.number().min(10).max(1800).optional(),
+          poll_id: z.string().optional().describe("pick up a poll started earlier"),
+        },
+      },
+      (a, extra) =>
+        guard(async () => {
+          const timeoutMs = (a.timeout_s ?? 300) * 1000
+          let poll = a.poll_id ? getPoll(rt, a.poll_id) : undefined
+          if (a.poll_id && !poll) return fail(`no poll ${a.poll_id} (polls are kept 30 minutes after they finish)`)
+          if (!poll) {
+            if (!a.question?.trim()) return fail("question is required")
+            poll = await startPoll(rt, { question: a.question, agents: a.agents, fresh: a.fresh, adapters: a.adapters, from: me, timeoutMs })
+          }
+          const holdMs = holdFor(caller.info.adapter, extra?._meta?.progressToken, timeoutMs)
+          const stop = keepAlive(extra, timeoutMs, (el) => `poll: waiting ${secs(el)}s for answers`)
+          let timer: ReturnType<typeof setTimeout> | undefined
+          const res = await Promise.race([
+            poll.done,
+            new Promise<undefined>((r) => {
+              timer = setTimeout(() => r(undefined), holdMs)
+            }),
+          ]).finally(() => {
+            clearTimeout(timer)
+            stop()
+          })
+          if (res) return ok(formatPoll(res))
+          const snap = poll.snapshot()
+          const waiting = snap.answers.filter((x) => x.text === "still thinking").map((x) => x.agent)
+          return ok(`${formatPoll(snap)}\n\n(still waiting for ${waiting.join(", ")} — call poll_team with poll_id "${poll.pollId}" to keep waiting)`)
+        }),
+    )
+
+    server.registerTool(
       "pick_agent",
       {
         description:
@@ -461,8 +562,14 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
           const lines = picks.map((p, i) => `${i + 1}. ${p.adapter}${p.model ? ` (${p.model})` : ""} — ${p.why}`)
           const role = roleFor(a.task)
           const roleLine = role && rt.roles().has(role) ? ` · suggested role: ${role}` : ""
+          // skills that fit the task (marked when the suggested role already brings them)
+          const roleSkills = new Set(role ? (rt.roles().get(role)?.skills ?? []) : [])
+          const fit = f.skills ? suggestSkills(a.task, rt.skills().values()) : []
+          const skillLine = fit.length
+            ? `\nsuggested skills (spawn_agent skills:): ${fit.map((x) => `${x.name}${roleSkills.has(x.name) ? ` (comes with role ${role})` : ""} — ${x.description}`).join("; ")}`
+            : ""
           return ok(
-            `task kind: ${kind} · suggested tier: ${picks[0]?.tier ?? "medium"}${roleLine}\n${lines.join("\n")}\nPrefer a different vendor than the author for reviews.`,
+            `task kind: ${kind} · suggested tier: ${picks[0]?.tier ?? "medium"}${roleLine}${skillLine}\n${lines.join("\n")}\nPrefer a different vendor than the author for reviews.`,
           )
         }),
     )
@@ -589,6 +696,12 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
                 deps: z.array(z.string()).optional(),
                 files: z.array(z.string()).optional(),
                 acceptance: z.string().optional(),
+                boundaries: z.array(z.string()).optional().describe('What the worker must not touch, e.g. "don\'t change src/api"'),
+                done_when: z.array(z.string()).optional().describe("Plain-language conditions that make the task done"),
+                evidence: z
+                  .enum(["screenshots", "none"])
+                  .optional()
+                  .describe("screenshots: the worker's result must list screenshot paths proving the UI works"),
               }),
             )
             .min(1),
@@ -599,6 +712,30 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
           const r = await rt.whileBlocked(me, () => rt.collab.plan(a.tasks, undefined, signal))
           if (!r.approved) return fail(`plan rejected by the user${r.notes ? `: ${r.notes}` : ""} — revise it`)
           return ok(`plan recorded (${r.ids.join(", ")})${r.notes ? `; user notes: ${r.notes}` : ""}`)
+        }),
+    )
+
+    server.registerTool(
+      "read_report",
+      {
+        description:
+          "Read a report a worker handed back with submit_report (its result names the id). Without an id: the reports of this run. Long reports come in pages: pass the returned next offset.",
+        inputSchema: {
+          id: z.string().optional(),
+          offset: z.number().int().min(0).optional(),
+          max_bytes: z.number().int().min(1000).max(100_000).optional().describe("page size (default 30000)"),
+        },
+      },
+      (a) =>
+        guard(() => {
+          if (!a.id) {
+            const ids = listReports(rt.projectRoot, rt.runId)
+            return ok(ids.length ? ids.map((x) => `- ${x}`).join("\n") : "(no reports in this run)")
+          }
+          const text = readReport(rt.projectRoot, rt.runId, a.id)
+          if (text === undefined) return fail(`no report "${a.id}" (read_report() lists them)`)
+          const { page, next, total } = pageText(text, a.offset ?? 0, a.max_bytes ?? 30_000)
+          return ok(next === undefined ? page : `${page}\n[bytes ${a.offset ?? 0}–${next} of ${total} — call read_report again with offset: ${next}]`)
         }),
     )
 

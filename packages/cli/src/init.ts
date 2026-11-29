@@ -11,7 +11,7 @@ import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { AdapterRegistry } from "@batonsh/daemon"
-import { gitInfo, loadConfig, projectPaths } from "@batonsh/kernel"
+import { ensureBatonGitignore, gitInfo, loadConfig, projectPaths } from "@batonsh/kernel"
 import { type DetectResult, runCapture } from "@batonsh/protocol"
 import { c } from "./style.ts"
 
@@ -267,8 +267,7 @@ export async function initProject(opts: InitOptions): Promise<{ created: string[
   // 5. config
   const paths = projectPaths(root)
   mkdirSync(paths.dir, { recursive: true })
-  const gi = join(paths.dir, ".gitignore")
-  if (!existsSync(gi)) writeFileSync(gi, "run/\nstate.db*\nworktrees/\nshots/\nconfig.local.toml\n")
+  ensureBatonGitignore(root, { create: true })
   if (!existsSync(paths.config)) {
     // the one opt-in feature: it writes a file into the project, so ask
     const notes =

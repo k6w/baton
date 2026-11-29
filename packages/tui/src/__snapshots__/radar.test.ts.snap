@@ -1,0 +1,12 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`tree: dirs first, single-child chains joined, worst heat bubbles up, collapse 1`] = `
+[
+  "src/ overlap a1,a2",
+  "  api/ overlap a1,a2",
+  "    login.ts owned a2",
+  "    routes.ts overlap a1,a2",
+  "  login/ owned a1",
+  "    form.tsx owned a1",
+]
+`;

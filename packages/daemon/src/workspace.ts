@@ -14,7 +14,7 @@ import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, rmdirSync, rmSy
 import { basename, dirname, join, resolve } from "node:path"
 import type { BatonConfig } from "@batonsh/kernel"
 import { stateDir } from "@batonsh/kernel"
-import { runCapture, shellCommand } from "@batonsh/protocol"
+import { hunkPatch, runCapture, shellCommand, splitPatch } from "@batonsh/protocol"
 import {
   applyPatch,
   branchExists,
@@ -66,9 +66,29 @@ export interface Workspace {
   ports?: number[]
 }
 
+/** What undoing a merge needs: the project before and after it, the agent's base before it, the commit it landed as. */
+export interface UndoRecord {
+  before: string
+  after: string
+  prevBase?: string
+  landed?: string
+}
+
+/** A landed merge that can still be undone. */
+export interface UndoEntry extends UndoRecord {
+  agentId: string
+  agentName: string
+  files: FileStat[]
+}
+
+/** Undo pins kept per project (older merges can no longer be undone). */
+export const UNDO_KEEP = 20
+
 export interface MergeOutcome {
   status: "merged" | "failed" | "conflict" | "empty"
   commit?: string
+  /** Set when merged: what an undo needs (record it so the undo survives a restart). */
+  undo?: UndoRecord
   files: FileStat[]
   detail?: string
   conflicts?: string[]
@@ -97,7 +117,7 @@ export class WorkspaceManager {
   readonly byAgent = new Map<string, Workspace>()
   private queue: Promise<unknown> = Promise.resolve()
   /** Landed merges, newest last (for undo). */
-  private history: { agentId: string; agentName: string; before: string; after: string; prevBase?: string; files: FileStat[]; landed?: string }[] = []
+  private history: UndoEntry[] = []
   private repo: boolean | undefined
   private loc: { prefix: string; top: string } | undefined
 
@@ -105,7 +125,17 @@ export class WorkspaceManager {
     readonly projectRoot: string,
     private cfg: Cfg,
     private runId: string,
+    private readonly undoKeep = UNDO_KEEP,
   ) {}
+
+  /** Worktree paths and branches this run's agents hold (adopted ones from a resumed run included): gc keeps off them. */
+  inUse(): { paths: string[]; branches: string[] } {
+    const ws = [...this.byAgent.values()].filter((w) => w.mode === "worktree")
+    return {
+      paths: ws.flatMap((w) => [w.root ?? w.path, w.path]),
+      branches: ws.flatMap((w) => (w.branch ? [w.branch] : [])),
+    }
+  }
 
   private allocatePorts(): number[] {
     if (this.cfg.ports <= 0) return []
@@ -312,6 +342,34 @@ export class WorkspaceManager {
     return diffPatch(ws.path, ws.base, ws.snapshot, paths, true)
   }
 
+  /**
+   * Reject one hunk of the agent's changes: reverse-apply it in the agent's worktree (working
+   * tree only). `expect` is the hunk body the user was shown; when the diff has moved on since,
+   * nothing is touched and an error says so.
+   */
+  async revertHunk(agentId: string, file: string, hunkIndex: number, expect?: string[]): Promise<{ file: string; removed: number; added: number }> {
+    const ws = await this.refresh(agentId, { exact: true })
+    if (ws?.mode !== "worktree" || !ws.base || !ws.snapshot) throw new Error("no workspace for that agent")
+    const rel = await diffPatch(ws.path, ws.base, ws.snapshot, [file], true)
+    const shown = splitPatch(rel).find((f) => f.path === file)
+    if (!shown) throw new Error(`no changes to ${file}`)
+    const hunk = shown.hunks[hunkIndex]
+    if (!hunk) throw new Error(`no hunk ${hunkIndex + 1} in ${file}`)
+    if (expect && expect.join("\n") !== hunk.lines.join("\n")) throw new Error("the diff changed since you opened it — reopen it and try again")
+    // the applicable patch has paths relative to the repository top: apply it there
+    const top = splitPatch(await diffPatch(ws.path, ws.base, ws.snapshot, [file]))[0]
+    const one = top && hunkPatch(top, hunkIndex)
+    if (!one) throw new Error(`no hunk ${hunkIndex + 1} in ${file}`)
+    const r = await git(ws.root ?? ws.path, ["apply", "-R", "--whitespace=nowarn", "-"], { input: one, allowFail: true })
+    if (r.code !== 0) throw new Error(`could not revert the hunk: ${r.stderr.trim() || r.stdout.trim()}`)
+    await this.refresh(agentId)
+    return {
+      file,
+      removed: hunk.lines.filter((l) => l[0] === "+").length,
+      added: hunk.lines.filter((l) => l[0] === "-").length,
+    }
+  }
+
   /** Queue a merge of the agent's changes into the project working tree. */
   merge(agentId: string, opts: MergeOptions = {}): Promise<MergeOutcome> {
     const run = async (): Promise<MergeOutcome> => {
@@ -382,8 +440,11 @@ export class WorkspaceManager {
           })
       }
       const files = ws.files
-      const afterCommit = await commitTree(this.projectRoot, merged.tree, [current], `baton merged ${ws.agentName}`)
-      this.history.push({ agentId, agentName: ws.agentName, before: current, after: afterCommit, prevBase: ws.base, files, landed })
+      // the merge time (ms) rides in the subject: pruning orders merges by it (commit dates have 1 s resolution)
+      const afterCommit = await commitTree(this.projectRoot, merged.tree, [current], `baton merged ${ws.agentName} at ${Date.now()}`)
+      const undo: UndoRecord = { before: current, after: afterCommit, prevBase: ws.base, ...(landed ? { landed } : {}) }
+      this.history.push({ agentId, agentName: ws.agentName, files, ...undo })
+      await this.pinUndo(undo)
       ws.base = work
       await this.pin(ws)
       ws.files = []
@@ -394,6 +455,7 @@ export class WorkspaceManager {
         status: "merged",
         commit: landed ?? commit,
         files,
+        undo,
         ...(note
           ? { detail: note }
           : this.cfg.merge === "commit" && !landed
@@ -431,7 +493,7 @@ export class WorkspaceManager {
    * Undo the most recent merge (optionally: the most recent of one agent). Three-way, so edits
    * made after the merge are kept. The agent's changes become unmerged again in its worktree.
    */
-  undoMerge(agentId?: string): Promise<{ ok: boolean; agentName?: string; files: string[]; detail?: string }> {
+  undoMerge(agentId?: string): Promise<{ ok: boolean; agentName?: string; files: string[]; detail?: string; after?: string }> {
     const run = async () => {
       const idx = agentId ? this.history.map((h) => h.agentId).lastIndexOf(agentId) : this.history.length - 1
       const h = this.history[idx]
@@ -449,6 +511,7 @@ export class WorkspaceManager {
       const applied = await applyPatch(top, await diffPatch(this.projectRoot, now, r.tree))
       if (applied.code !== 0) return { ok: false, agentName: h.agentName, files: [], detail: applied.stderr.trim() }
       this.history.splice(idx, 1)
+      await this.unpinUndo(h.after)
       // the merge landed as a commit that is still the branch tip: take it back off the branch
       if (h.landed && (await headCommit(this.projectRoot)) === h.landed) {
         const parent = (await git(top, ["rev-parse", `${h.landed}^`])).stdout.trim()
@@ -462,11 +525,97 @@ export class WorkspaceManager {
         ws.merged = false
         await this.pin(ws)
       }
-      return { ok: true, agentName: h.agentName, files: h.files.map((f) => f.path) }
+      return { ok: true, agentName: h.agentName, files: h.files.map((f) => f.path), after: h.after }
     }
     const p = this.queue.then(run, run)
     this.queue = p.catch(() => {})
     return p
+  }
+
+  /** The merges that can be undone, oldest first. */
+  undoable(): readonly UndoEntry[] {
+    return this.history
+  }
+
+  /**
+   * Put merges recorded by an earlier daemon back on the undo list (resume), oldest first, before
+   * any made since. Entries whose commits git no longer has are dropped.
+   */
+  async restoreUndo(entries: UndoEntry[]): Promise<number> {
+    const known = new Set(this.history.map((h) => h.after))
+    const ok: UndoEntry[] = []
+    for (const e of entries) {
+      if (known.has(e.after) || !e.before) continue
+      const need = [e.before, e.after, e.prevBase, e.landed].filter((c): c is string => !!c)
+      const have = await Promise.all(need.map((c) => git(this.projectRoot, ["cat-file", "-e", `${c}^{commit}`], { allowFail: true })))
+      if (have.some((r) => r.code !== 0)) continue
+      known.add(e.after)
+      ok.push(e)
+      await this.pinUndo(e, false)
+    }
+    this.history = [...ok, ...this.history]
+    await this.pruneUndo()
+    return ok.length
+  }
+
+  /** Keep an undo's commits reachable (git gc) under refs/baton/undo/<after>/*. */
+  private async pinUndo(u: UndoRecord, prune = true) {
+    const base = undoRef(u.after)
+    const refs: [string, string | undefined][] = [
+      ["before", u.before],
+      ["after", u.after],
+      ["prevbase", u.prevBase],
+      ["landed", u.landed],
+    ]
+    const input = refs
+      .filter((r): r is [string, string] => !!r[1])
+      .map(([k, c]) => `update ${base}/${k} ${c}\n`)
+      .join("")
+    await git(this.projectRoot, ["update-ref", "--stdin"], { input, allowFail: true })
+    if (prune) await this.pruneUndo()
+  }
+
+  private async unpinUndo(after: string) {
+    const refs = await this.undoRefs()
+    const mine = refs.filter((r) => r.startsWith(`${undoRef(after)}/`))
+    if (mine.length) await git(this.projectRoot, ["update-ref", "--stdin"], { input: mine.map((r) => `delete ${r}\n`).join(""), allowFail: true })
+  }
+
+  private async undoRefs(): Promise<string[]> {
+    const r = await git(this.projectRoot, ["for-each-ref", "--format=%(refname)", "refs/baton/undo/"], { allowFail: true })
+    return r.stdout.split("\n").filter(Boolean)
+  }
+
+  /** Pinned merges (their `after` commits), oldest merge first: by the time in the subject, else the commit date. */
+  private async pinnedMerges(): Promise<string[]> {
+    const r = await git(this.projectRoot, ["for-each-ref", "--format=%(refname) %(committerdate:unix) %(subject)", "refs/baton/undo/"], { allowFail: true })
+    const at = new Map<string, number>()
+    for (const line of r.stdout.split("\n")) {
+      const [ref = "", date = "", ...subject] = line.split(" ")
+      if (!ref.endsWith("/after")) continue
+      const ms = /\bat (\d{10,})$/.exec(subject.join(" "))?.[1]
+      at.set(ref.split("/")[3] as string, ms ? Number(ms) : Number(date) * 1000)
+    }
+    return [...at.entries()].sort((a, b) => a[1] - b[1]).map(([a]) => a)
+  }
+
+  /** Drop pins (and undo entries) beyond the newest `undoKeep` merges. */
+  private async pruneUndo() {
+    if (this.history.length > this.undoKeep) this.history = this.history.slice(-this.undoKeep)
+    const keep = new Set(this.history.map((h) => h.after))
+    // pins of merges this daemon doesn't know about (another run's): keep the newest by merge time
+    const refs = await this.undoRefs()
+    const afters = await this.pinnedMerges()
+    const others = afters.filter((a) => !keep.has(a))
+    const room = Math.max(0, this.undoKeep - keep.size)
+    const drop = new Set(others.slice(0, Math.max(0, others.length - room)))
+    // pins whose `after` is missing (half-written) go too
+    for (const r of refs) {
+      const a = r.split("/")[3] as string
+      if (!afters.includes(a) && !keep.has(a)) drop.add(a)
+    }
+    const del = refs.filter((r) => drop.has(r.split("/")[3] as string))
+    if (del.length) await git(this.projectRoot, ["update-ref", "--stdin"], { input: del.map((r) => `delete ${r}\n`).join(""), allowFail: true })
   }
 
   /** Bring the project's current state into the agent's worktree (to resolve conflicts there). */
@@ -525,6 +674,11 @@ export function runShell(cmd: string, cwd: string, timeoutMs: number): Promise<{
 
 function tail(s: string, lines = 30): string {
   return s.trim().split("\n").slice(-lines).join("\n")
+}
+
+/** Private refs keeping one merge's undo commits alive. */
+function undoRef(after: string): string {
+  return `refs/baton/undo/${after}`
 }
 
 /** Private ref holding a workspace's base snapshot (bookkeeping only; never a branch's parent). */

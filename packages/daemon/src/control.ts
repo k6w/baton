@@ -5,7 +5,7 @@
 
 import { existsSync, unlinkSync } from "node:fs"
 import net from "node:net"
-import { redactSecrets } from "@batonsh/kernel"
+import { digest, digestText, redactSecrets } from "@batonsh/kernel"
 import {
   BATON_VERSION,
   CONTROL_PROTOCOL_VERSION,
@@ -23,17 +23,19 @@ import {
   REQUIRED_PARAMS,
 } from "@batonsh/protocol"
 import { ensureA2A, stopA2A } from "./a2a-server.ts"
-import { exportRun, listRunSummaries, resumeRun } from "./history.ts"
+import { exportRun, listRunSummaries, resumeRun, setRunMeta } from "./history.ts"
 import { handleInput } from "./input.ts"
+import { formatPoll, pollTeam } from "./poll.ts"
 import { listRecipes } from "./recipes.ts"
-import { ensureRemote, qrLines, stopRemote } from "./remote.ts"
+import { ensureRemote, qrLines, remoteDevices, remotePairing, renameDevice, revokeRemote, stopRemote } from "./remote.ts"
 import type { Runtime } from "./runtime.ts"
 import { getScorecards, pickForTask } from "./scores.ts"
+import { detachHolds, forkRun, handBack, takeOver } from "./takeover.ts"
 
 export const DAEMON_VERSION = BATON_VERSION
 
 /** What a connection needs from its socket: Bun's Socket, or a node:net wrapper on Windows. */
-interface ConnSocket {
+export interface ConnSocket {
   /** Bytes accepted (fewer than given = wait for drain / retry). */
   write(b: Uint8Array): number
   end(): void
@@ -41,13 +43,29 @@ interface ConnSocket {
   queued?(): number
 }
 
+interface Sub {
+  types?: string[]
+  agentId?: string
+  /** Being (re)played from the store: live events wait for the replay to reach them. */
+  replaying: boolean
+  /** Last seq queued for this subscription. */
+  cursor: number
+}
+
+/** What a queued message is, so a client that falls behind can have its events dropped and replayed. */
+type Meta = { sub: string; seq: number; live: boolean } | undefined
+
 interface Conn {
   peer: JsonRpcPeer
   buf: string
   decoder: TextDecoder
-  subs: Map<string, { types?: string[]; agentId?: string }>
+  subs: Map<string, Sub>
   unsubscribe: () => void
   pending: Uint8Array[]
+  /** Parallel to `pending`. */
+  meta: Meta[]
+  /** Timer for the next replay page. */
+  pump?: ReturnType<typeof setTimeout>
   /** Bytes waiting in `pending`. */
   pendingBytes: number
   socket: ConnSocket
@@ -60,11 +78,25 @@ interface Conn {
   client?: string
 }
 
+/** Per-client buffering limits (overridable for tests). */
+export interface ControlLimits {
+  maxPendingBytes?: number
+  replayLowBytes?: number
+  replayPage?: number
+  /** Windows: bytes node:net may hold before writes wait for drain. */
+  socketHighBytes?: number
+  /** Tests: wrap each connection's socket (e.g. to simulate a client that reads slowly). */
+  wrapSocket?: (s: ConnSocket) => ConnSocket
+}
+
 export interface ControlServer {
   path: string
   stop(): void
   clients(): number
 }
+
+/** Clients (by their `hello` name) whose `!!` runs a shell: the TUI and the CLI, nothing else. */
+const SHELL_CLIENTS = new Set(["tui", "cli"])
 
 type Handler<M extends ControlMethod> = (params: ControlParams<M>, conn: Conn) => Promise<ControlResult<M>> | ControlResult<M>
 
@@ -72,6 +104,7 @@ export function startControlServer(
   rt: Runtime,
   socketPath: string,
   hooks: { onShutdown: () => void; onClientsChanged?: (n: number) => void; reloadConfig?: () => { errors: string[] } },
+  limits: ControlLimits = {},
 ): ControlServer {
   // a stale socket file (POSIX); Windows named pipes vanish with their server
   if (process.platform !== "win32" && existsSync(socketPath)) unlinkSync(socketPath)
@@ -95,21 +128,21 @@ export function startControlServer(
     "state.snapshot": () => rt.state.snapshot(),
     "events.subscribe": (p, conn) => {
       const subscriptionId = newId("sub")
-      conn.subs.set(subscriptionId, { types: p.types, agentId: p.agentId })
-      // replay backlog first so the client never misses events between snapshot and subscribe
-      if (p.fromSeq !== undefined) {
-        for (const e of rt.store.query({ runId: rt.runId, fromSeq: p.fromSeq, types: p.types, agentId: p.agentId })) {
-          conn.peer.notify("event", { subscriptionId, event: e })
-        }
-      }
-      return { subscriptionId, lastSeq: rt.state.lastSeq }
+      const replay = p.fromSeq !== undefined
+      conn.subs.set(subscriptionId, { types: p.types, agentId: p.agentId, replaying: replay, cursor: p.fromSeq ?? rt.state.lastSeq })
+      // the backlog follows the response in paced pages (live events wait until it catches up),
+      // so the client never misses events between snapshot and subscribe
+      if (replay) schedulePump(conn, 0)
+      return { subscriptionId, lastSeq: rt.state.lastSeq, ...(replay ? { replay: true } : {}) }
     },
     "events.unsubscribe": (p, conn) => {
       conn.subs.delete(p.subscriptionId)
       return { ok: true }
     },
     "events.query": (p) => ({ events: rt.store.query({ ...p, runId: p.runId ?? rt.runId }) }),
-    "input.submit": (p, conn) => handleInput(rt, p.text, { who: conn.user }),
+    // only Baton's own terminal clients get a shell this way: agents over MCP, SDK scripts and clients
+    // that never said hello go through approvals like everyone else
+    "input.submit": (p, conn) => handleInput(rt, p.text, { who: conn.user, shell: SHELL_CLIENTS.has(conn.client ?? ""), delivery: p.delivery, plain: p.plain }),
     "input.cancel": (p) => {
       rt.cancelInput(p.inputId)
       return { ok: true }
@@ -137,11 +170,20 @@ export function startControlServer(
       rt.rename(p.agentId, p.name, p.label)
       return { ok: true }
     },
+    "agent.takeover": (p, conn) => takeOver(rt, p.agentId, { by: conn.user, conn: conn.id }),
+    "agent.handback": (p) => handBack(rt, p.agentId),
     "agents.detect": async (p) => ({ adapters: await rt.registry.detectAll(p?.refresh) }),
-    "agents.models": async (p) => ({ models: await rt.registry.models(rt.config.agents[p.adapter]?.adapter ?? p.adapter) }),
+    "agents.models": async (p) => {
+      const r = await rt.registry.modelInfo(rt.config.agents[p.adapter]?.adapter ?? p.adapter)
+      return r.details.length ? r : { models: r.models }
+    },
     "bus.send": (p) => ({ messageId: rt.send({ from: p.from ?? "user", to: p.to, body: p.body, kind: p.kind, delivery: p.delivery }) }),
     "permission.respond": async (p, conn) => {
       await rt.resolvePermission(p.agentId, p.requestId, p.optionId, "user", conn.user)
+      return { ok: true }
+    },
+    "question.answer": async (p, conn) => {
+      await rt.answerQuestion(p.agentId, p.requestId, p.answers ?? null, conn.user)
       return { ok: true }
     },
     "run.mode": (p) => {
@@ -152,12 +194,15 @@ export function startControlServer(
     "config.get": () => ({ config: rt.config }),
     "remote.start": (p) => {
       const s = ensureRemote(rt, p ?? {})
+      // every call shows a fresh one-time pairing code: that is what the QR code carries
+      const pair = remotePairing(rt)
       return {
         url: s.url,
         openUrl: s.openUrl,
         lanUrls: s.lanUrls,
         lan: s.lan,
-        qr: qrLines(s.openUrl),
+        qr: qrLines(pair.pairUrl),
+        ...pair,
         tls: s.tls,
         fingerprint: s.fingerprint,
         publicUrl: s.publicUrl,
@@ -177,6 +222,9 @@ export function startControlServer(
       stopRemote(rt)
       return { ok: true }
     },
+    "remote.devices": () => remoteDevices(rt.projectRoot),
+    "remote.revoke": (p) => revokeRemote(rt.projectRoot, p ?? {}),
+    "remote.rename": (p) => renameDevice(rt.projectRoot, p.deviceId, p.name),
     "config.reload": () => hooks.reloadConfig?.() ?? { errors: ["reload not supported"] },
     "workspace.merge": async (p) => {
       const r = await rt.collab.merge(p.agentId)
@@ -184,7 +232,16 @@ export function startControlServer(
     },
     "workspace.sync": (p) => rt.collab.sync(p.agentId),
     "workspace.diff": async (p) => ({ patch: await rt.collab.diff(p.agentId, p.paths ?? []) }),
+    "workspace.revertHunk": (p) => rt.collab.revertHunk(p.agentId, p.file, p.hunkIndex, p.expect),
     "review.request": async (p) => ({ reviewer: (await rt.collab.requestReview(p.agentId, { reviewer: p.reviewer })).reviewer }),
+    "run.digest": (p) => {
+      const g = digest(rt.store.query({ runId: p.runId ?? rt.runId }), p.since, Date.now())
+      return { digest: g, text: digestText(g) }
+    },
+    "team.poll": async (p, conn) => {
+      const r = await pollTeam(rt, { ...p, from: conn.user ?? "the user" })
+      return { ...r, text: formatPoll(r) }
+    },
     "plan.decide": (p) => ({ ok: rt.collab.decidePlan(p.approved, p.notes) }),
     "task.edit": (p) => {
       if (!rt.state.tasks.has(p.taskId)) throw new Error(`no task ${p.taskId}`)
@@ -215,12 +272,15 @@ export function startControlServer(
       return { taskId }
     },
     "runs.list": (p) => ({ runs: listRunSummaries(rt, p?.limit ?? 30) }),
+    "run.meta": (p) => setRunMeta(rt, p.runId, { name: p.name, pinned: p.pinned }),
     // exports get shared: secrets agents saw or printed are redacted unless asked not to
     "run.export": (p) => {
-      const text = exportRun(rt, p.runId, p.format)
+      const text = exportRun(rt, p.runId, p.format, { redacted: p.redact !== false })
       return { text: p.redact === false ? text : redactSecrets(text).text }
     },
     "run.resume": async (p) => ({ agents: await resumeRun(rt, p.runId) }),
+    "run.fork": (p) => forkRun(rt, p),
+    "workspaces.inUse": () => rt.collab.workspaces.inUse(),
     "recipes.list": () => ({
       recipes: listRecipes(rt.projectRoot).map(({ template, ...r }) => ({
         ...r,
@@ -237,7 +297,11 @@ export function startControlServer(
   }
 
   const encoder = new TextEncoder()
-  const MAX_PENDING_BYTES = 256 * 1024 * 1024
+  /** Behind by more than this: the client's queued events are dropped and replayed from the store. */
+  const MAX_PENDING_BYTES = limits.maxPendingBytes ?? 32 * 1024 * 1024
+  /** Replay pages are queued only while the client is behind by less than this. */
+  const REPLAY_LOW_BYTES = limits.replayLowBytes ?? 2 * 1024 * 1024
+  const REPLAY_PAGE = limits.replayPage ?? 500
   /** Behind by this much: live output is skipped for the client. */
   const LAGGING_BYTES = 1024 * 1024
   const backlog = (conn: Conn) => conn.pendingBytes + (conn.socket.queued?.() ?? 0)
@@ -251,8 +315,10 @@ export function startControlServer(
       const chunk = conn.pending[0] as Uint8Array
       const written = conn.socket.write(chunk)
       conn.pendingBytes -= Math.max(0, Math.min(written, chunk.byteLength))
-      if (written >= chunk.byteLength) conn.pending.shift()
-      else {
+      if (written >= chunk.byteLength) {
+        conn.pending.shift()
+        conn.meta.shift()
+      } else {
         conn.pending[0] = chunk.subarray(Math.max(0, written))
         if (!conn.retry)
           conn.retry = setTimeout(() => {
@@ -264,14 +330,80 @@ export function startControlServer(
     }
   }
 
+  const schedulePump = (conn: Conn, ms: number) => {
+    if (!conn.pump && !conn.closed) conn.pump = setTimeout(() => pump(conn), ms)
+  }
+
+  /** Queue the next replay pages while the client keeps up; come back later when it doesn't. */
+  const pump = (conn: Conn) => {
+    conn.pump = undefined
+    if (conn.closed) return
+    // a few pages per tick, so a fast client's replay doesn't hold up everyone else either
+    let budget = 4
+    for (const [subscriptionId, sub] of conn.subs) {
+      while (sub.replaying && budget-- > 0 && backlog(conn) < REPLAY_LOW_BYTES && conn.subs.get(subscriptionId) === sub) {
+        const page = rt.store.query({ runId: rt.runId, fromSeq: sub.cursor, types: sub.types, agentId: sub.agentId, limit: REPLAY_PAGE })
+        let reset = false
+        for (const e of page) {
+          sub.cursor = e.seq
+          conn.peer.notify("event", { subscriptionId, event: e })
+          if (sub.cursor !== e.seq || conn.closed) {
+            reset = true // the client fell behind mid-page: its events were dropped, the cursor moved back
+            break
+          }
+        }
+        if (conn.closed) return
+        if (!reset && page.length < REPLAY_PAGE) {
+          // caught up, synchronously with the query: nothing stored in between was missed
+          sub.replaying = false
+          conn.peer.notify("events.replayed", { subscriptionId, lastSeq: sub.cursor })
+        }
+      }
+    }
+    if ([...conn.subs.values()].some((s) => s.replaying)) schedulePump(conn, budget > 0 ? 10 : 0)
+  }
+
+  /**
+   * The client is too far behind: drop its queued events (never a partly written message, never a
+   * response) and replay each affected subscription from its first dropped event. Live-only output
+   * is just dropped (the next chunk supersedes it).
+   */
+  const resync = (conn: Conn) => {
+    const from = new Map<string, number>()
+    const pending: Uint8Array[] = []
+    const meta: Meta[] = []
+    let bytes = 0
+    conn.pending.forEach((chunk, i) => {
+      const m = conn.meta[i]
+      if (i > 0 && m && conn.subs.has(m.sub)) {
+        if (!m.live && !from.has(m.sub)) from.set(m.sub, m.seq)
+        return
+      }
+      pending.push(chunk)
+      meta.push(m)
+      bytes += chunk.byteLength
+    })
+    conn.pending = pending
+    conn.meta = meta
+    conn.pendingBytes = bytes
+    for (const [id, seq] of from) {
+      const sub = conn.subs.get(id) as Sub
+      sub.cursor = Math.min(sub.replaying ? sub.cursor : Number.POSITIVE_INFINITY, seq - 1)
+      sub.replaying = true
+    }
+    if (from.size) schedulePump(conn, 10)
+  }
+
   // the connection handlers, shared by both transports below
-  const onOpen = (socket: ConnSocket): Conn => {
+  const onOpen = (raw: ConnSocket): Conn => {
+    const socket = limits.wrapSocket ? limits.wrapSocket(raw) : raw
     const conn: Conn = {
       id: newId("conn"),
       buf: "",
       decoder: new TextDecoder(),
       subs: new Map(),
       pending: [],
+      meta: [],
       pendingBytes: 0,
       socket,
       unsubscribe: () => {},
@@ -280,14 +412,21 @@ export function startControlServer(
           console.error(`[ipc ${Date.now() % 100000}] -> ${JSON.stringify(msg).slice(0, 160)}`)
         if (conn.closed) return
         const bytes = encoder.encode(`${JSON.stringify(msg)}\n`)
+        const n = msg as { method?: string; params?: { subscriptionId: string; event: { seq: number; live?: boolean } } }
         conn.pending.push(bytes)
+        conn.meta.push(n.method === "event" && n.params ? { sub: n.params.subscriptionId, seq: n.params.event.seq, live: !!n.params.event.live } : undefined)
         conn.pendingBytes += bytes.byteLength
-        // a client that stopped reading would hold everything since in memory: drop it (it reconnects and resyncs)
+        // a client that fell behind gets its events again later, paced, instead of everything piling up here
         if (backlog(conn) > MAX_PENDING_BYTES) {
-          conn.pending = []
-          conn.pendingBytes = 0
-          conn.socket.end()
-          return
+          resync(conn)
+          // still too much (responses alone): a client that stopped reading is dropped (it reconnects)
+          if (backlog(conn) > MAX_PENDING_BYTES) {
+            conn.pending = []
+            conn.meta = []
+            conn.pendingBytes = 0
+            conn.socket.end()
+            return
+          }
         }
         flush(conn)
       }),
@@ -321,6 +460,8 @@ export function startControlServer(
       // live output is superseded by the next chunk: a client that's behind doesn't need it
       if (event.live && backlog(conn) > LAGGING_BYTES) return
       for (const [subscriptionId, f] of conn.subs) {
+        // being replayed: the replay reaches this event in the store (live output is superseded anyway)
+        if (f.replaying) continue
         if (f.agentId && event.agentId !== f.agentId) continue
         if (!matchesType(event.type, f.types)) continue
         conn.peer.notify("event", { subscriptionId, event })
@@ -349,9 +490,11 @@ export function startControlServer(
     if (conn.closed) return
     conn.closed = true
     if (conn.retry) clearTimeout(conn.retry)
+    if (conn.pump) clearTimeout(conn.pump)
     conn.unsubscribe()
     conn.peer.close()
     conns.delete(conn)
+    detachHolds(rt, conn.id)
     rt.leaveViewer(conn.id)
     hooks.onClientsChanged?.(conns.size)
   }
@@ -360,14 +503,19 @@ export function startControlServer(
   if (process.platform === "win32") {
     // Windows: node:net on a named pipe. It queues writes itself (Bun's sockets stall on busy pipes).
     const server = net.createServer((s) => {
+      // node:net accepts every write; hold back past a high-water mark so the queue stays ours
+      // (where events can be dropped and replayed) instead of piling up inside the socket
+      const high = limits.socketHighBytes ?? 1024 * 1024
       const conn = onOpen({
         write: (b) => {
+          if (s.writableLength >= high) return 0
           s.write(b)
           return b.byteLength
         },
         end: () => s.end(),
         queued: () => s.writableLength,
       })
+      s.on("drain", () => flush(conn))
       s.on("data", (b: Buffer) => onData(conn, b))
       s.on("close", () => onClose(conn))
       s.on("error", () => onClose(conn))

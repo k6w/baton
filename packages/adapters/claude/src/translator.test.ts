@@ -179,7 +179,18 @@ describe("fixture: tools.synthetic.jsonl", () => {
 
   test("usage: cumulative from modelUsage incl. cache reads and cost", () => {
     const u = r.of("usage.updated").map((e) => e.data)
-    expect(u[0]).toEqual({ input: 27120, cachedInput: 24000, output: 450, reasoning: 30, costUsd: 0.0123, source: "reported", mode: "cumulative" })
+    expect(u[0]).toEqual({
+      input: 27120,
+      cachedInput: 24000,
+      output: 450,
+      reasoning: 30,
+      costUsd: 0.0123,
+      // the context window: the latest main-loop prompt against the model's window
+      contextTokens: 10,
+      contextLimit: 200000,
+      source: "reported",
+      mode: "cumulative",
+    })
     expect(u[1]).toMatchObject({ input: 30130, cachedInput: 27000, output: 470, costUsd: 0.0131 })
   })
 
@@ -356,5 +367,68 @@ describe("quota and error results", () => {
     const ev = tr.handle(errorResult(["[ede_diagnostic] aborted"]))
     expect(ev.some((e) => e.type === "error")).toBe(false)
     expect(ev.some((e) => e.type === "turn.interrupted")).toBe(true)
+  })
+})
+
+describe("background work on turn.completed", () => {
+  const assistant = (id: string, input: Record<string, unknown>) => ({
+    type: "assistant",
+    message: { id: `m_${id}`, role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input }] },
+  })
+  const toolResult = (id: string, text: string) => ({
+    type: "user",
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: text }] },
+  })
+  const result = { type: "result", subtype: "success", is_error: false, stop_reason: "end_turn" }
+  const completed = (ev: AgentEvent[]) => ev.filter((e) => e.type === "turn.completed").map((e) => (e as Ev<"turn.completed">).data.background)
+  const fresh = () => {
+    let n = 0
+    return new ClaudeTranslator({ cwd: "/work", id: (p) => `${p}_${++n}` })
+  }
+
+  test("nothing in the background: no count at all", () => {
+    const tr = fresh()
+    const ev = [...tr.userPrompt("u1", "hi"), ...tr.handle(assistant("t1", { command: "ls" })), ...tr.handle(toolResult("t1", "a")), ...tr.handle(result)]
+    expect(completed(ev)).toEqual([undefined])
+  })
+
+  test("run_in_background Bash calls count until their task_notification", () => {
+    const tr = fresh()
+    const ev: AgentEvent[] = []
+    ev.push(...tr.userPrompt("u1", "serve"))
+    ev.push(...tr.handle(assistant("t1", { command: "bun dev", run_in_background: true })))
+    ev.push(...tr.handle({ type: "system", subtype: "task_started", task_id: "b1", tool_use_id: "t1", description: "bun dev" }))
+    ev.push(...tr.handle(toolResult("t1", "Command running in background with ID: b1")))
+    ev.push(...tr.handle(assistant("t2", { command: "bun watch", run_in_background: true })))
+    ev.push(...tr.handle(toolResult("t2", "Command running in background with ID: b2")))
+    ev.push(...tr.handle(result))
+    expect(completed(ev)).toEqual([2])
+    ev.length = 0
+    ev.push(...tr.userPrompt("u2", "stop one"))
+    ev.push(...tr.handle({ type: "system", subtype: "task_notification", task_id: "b1", status: "completed", output_file: "", summary: "" }))
+    ev.push(...tr.handle({ type: "system", subtype: "task_notification", task_id: "b2", tool_use_id: "t2", status: "stopped", output_file: "", summary: "" }))
+    ev.push(...tr.handle(result))
+    expect(completed(ev)).toEqual([0])
+    for (const e of ev) expect(() => parseEventData(e.type, e.data)).not.toThrow()
+  })
+
+  test("background_tasks_changed is the level once the CLI sends it (ambient tasks don't count)", () => {
+    const tr = fresh()
+    const ev: AgentEvent[] = []
+    ev.push(...tr.userPrompt("u1", "go"))
+    ev.push(...tr.handle(assistant("t1", { command: "x", run_in_background: true })))
+    ev.push(
+      ...tr.handle({
+        type: "system",
+        subtype: "background_tasks_changed",
+        tasks: [
+          { task_id: "a", task_type: "local_agent", description: "research" },
+          { task_id: "b", task_type: "local_bash", description: "x" },
+          { task_id: "w", task_type: "monitor", description: "watch", ambient: true },
+        ],
+      }),
+    )
+    ev.push(...tr.handle(result))
+    expect(completed(ev)).toEqual([2])
   })
 })

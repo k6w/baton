@@ -11,7 +11,7 @@ import { EventEmitter } from "node:events"
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk"
 import { IS_WINDOWS, killProcessTree } from "@batonsh/protocol"
 
-export type TreeKill = (pid: number | undefined, signal: NodeJS.Signals, proc: { exitCode: number | null; signalCode?: string | null }) => void
+export type TreeKill = (pid: number | undefined, signal: NodeJS.Signals, proc: { exitCode: number | null; signalCode?: string | null }) => void | Promise<void>
 
 export interface TreeSpawnerOptions {
   /** CLI stderr, decoded (the SDK only reads stderr for its own spawner). */
@@ -20,6 +20,10 @@ export interface TreeSpawnerOptions {
   killTree?: TreeKill
   /** Longest to hold back the exit for stderr to drain (default 200 ms). */
   stderrGraceMs?: number
+  /** POSIX: how long a SIGTERMed CLI gets before its tree is SIGKILLed (default 5 s). */
+  killGraceMs?: number
+  /** Overridable for tests: signal semantics (POSIX) rather than taskkill's (Windows). */
+  posix?: boolean
 }
 
 export function treeSpawner(opts: TreeSpawnerOptions = {}): (options: SpawnOptions) => SpawnedProcess {
@@ -35,13 +39,27 @@ export function treeSpawner(opts: TreeSpawnerOptions = {}): (options: SpawnOptio
       detached: !IS_WINDOWS,
       // no `signal`: Node would kill only the CLI itself
     })
-    // taskkill is synchronous and slow; never run it twice for the same child
+    // Windows: taskkill /F is final and slow (it runs in the background), so it is never queued
+    // twice for the same child. POSIX: each signal goes once, and a SIGTERM the CLI ignores is
+    // followed by SIGKILL after a grace (a later explicit SIGKILL goes through at once).
+    const posix = opts.posix ?? !IS_WINDOWS
     let treeKilled = false
+    const sent = new Set<NodeJS.Signals>()
+    let escalation: ReturnType<typeof setTimeout> | undefined
+    const gone = () => child.exitCode !== null || child.signalCode !== null
     const stopTree = (signal: NodeJS.Signals = "SIGTERM") => {
-      if (treeKilled) return
+      if (posix ? sent.has(signal) || sent.has("SIGKILL") || gone() : treeKilled) return
       treeKilled = true
+      sent.add(signal)
       killTree(child.pid, signal, child)
+      if (posix && signal !== "SIGKILL" && !escalation) {
+        escalation = setTimeout(() => {
+          if (!gone()) stopTree("SIGKILL")
+        }, opts.killGraceMs ?? 5_000)
+        escalation.unref?.()
+      }
     }
+    child.once("exit", () => clearTimeout(escalation))
     child.stderr.setEncoding("utf8")
     child.stderr.on("data", (chunk: string) => opts.stderr?.(chunk))
     child.stderr.on("error", () => {})
@@ -55,7 +73,7 @@ export function treeSpawner(opts: TreeSpawnerOptions = {}): (options: SpawnOptio
     // before its last stderr text arrives. (On Windows the tree is keyed by the dead parent's pid,
     // so there is nothing left to address.)
     const reapGroup = () => {
-      if (IS_WINDOWS || treeKilled || !child.pid) return
+      if (!posix || treeKilled || !child.pid) return
       treeKilled = true
       try {
         process.kill(-child.pid, "SIGTERM")

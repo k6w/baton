@@ -21,6 +21,19 @@ export interface DetectResult {
   notes?: string[]
 }
 
+/** Reasoning effort levels a model can run at (where the agent reports them). */
+export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max"
+export const EFFORT_LEVELS: readonly EffortLevel[] = ["low", "medium", "high", "xhigh", "max"]
+
+/** One model an agent offers, with what the agent says about it. */
+export interface ModelDetail {
+  id: string
+  displayName?: string
+  description?: string
+  /** Effort levels this model supports; absent when unknown or the model has none. */
+  efforts?: EffortLevel[]
+}
+
 export interface AdapterCapabilities {
   /** Can inject a message into a running turn without cancelling it. */
   steer: boolean
@@ -95,6 +108,8 @@ export interface AgentSession {
   steer?(input: PromptInput): Promise<void>
   interrupt(): Promise<void>
   respondPermission(requestId: string, optionId: string | null): Promise<void>
+  /** Answer a `question.requested` (question text → answer); `null` = declined / cancelled. */
+  answerQuestion?(requestId: string, answers: Record<string, string> | null): Promise<void>
   setModel?(model: string): Promise<void>
   /**
    * Change how freely the agent acts, mid-session (autonomy switches). Takes effect for the
@@ -117,6 +132,8 @@ export interface AgentAdapter {
   capabilities(detected?: DetectResult): AdapterCapabilities
   /** Models the agent can use, asked from the agent itself (e.g. `opencode models`). Falls back to capabilities().models. */
   listModels?(detected?: DetectResult): Promise<string[]>
+  /** The same models with names and effort levels, where the agent reports them. */
+  modelDetails?(detected?: DetectResult): Promise<ModelDetail[]>
   start(cfg: SessionConfig, ctx: AdapterContext): Promise<AgentSession>
 }
 

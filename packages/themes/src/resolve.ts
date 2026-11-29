@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, extname, join } from "node:path"
 import { BUILTIN_THEMES, COUNTERPARTS, paletteTheme } from "./builtin.ts"
-import { type ColorValue, type ResolvedTheme, type ThemeFile, TOKENS, type Token } from "./schema.ts"
+import { type ColorValue, type ResolvedTheme, SYNTAX_FALLBACK, type ThemeFile, TOKENS, type Token } from "./schema.ts"
 
 export interface ThemeEntry {
   name: string
@@ -94,6 +94,8 @@ export function resolveTheme(entry: ThemeEntry, appearance: "dark" | "light", ba
   const fallback = base ?? (appearance === "dark" ? resolveBuiltin("baton", "dark") : resolveBuiltin("baton-light", "light"))
   const out = { name: entry.name, appearance } as ResolvedTheme
   for (const t of TOKENS) out[t] = resolveValue(raw[t]) ?? fallback[t]
+  // syntax colors a theme leaves out follow the theme's own palette, not Baton's default
+  for (const [t, from] of Object.entries(SYNTAX_FALLBACK) as [Token, Token][]) if (resolveValue(raw[t]) === undefined) out[t] = out[from]
   return out
 }
 
@@ -160,7 +162,14 @@ function readThemeDir(dir: string, source: ThemeEntry["source"]): ThemeEntry[] {
     try {
       if (ext === ".json") {
         const file = JSON.parse(readFileSync(p, "utf8")) as ThemeFile
-        if (file && typeof file.theme === "object") out.push({ name: file.name ?? name, source, path: p, file })
+        if (file && typeof file.theme === "object")
+          out.push({
+            name: file.name ?? name,
+            source,
+            path: p,
+            file,
+            ...(file.appearance === "dark" || file.appearance === "light" ? { appearance: file.appearance } : {}),
+          })
       } else if (ext === ".yaml" || ext === ".yml") {
         const file = parseBase16(readFileSync(p, "utf8"), name)
         out.push({ name, source: "base16", path: p, file, appearance: file.appearance })
@@ -207,4 +216,11 @@ export function loadTheme(name: string, opts: { appearance?: "auto" | "dark" | "
     if (other) entry = other
   }
   return resolveTheme(entry, entry.appearance ?? appearance)
+}
+
+/** A resolved theme as a theme file (every token spelled out), for `/theme export` and tweaking by hand. */
+export function exportTheme(t: ResolvedTheme, name = `${t.name}-custom`): ThemeFile & { appearance: "dark" | "light" } {
+  const theme: Record<string, string> = {}
+  for (const tok of TOKENS) theme[tok] = t[tok]
+  return { name, appearance: t.appearance, theme }
 }

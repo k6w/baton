@@ -10,6 +10,9 @@
  *
  * Options (SessionConfig.options):
  *   maxSteps           model steps per turn (default 40)
+ *   maxRetries         retries of a failed model request: 429 / 5xx / dropped connection (default 4)
+ *   retryBaseMs        first backoff step, doubled each retry (1000); retryMaxDelayMs caps one wait (60000)
+ *   skills             skill names to list as assigned, or false for no skills
  *   contextTokens      context window used for compaction (default: models.dev limit, else 128k)
  *   compactThreshold   fraction of contextTokens that triggers a summarising compaction (0.75)
  *   compactKeepMessages recent messages kept verbatim when compacting (default 8)
@@ -29,6 +32,7 @@
  */
 
 import { createMCPClient, type MCPClient } from "@ai-sdk/mcp"
+import { loadSkills, type Skill } from "@batonsh/kernel"
 import {
   type AdapterCapabilities,
   type AdapterContext,
@@ -42,6 +46,7 @@ import {
   newId,
   type PromptInput,
   type ProviderSpec,
+  type Question,
   type SessionConfig,
   type ToolContent,
   type ToolKind,
@@ -64,7 +69,9 @@ import { needsApproval } from "./policy.ts"
 import { contextLimitFor, costUsd, type Price, priceFor, supportsVision } from "./pricing.ts"
 import { systemPrompt } from "./prompt.ts"
 import { NO_PROVIDER_MESSAGE, type ResolvedModel, resolveModel } from "./providers.ts"
+import { DEFAULT_RETRY, isQuotaError, quotaMessage, type RetryPolicy, retryDelay, sleep, statusOf } from "./retry.ts"
 import { resolveSandbox, type Sandbox, type SandboxSettings, sandboxSettings } from "./sandbox.ts"
+import { type PlanEntry, SESSION_TOOLS, type SessionHooks, skillsPrompt } from "./session-tools.ts"
 import { loadSession, maybePrune, type StoredSession, saveSession } from "./sessions.ts"
 import { type AnyTool, BUILTIN_TOOLS, capOutput, type ToolImage, type ToolOutcome } from "./tools.ts"
 import { PathEscapeError, Workspace } from "./workspace.ts"
@@ -170,6 +177,8 @@ interface ToolRun {
 }
 
 const num = (v: unknown, d: number) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : d)
+/** Built-ins that step aside when an MCP server (Baton's bus) offers a tool of the same name. */
+const MCP_PREFERRED = new Set(["load_skill"])
 const ANTHROPIC_CACHE = { anthropic: { cacheControl: { type: "ephemeral" } } } as const
 
 class NativeSession implements AgentSession {
@@ -182,7 +191,18 @@ class NativeSession implements AgentSession {
   private createdAt = new Date().toISOString()
   private forkedFrom?: string
   private system = ""
-  private builtins = new Map<string, AnyTool>(BUILTIN_TOOLS.map((t) => [t.name, t]))
+  private builtins = new Map<string, AnyTool>([...BUILTIN_TOOLS, ...SESSION_TOOLS].map((t) => [t.name, t]))
+  private skillCatalog = new Map<string, Skill>()
+  private plan: PlanEntry[] = []
+  private pendingQuestions = new Map<string, ReturnType<typeof deferred<Record<string, string> | null | false>>>()
+  private readonly hooks: SessionHooks = {
+    setPlan: (entries: PlanEntry[]) => {
+      this.plan = entries
+      this.emit({ type: "plan.updated", data: { entries } })
+    },
+    ask: (questions, toolCallId, signal) => this.askQuestions(questions, toolCallId, signal),
+    skills: () => this.skillCatalog,
+  }
   private mcp = new Map<string, McpEntry>()
   private mcpClients: MCPClient[] = []
   private modelTools: ToolSet = {}
@@ -203,6 +223,8 @@ class NativeSession implements AgentSession {
   /** Estimate at which the last compaction attempt failed (don't retry until it grows 10%). */
   private compactFailedAt = 0
   private contextTokens = 128_000
+  /** Tokens in the context window now (last step's prompt + output, or an estimate after compaction). */
+  private contextNow = 0
   private vision = false
 
   /** Provider found by credential detection (when none is configured and no env key is set). */
@@ -215,6 +237,7 @@ class NativeSession implements AgentSession {
   private readonly maxOutputChars: number
   private readonly compactThreshold: number
   private readonly compactKeep: number
+  private readonly retry: RetryPolicy
   private emit: (e: AgentEvent) => void
 
   constructor(
@@ -230,6 +253,11 @@ class NativeSession implements AgentSession {
     this.maxOutputChars = num(o.maxOutputChars, 30_000)
     this.compactThreshold = Math.min(0.95, num(o.compactThreshold, 0.75))
     this.compactKeep = Math.max(2, Math.floor(num(o.compactKeepMessages, 8)))
+    this.retry = {
+      maxRetries: typeof o.maxRetries === "number" && o.maxRetries >= 0 ? Math.floor(o.maxRetries) : DEFAULT_RETRY.maxRetries,
+      baseMs: num(o.retryBaseMs, DEFAULT_RETRY.baseMs),
+      maxDelayMs: num(o.retryMaxDelayMs, DEFAULT_RETRY.maxDelayMs),
+    }
     this.sandboxSettings = sandboxSettings(o)
     this.env = { ...process.env, ...cfg.env }
   }
@@ -247,12 +275,14 @@ class NativeSession implements AgentSession {
       stored = transcripts.get(id) ?? loadSession(id)
       if (stored) {
         this.messages = structuredClone(stored.messages)
+        if (Array.isArray(stored.plan)) this.plan = structuredClone(stored.plan)
         if (this.cfg.options?.fork === true) {
           this.forkedFrom = id
           this.ctx.log("info", `forked session ${id} → ${this.sessionId}`)
         } else {
           this.sessionId = id
           this.createdAt = stored.createdAt
+          if (stored.usage) this.usage = { ...this.usage, ...stored.usage }
           this.forkedFrom = stored.forkedFrom
         }
       } else this.ctx.log("warn", `resume id ${id} not found; starting a fresh conversation`)
@@ -261,6 +291,7 @@ class NativeSession implements AgentSession {
     await this.resolveProvider(stored)
 
     const mcpInstructions = await this.connectMcp()
+    const skillsSection = this.setupSkills()
     this.currentSandbox() // logs the effective sandbox
     // the note stays valid when autonomy changes later (yolo lifts the sandbox; the note says "may")
     const sandboxAvailable =
@@ -270,6 +301,8 @@ class NativeSession implements AgentSession {
       cwd: this.ws.root,
       extra: this.cfg.systemPrompt,
       mcpInstructions,
+      skills: skillsSection,
+      tools: [...this.builtins.keys(), ...this.mcp.keys()],
       sandbox: sandboxAvailable
         ? this.sandboxSettings.mode === "container"
           ? `Commands run in a fresh ${this.sandboxSettings.image} container that sees only the workspace (tools you install there don't persist between commands)${
@@ -286,6 +319,7 @@ class NativeSession implements AgentSession {
     queueMicrotask(() => {
       this.emit({ type: "agent.session", data: { sessionId: this.sessionId } })
       this.emit({ type: "agent.updated", data: { version: VERSION, model: this.resolved.modelId, provider: this.resolved.providerId } })
+      if (this.plan.length) this.emit({ type: "plan.updated", data: { entries: this.plan } })
       this.emit({ type: "agent.status", data: { status: "ready" } })
     })
   }
@@ -338,7 +372,8 @@ class NativeSession implements AgentSession {
 
   private async connectMcp(): Promise<string[]> {
     const instructions: string[] = []
-    const taken = new Set(this.builtins.keys())
+    // the bus's own load_skill wins over the built-in one (same catalog, respects [features])
+    const taken = new Set([...this.builtins.keys()].filter((n) => !MCP_PREFERRED.has(n)))
     await Promise.all(
       this.cfg.mcpServers.map(async (srv) => {
         let client: MCPClient | undefined
@@ -373,6 +408,50 @@ class NativeSession implements AgentSession {
       }),
     )
     return instructions
+  }
+
+  /**
+   * Skills: on Baton's bus they come from its load_skill (none when the bus has skills switched
+   * off); without a bus, from the project's catalog directly. Returns the system prompt section.
+   */
+  private setupSkills(): string | undefined {
+    const busUp = [...this.mcp.values()].some((e) => e.server === "baton")
+    const busTool = this.mcp.get("load_skill")?.server === "baton"
+    // on a live bus without load_skill, skills are switched off in [features]
+    const off = this.cfg.options?.skills === false || (busUp && !busTool)
+    if (busTool || off) this.builtins.delete("load_skill")
+    if (off) return undefined
+    try {
+      this.skillCatalog = loadSkills(this.ws.root, { skills: { dirs: [], claude: true, claude_user: false, builtin: true } })
+    } catch (e) {
+      this.ctx.log("warn", `could not read the skill catalog: ${errMsg(e)}`)
+    }
+    if (!this.skillCatalog.size) {
+      this.builtins.delete("load_skill")
+      return undefined
+    }
+    const list = this.cfg.options?.skills
+    const assigned = Array.isArray(list) ? list.filter((x): x is string => typeof x === "string") : []
+    return skillsPrompt(this.skillCatalog, assigned)
+  }
+
+  /** Ask the user (question.requested) and wait; answers · null = declined · false = cancelled. */
+  private async askQuestions(questions: Question[], toolCallId: string | undefined, signal: AbortSignal): Promise<Record<string, string> | null | false> {
+    if (signal.aborted) return false
+    const requestId = newId("question")
+    const d = deferred<Record<string, string> | null | false>()
+    this.pendingQuestions.set(requestId, d)
+    const onAbort = () => d.resolve(false)
+    signal.addEventListener("abort", onAbort, { once: true })
+    this.emit({ type: "agent.status", data: { status: "awaiting_approval" } })
+    this.emit({ type: "question.requested", data: { requestId, ...(toolCallId ? { toolCallId } : {}), questions } })
+    const answers = await d.promise
+    signal.removeEventListener("abort", onAbort)
+    this.pendingQuestions.delete(requestId)
+    // the daemon records the user's answer / decline; a cancel from this side is reported here
+    if (answers === false) this.emit({ type: "question.answered", data: { requestId, answers: {}, by: "cancelled" } })
+    if (!signal.aborted) this.emit({ type: "agent.status", data: { status: "busy" } })
+    return answers
   }
 
   private buildModelTools() {
@@ -412,6 +491,10 @@ class NativeSession implements AgentSession {
       this.pendingPerms.delete(id)
       d.resolve(null)
     }
+  }
+
+  async answerQuestion(requestId: string, answers: Record<string, string> | null): Promise<void> {
+    this.pendingQuestions.get(requestId)?.resolve(answers)
   }
 
   async respondPermission(requestId: string, optionId: string | null): Promise<void> {
@@ -463,6 +546,8 @@ class NativeSession implements AgentSession {
       model: this.resolved?.modelId,
       ...(this.forkedFrom ? { forkedFrom: this.forkedFrom } : {}),
       messages: this.messages,
+      ...(this.plan.length ? { plan: this.plan } : {}),
+      usage: { ...this.usage },
     }
     remember({ ...s, messages: [...this.messages] })
     try {
@@ -561,6 +646,7 @@ class NativeSession implements AgentSession {
     if (!r.trimmedOutputs && !r.droppedMessages) return false
     this.messages = r.messages
     this.usageMark = undefined
+    this.contextNow = this.estimatePromptTokens()
     this.ctx.log("info", `${what}: ${r.trimmedOutputs} tool outputs stubbed, ${r.droppedMessages} messages dropped`)
     return true
   }
@@ -571,7 +657,7 @@ class NativeSession implements AgentSession {
     const fallbackBudget = Math.floor(limit * this.compactThreshold * 0.8 * 4)
     const split = splitForCompaction(this.messages, this.compactKeep)
     if (!split) {
-      this.compactFailedAt = estimate
+      // nothing old enough to summarise yet: not a failed attempt (try again once there is)
       this.trim(fallbackBudget, "context near the limit, nothing to summarise; trimmed")
       return
     }
@@ -583,6 +669,8 @@ class NativeSession implements AgentSession {
       this.usageMark = undefined
       this.compactFailedAt = 0
       const after = this.estimatePromptTokens()
+      this.contextNow = after
+      this.emitUsage()
       this.ctx.log("info", `orch.note: context compacted — ${split.middle.length} messages summarised (~${estimate} → ~${after} tokens, limit ${limit})`)
       this.say("(context compacted)", "thought")
     } catch (e) {
@@ -608,7 +696,7 @@ class NativeSession implements AgentSession {
     let text = ""
     for await (const part of result.fullStream) {
       if (part.type === "text-delta") text += part.text
-      else if (part.type === "finish-step") this.addUsage(part.usage)
+      else if (part.type === "finish-step") this.addUsage(part.usage, false)
       else if (part.type === "error") throw part.error instanceof Error ? part.error : new Error(errMsg(part.error))
     }
     return text
@@ -633,7 +721,29 @@ class NativeSession implements AgentSession {
     return { instructions: { role: "system", content: this.system, providerOptions: ANTHROPIC_CACHE }, messages }
   }
 
+  /** One model step, retried with backoff on transient provider errors (only while nothing was streamed). */
   private async modelStep(signal: AbortSignal): Promise<StepResult> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.modelAttempt(signal)
+      } catch (e) {
+        if (signal.aborted) return { toolCalls: [] }
+        const cause = e instanceof StepFailed ? e.cause : e
+        if (isQuotaError(cause)) throw new Error(quotaMessage(cause, this.resolved.providerId))
+        const status = statusOf(cause)
+        // worded so the daemon recognizes it as a credentials problem
+        if (status === 401) throw new Error(`${this.resolved.providerId} rejected the API key (HTTP 401 unauthorized): ${errMsg(cause)}`)
+        const wait = e instanceof StepFailed && e.emitted ? undefined : retryDelay(cause, attempt, this.retry)
+        if (wait === undefined) throw cause instanceof Error ? cause : new Error(errMsg(cause))
+        const why = status ? `HTTP ${status}` : oneLine(errMsg(cause), 80)
+        this.ctx.log("warn", `model request failed (${why}); retry ${attempt + 1}/${this.retry.maxRetries} in ${Math.round(wait / 100) / 10}s`)
+        this.say(`(provider error: ${why}; retrying in ${Math.max(1, Math.round(wait / 1000))}s)`, "thought")
+        if (!(await sleep(wait, signal))) return { toolCalls: [] }
+      }
+    }
+  }
+
+  private async modelAttempt(signal: AbortSignal): Promise<StepResult> {
     const o = this.cfg.options ?? {}
     const sentLength = this.messages.length
     const req = this.requestMessages()
@@ -643,7 +753,7 @@ class NativeSession implements AgentSession {
       messages: req.messages,
       tools: this.modelTools,
       abortSignal: signal,
-      maxRetries: 2,
+      maxRetries: 0, // retried in modelStep, with backoff and quota detection
       ...(typeof o.temperature === "number" ? { temperature: o.temperature } : {}),
       ...(typeof o.maxOutputTokens === "number" ? { maxOutputTokens: o.maxOutputTokens } : {}),
       ...(o.providerOptions && typeof o.providerOptions === "object" ? { providerOptions: o.providerOptions as never } : {}),
@@ -651,6 +761,7 @@ class NativeSession implements AgentSession {
     })
     const open = new Map<string, { messageId: string; role: "assistant" | "thought"; text: string }>()
     const partialText: string[] = []
+    let emittedThought = false
     const out: StepResult = { toolCalls: [] }
     const finish = (id: string) => {
       const m = open.get(id)
@@ -668,6 +779,7 @@ class NativeSession implements AgentSession {
       }
       m.text += text
       if (role === "assistant") partialText.push(text)
+      else emittedThought = true
       this.emit({ type: "message.delta", data: { messageId: m.messageId, role, text } })
     }
     let streamError: unknown
@@ -720,7 +832,7 @@ class NativeSession implements AgentSession {
     }
     if (streamError) {
       void Promise.resolve(result.response).catch(() => {})
-      throw streamError instanceof Error ? streamError : new Error(errMsg(streamError))
+      throw new StepFailed(streamError, partialText.length > 0 || out.toolCalls.length > 0 || emittedThought)
     }
     const response = await result.response
     if (stepInput) this.usageMark = { tokens: stepInput, at: sentLength }
@@ -734,6 +846,8 @@ class NativeSession implements AgentSession {
       inputTokenDetails?: Partial<LanguageModelUsage["inputTokenDetails"]>
       outputTokenDetails?: Partial<LanguageModelUsage["outputTokenDetails"]>
     },
+    /** false for side calls (the compaction summary): their prompt is not the conversation's. */
+    isContext = true,
   ): number {
     const input = u.inputTokens ?? 0
     const output = u.outputTokens ?? 0
@@ -745,8 +859,23 @@ class NativeSession implements AgentSession {
     this.usage.output += output
     this.usage.reasoning += u.outputTokenDetails?.reasoningTokens ?? 0
     this.usage.costUsd += costUsd(this.price, { input, cacheRead, cacheWrite, output })
-    this.emit({ type: "usage.updated", data: { ...this.usage, source: "reported", mode: "cumulative" } })
+    // the window now holds this step's prompt plus what the model just wrote
+    if (isContext && input) this.contextNow = input + output
+    this.emitUsage()
     return input
+  }
+
+  private emitUsage() {
+    this.emit({
+      type: "usage.updated",
+      data: {
+        ...this.usage,
+        ...(this.contextNow ? { contextTokens: this.contextNow } : {}),
+        contextLimit: this.contextTokens,
+        source: "reported",
+        mode: "cumulative",
+      },
+    })
   }
 
   // ───────────────────────────── tools ─────────────────────────────
@@ -867,6 +996,8 @@ class NativeSession implements AgentSession {
         sandbox: t.category === "execute" ? this.currentSandbox() : undefined,
         vision: this.vision,
         allowPrivateFetch: this.cfg.options?.allowPrivateFetch === true,
+        toolCallId: id,
+        hooks: this.hooks,
       })
     } catch (e) {
       const refused = e instanceof PathEscapeError
@@ -960,6 +1091,16 @@ class NativeSession implements AgentSession {
 }
 
 // ───────────────────────────── helpers ─────────────────────────────
+
+/** A model step that failed; `emitted` = some of it already reached the user (no silent retry). */
+class StepFailed extends Error {
+  constructor(
+    override readonly cause: unknown,
+    readonly emitted: boolean,
+  ) {
+    super(errMsg(cause))
+  }
+}
 
 function userMessage(input: PromptInput): ModelMessage {
   const from = input.from && input.from !== "user" ? `[message from ${input.from}]\n` : ""

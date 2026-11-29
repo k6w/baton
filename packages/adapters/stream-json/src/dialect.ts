@@ -5,7 +5,7 @@
  * resulting BEP `tool.call` events by the session.
  */
 
-export type Dialect = "claude" | "amp" | "qwen"
+export type Dialect = "claude" | "amp" | "qwen" | "pi"
 
 type Input = Record<string, unknown>
 
@@ -71,9 +71,28 @@ const QWEN_TOOLS: Record<string, Mapper> = {
   agent: (i) => ({ name: "Task", input: i }),
 }
 
+/** Pi coding agent tools → Claude Code equivalents. */
+const PI_TOOLS: Record<string, Mapper> = {
+  read: (i) => ({ name: "Read", input: defined({ ...i, file_path: str(i.path) ?? str(i.file_path) }) }),
+  write: (i) => ({ name: "Write", input: defined({ ...i, file_path: str(i.path) ?? str(i.file_path), content: str(i.content) ?? "" }) }),
+  edit: (i) => ({
+    name: "Edit",
+    input: defined({
+      ...i,
+      file_path: str(i.path) ?? str(i.file_path),
+      old_string: str(i.oldText) ?? str(i.old_string) ?? "",
+      new_string: str(i.newText) ?? str(i.new_string) ?? "",
+    }),
+  }),
+  bash: (i) => ({ name: "Bash", input: defined({ ...i, command: str(i.command) ?? "" }) }),
+  grep: (i) => ({ name: "Grep", input: i }),
+  find: (i) => ({ name: "Glob", input: i }),
+  ls: (i) => ({ name: "LS", input: i }),
+}
+
 /** Native tool name/input → the Claude Code tool it corresponds to (identity when unknown). */
 export function normalizeTool(dialect: Dialect, name: string, input: Input): NormalizedTool {
-  const table = dialect === "amp" ? AMP_TOOLS : dialect === "qwen" ? QWEN_TOOLS : undefined
+  const table = dialect === "amp" ? AMP_TOOLS : dialect === "qwen" ? QWEN_TOOLS : dialect === "pi" ? PI_TOOLS : undefined
   const m = table?.[name]
   return m ? m(input) : { name, input }
 }
@@ -87,7 +106,9 @@ export interface NormalizeHooks {
  * Rewrite one stdout message into Claude Code's shape. Returns a new object (the input is not
  * mutated) so `raw` on emitted events can still carry the native frame.
  */
-export function normalizeMessage(dialect: Dialect, msg: Input & { type: string }, hooks: NormalizeHooks = {}): Input & { type: string } {
+export function normalizeMessage(dialect: Dialect, frame: Input & { type: string }, hooks: NormalizeHooks = {}): Input & { type: string } {
+  // Pi's events aren't Claude frames at all: convert first, then map its tools like the others
+  const msg = dialect === "pi" ? piToClaude(frame) : frame
   if (msg.type === "system") {
     if (dialect === "qwen") {
       const out: Input & { type: string } = { ...msg }
@@ -120,6 +141,57 @@ export function normalizeMessage(dialect: Dialect, msg: Input & { type: string }
     return changed ? { ...msg, message: { ...message, content } } : msg
   }
   return msg
+}
+
+const textOf = (content: unknown): string =>
+  typeof content === "string"
+    ? content
+    : Array.isArray(content)
+      ? (content as Input[])
+          .map((c) => (c?.type === "text" ? (str(c.text) ?? "") : ""))
+          .filter(Boolean)
+          .join("\n")
+      : ""
+
+/**
+ * One Pi RPC event (`pi --mode rpc`) → the Claude stream-json frame it amounts to: a finished
+ * assistant message (text, thinking, tool calls), a tool result, the end of a turn, or an error.
+ * Streaming updates are skipped (the finished message carries the same text).
+ */
+export function piToClaude(m: Input & { type: string }): Input & { type: string } {
+  switch (m.type) {
+    case "message_end": {
+      const message = obj(m.message)
+      if (message.role !== "assistant" || !Array.isArray(message.content)) return { type: "pi_skip" }
+      const content = (message.content as Input[]).flatMap((b): Input[] => {
+        if (b?.type === "text") return [{ type: "text", text: str(b.text) ?? "" }]
+        if (b?.type === "thinking") return [{ type: "thinking", thinking: str(b.thinking) ?? "" }]
+        if (b?.type === "toolCall") return [{ type: "tool_use", id: String(b.id), name: String(b.name ?? "tool"), input: obj(b.arguments) }]
+        return []
+      })
+      const u = obj(message.usage)
+      const usage =
+        typeof u.input === "number"
+          ? { input_tokens: u.input, output_tokens: Number(u.output ?? 0), cache_read_input_tokens: Number(u.cacheRead ?? 0) }
+          : undefined
+      return { type: "assistant", message: { role: "assistant", id: str(message.id), content, ...(usage ? { usage } : {}) } }
+    }
+    case "tool_execution_end": {
+      const r = obj(m.result)
+      const text = textOf(r.content) || (typeof m.result === "string" ? m.result : "")
+      return {
+        type: "user",
+        message: { role: "user", content: [{ type: "tool_result", tool_use_id: String(m.toolCallId), content: text, is_error: m.isError === true }] },
+      }
+    }
+    case "agent_end":
+      return { type: "result", subtype: "success", is_error: false, result: "" }
+    case "response":
+      if (m.success === false) return { type: "system", subtype: "error", error: str(m.error) ?? `pi: ${String(m.command ?? "command")} failed` }
+      return { type: "pi_skip" }
+    default:
+      return { type: "pi_skip" }
+  }
 }
 
 /** Error text carried by an Amp/Qwen failure result or system error frame, if any. */

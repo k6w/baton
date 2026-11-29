@@ -16,6 +16,7 @@ import {
   SPINNERS,
   STATUS_STYLES,
   STYLES,
+  SYNTAX_FALLBACK,
   TOKENS,
 } from "./index.ts"
 
@@ -91,6 +92,19 @@ describe("themes", () => {
     expect(t.backgroundPanel).toBe("transparent")
     expect(t.accent).toBe("#ff0000")
     expect(t.diffAddedBg).toMatch(/^#/) // filled from baton fallback
+  })
+
+  test("syntax tokens: every builtin has readable ones; partial themes derive them from their own palette", () => {
+    for (const name of Object.keys(BUILTIN_THEMES)) {
+      const t = loadTheme(name, { appearance: BUILTIN_THEMES[name]!.appearance, dirs: { opencode: false } })
+      for (const tok of Object.keys(SYNTAX_FALLBACK) as (keyof typeof SYNTAX_FALLBACK)[]) {
+        expect(t[tok], `${name} ${tok}`).toMatch(/^#[0-9a-f]{6}$/)
+        if (tok !== "syntaxComment") expect(contrastRatio(t[tok], t.background), `${name} ${tok}`).toBeGreaterThanOrEqual(2.9)
+      }
+    }
+    const t = resolveTheme({ name: "x", source: "global", file: { theme: { primary: "#123456", success: "#00aa00", syntaxString: "#abcdef" } } }, "dark")
+    expect(t.syntaxFunction).toBe("#123456")
+    expect(t.syntaxString).toBe("#abcdef")
   })
 
   test("base16 import + user dirs override builtins", () => {

@@ -1,0 +1,12 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`layoutLane draws bars, ticks, approvals and merges 1`] = `"      ······━━┿━◆━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━·····⎇···"`;
+
+exports[`layoutTimeline: arrows between lanes with a connector 1`] = `
+"·━━━━━━━━·····················▲···························◆·
+                              │                             
+     ·····━━┿━━━━━━━↓━━━━━━━▲━↑━━━━━━━━━━···········⎇·······
+                    │       │                               
+      ······━━┿━◆━━━▼━━━━━━━↑━━━━━━━━━━━━━━━━━━━━━━·····⎇···
+                                                            "
+`;

@@ -9,8 +9,8 @@
  * - worktree and project paths shortened to the part that means something;
  * - command output without terminal escape codes.
  */
-import { type AttentionItem, attentionItems, collapseEchoes, type FeedItem, type RunState } from "@batonsh/kernel"
-import type { ToolKind } from "@batonsh/protocol"
+import { type AttentionItem, attentionItems, collapseEchoes, displayStatus, type FeedItem, type RunState } from "@batonsh/kernel"
+import type { Question, ToolKind } from "@batonsh/protocol"
 
 // ───────────────────────────── text ─────────────────────────────
 
@@ -84,6 +84,8 @@ const BATON_TOOLS: Record<string, string> = {
   merge: "Merge",
   request_review: "Ask for review",
   submit_review: "Review",
+  submit_report: "Hand in report",
+  read_report: "Read report",
   claim_files: "Claim files",
   release_files: "Release files",
   report_progress: "Report progress",
@@ -268,6 +270,8 @@ export type WebItem =
       ts: number
     }
   | { k: "ask"; id: string; text: string; resolved?: string; ts: number }
+  /** A question to the user: answerable inline while `open`, then shows the answers. */
+  | { k: "question"; id: string; questions: Question[]; answers?: Record<string, string>; resolved?: string; open: boolean; ts: number }
   | { k: "note" | "error"; id: string; text: string; ts: number }
 
 export interface ViewContext {
@@ -326,10 +330,30 @@ export function webItem(it: FeedItem, ctx: ViewContext): WebItem[] {
     }
     case "permission":
       return [{ k: "ask", id: it.id, text: short(it.title), resolved: it.resolved, ts: it.ts }]
+    case "question":
+      return [
+        {
+          k: "question",
+          id: it.id,
+          questions: it.questions.map((q) => ({
+            ...q,
+            question: short(q.question),
+            options: q.options.map((o) => ({ ...o, description: short(o.description) })),
+          })),
+          ...(it.answers ? { answers: it.answers } : {}),
+          ...(it.resolved ? { resolved: it.resolved } : {}),
+          open: !it.resolved,
+          ts: it.ts,
+        },
+      ]
     case "error":
       return [{ k: "error", id: it.id, text: short(it.text), ts: it.ts }]
     case "note":
       return [{ k: "note", id: it.id, text: short(it.text), ts: it.ts }]
+    case "todo": {
+      const mark = { completed: "☒", in_progress: "▸", pending: "☐" } as const
+      return [{ k: "note", id: it.id, text: it.entries.map((x) => `${mark[x.status]} ${x.content}`).join("\n"), ts: it.ts }]
+    }
   }
 }
 
@@ -369,6 +393,7 @@ export function buildView(s: RunState, opts: ViewOptions = {}) {
   const lead = s.orchestratorId
   const attention = attentionItems(s).map((a: AttentionItem) => {
     const p = a.requestId ? s.approvals.get(a.requestId) : undefined
+    const q = a.kind === "question" && a.requestId ? s.questions.get(a.requestId) : undefined
     return {
       ...a,
       title: shortenPaths(a.title, ctx.projectRoot),
@@ -376,8 +401,22 @@ export function buildView(s: RunState, opts: ViewOptions = {}) {
       agent: a.agentId ? name(a.agentId) : undefined,
       toolKind: p?.kind,
       options: p?.options,
+      ...(q ? { questions: q.questions } : {}),
     }
   })
+  // spend rate, projected total and ETAs as of now (the page counts the ETAs down between views)
+  const fc = s.forecast
+  const etaOf = (id: string) => {
+    const e = fc.agents[id]
+    return e && e.etaMs !== undefined && e.basis !== "done" ? { ms: Math.round(e.etaMs), confidence: e.confidence, basis: e.basis } : undefined
+  }
+  const forecast = {
+    spendPerHour: fc.spendPerHour,
+    projectedUsd: fc.projectedUsd,
+    remainingMs: Math.round(fc.remainingMs),
+    ...(fc.budgetUsd !== undefined ? { budgetUsd: fc.budgetUsd, budgetUsed: fc.budgetUsed, budgetProjected: fc.budgetProjected } : {}),
+    ...(fc.budgetHitInMs !== undefined ? { budgetHitInMs: Math.round(fc.budgetHitInMs) } : {}),
+  }
   return {
     v: 2,
     project: s.projectName,
@@ -386,11 +425,20 @@ export function buildView(s: RunState, opts: ViewOptions = {}) {
     mode: s.mode,
     viewers: [...new Set(s.viewers.map((v) => v.name))],
     totals: s.totals,
-    lead: lead ? agentOf(s, lead) : undefined,
-    agents: shown.filter((a) => !a.isOrchestrator).map((a) => agentOf(s, a.agentId)),
+    forecast,
+    lead: lead ? { ...agentOf(s, lead), eta: etaOf(lead) } : undefined,
+    agents: shown.filter((a) => !a.isOrchestrator).map((a) => ({ ...agentOf(s, a.agentId), eta: etaOf(a.agentId) })),
     attention,
     plan: s.plan ? { status: s.plan.status, notes: s.plan.notes } : undefined,
-    tasks: [...s.tasks.values()].map((t) => ({ id: t.taskId, title: t.title, state: t.state, owner: t.owner ? name(t.owner) : undefined })),
+    tasks: [...s.tasks.values()].map((t) => ({
+      id: t.taskId,
+      title: t.title,
+      state: t.state,
+      owner: t.owner ? name(t.owner) : undefined,
+      ...(t.doneWhen?.length ? { doneWhen: t.doneWhen } : {}),
+      ...(t.boundaries?.length ? { boundaries: t.boundaries } : {}),
+      ...(t.evidence === "screenshots" ? { evidence: t.evidence } : {}),
+    })),
     // the conversation between agents, without the heartbeats
     bus: s.bus
       .filter((m) => m.kind !== "heartbeat" && m.kind !== "progress")
@@ -439,6 +487,8 @@ function agentOf(s: RunState, id: string) {
     role: a.role,
     lead: !!a.isOrchestrator,
     status: a.status,
+    /** Waiting on its own question (status stays awaiting_approval for the watchdog): shown as "waiting for you". */
+    question: displayStatus(s, id) === "question",
     detail: a.statusDetail,
     approval: a.approval,
     access: a.access,
@@ -447,6 +497,10 @@ function agentOf(s: RunState, id: string) {
     toolCalls: a.toolCalls,
     diff: a.diff,
     progress: a.progress,
+    /** Its own to-do list, when its agent CLI reports one. */
+    todos: planEntriesOf(a),
+    /** How full its context window is, 0–1, when its usage says. */
+    context: contextOf(a.usage),
     startedAt: a.startedAt,
     turnStartedAt: a.turnStartedAt,
     lastEventAt: a.lastEventAt,
@@ -465,6 +519,40 @@ function agentOf(s: RunState, id: string) {
         }
       : undefined,
   }
+}
+
+export interface TodoEntry {
+  content: string
+  status: "pending" | "in_progress" | "completed"
+}
+
+/**
+ * An agent's to-do list (`planEntries`, from its CLI's plan updates), read defensively: the field
+ * is newer than this view and may be missing or partly filled.
+ */
+export function planEntriesOf(a: unknown): TodoEntry[] | undefined {
+  const raw = (a as { planEntries?: unknown } | undefined)?.planEntries
+  if (!Array.isArray(raw)) return undefined
+  const out: TodoEntry[] = []
+  for (const e of raw.slice(0, 50)) {
+    const content = typeof e === "string" ? e : typeof e?.content === "string" ? e.content : ""
+    if (!content.trim()) continue
+    const st = String((e as { status?: unknown })?.status ?? "")
+    const status = st === "completed" || st === "done" ? "completed" : st === "in_progress" || st === "active" ? "in_progress" : "pending"
+    out.push({ content: clip(content.trim(), 240), status })
+  }
+  return out.length ? out : undefined
+}
+
+/** How full the context window is (0–1) from `contextPct` (0–1 or 0–100) or `contextTokens / contextLimit`. */
+export function contextOf(usage: unknown): number | undefined {
+  const u = usage as { contextPct?: unknown; contextTokens?: unknown; contextLimit?: unknown } | undefined
+  if (!u) return undefined
+  let p: number | undefined
+  if (typeof u.contextPct === "number" && Number.isFinite(u.contextPct)) p = u.contextPct > 1 ? u.contextPct / 100 : u.contextPct
+  else if (typeof u.contextTokens === "number" && typeof u.contextLimit === "number" && u.contextLimit > 0) p = u.contextTokens / u.contextLimit
+  if (p === undefined || !Number.isFinite(p) || p < 0) return undefined
+  return Math.min(1, p)
 }
 
 /** An agent's latest action in the same words as its feed (its last tool call, input and all). */

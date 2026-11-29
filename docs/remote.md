@@ -7,8 +7,9 @@ baton web          # this machine only
 baton web --lan    # reachable from your phone on the same network — scan the QR code
 ```
 
-Or `/web` inside the TUI (press `l` there to allow your network, `c` to copy the link). You get one page
-that works on a phone and on a big screen:
+Or `/web` inside the TUI (press `l` there to allow your network, `c` to copy the link). Scan the QR code with
+your phone to pair it (see [Pairing and devices](#pairing-and-devices)). You get one page that works on a phone
+and on a big screen:
 
 - **Inbox:** everything that needs you. Allow / Always allow / Deny for approvals (`Y` / `N` on a keyboard),
   Approve / Reject for plans, Merge for finished work. Problems (a crashed agent, a stuck one) can be dismissed
@@ -17,15 +18,27 @@ that works on a phone and on a big screen:
   each one says what it did (Run `npm test`, Edit `src/app.ts`) and opens to its output or diff. Thinking is
   folded, results agents send each other are cards (done or failed, lines changed, acceptance checks, work
   waiting to be merged), and Baton's own coordination calls are hidden until you ask for them. A line at the
-  end shows what a working agent is doing right now.
-- **Agents:** cards with status, current step, progress, changes and cost; filter by working / needs you /
+  end shows what a working agent is doing right now. Code blocks are syntax-highlighted, each tool call is
+  one line until you open it, and the **verbose** switch opens all of them. An agent's todo list and context
+  use are shown with it.
+- **Questions** an agent asks you: answer them in the inbox or right in the conversation, by picking an option
+  or typing your own answer.
+- **Agents:** cards with status, current step, progress, changes, cost, elapsed time, todo count, context and an
+  ETA; sleeping agents have their own status light; filter by working / needs you /
   idle / stopped. An agent's page has Message, Interrupt, Merge and Stop.
 - **Activity:** the plan with its progress, and what agents tell each other, newest first.
 - **Changes:** every worktree with unmerged work, its files and a Merge button.
 - **The autonomy switch** (normal · auto · YOLO · ask) and an input for tasks, `@agent` messages and `/commands`,
-  with suggestions as you type (`@` for agents, `/` for commands, ↑ for earlier messages).
+  with fuzzy suggestions as you type (`@` for agents and project files, `/` for commands). ↑ goes through earlier
+  messages; the history and your unsent draft are kept per device. A long paste becomes a chip. While the agent
+  you're writing to is busy, **Auto / Steer / Queue** picks how the message reaches it (Auto steers when the agent
+  can take it, else waits for its turn to end).
 - **Ctrl K** opens a command menu (go to any view or agent, merge, interrupt, switch autonomy, show coordination
   calls). Single keys: `I` inbox, `L` lead, `A` agents, `T` activity, `C` changes, `/` to type.
+
+Come back after five minutes or more with the page in the background and a **While you were away** card sums
+up what happened (merges, failures, results, reviews, cost) and what is waiting on you. Secrets in it are
+redacted. The run totals include the spend rate and a projected total.
 
 On a desktop the run's details sit on the right (an agent's model, cost, files and conflicts; otherwise totals,
 the plan and what's waiting to be merged). On a phone the views are tabs at the bottom.
@@ -34,11 +47,57 @@ It updates live and keeps running inside the daemon after the command exits; `ba
 `[remote] autostart = true` starts it with the daemon, and `port = 4777` keeps the address stable for
 bookmarks.
 
+## Pairing and devices
+
+The QR code (and the link under it) carries a **one-time pairing code**, also shown as `ABCD-EFGH`. It works
+once and expires after 10 minutes; `p` in `/web` (or running `baton web` again) shows a new one. Opening it
+trades the code for a key of that device's own, named after the browser ("iPhone · Safari"; rename it from the
+page). The code sits in the URL *fragment*, which browsers never send to a server, and the page drops it from
+the address bar right away.
+
+Paired devices are listed with when they were paired and last seen:
+
+- **TUI** `/web`: ↑↓ to pick one, `x` twice to sign it out, `X` twice to sign out every device and the legacy link.
+- **Web view**: command menu (`Ctrl K`) → *Paired devices*: rename, sign out one, or sign out everything.
+- **CLI**: `baton web --devices`, `baton web --revoke <id|legacy|all>`.
+
+A signed-out device is cut off at once (its live connection ends) and is asked to pair again.
+
+Links from before pairing (`…/#t=<token>`, one key shared by everyone who has the link) keep working and are
+listed as **legacy link**. Revoke it once your devices are paired; `baton web --rotate` makes a new one.
+
+Devices are kept next to the link token in Baton's state directory (`<state>/remote/<project>.devices.json`,
+readable by you only). Only a hash of each device's key is stored.
+
+## What a phone can do
+
+Whatever key it uses, the web view only offers: reading the run, answering approvals, plans and questions,
+sending tasks and `@agent` messages (and editing or cancelling them before they're read), interrupting or
+stopping an agent, and merging an agent's work (the page asks first; the API refuses a merge without
+`confirm: true`).
+
+Slash commands typed there are limited to `[remote] commands`. The default list:
+
+```toml
+[remote]
+commands = ["agents", "approve", "deny", "plan", "interrupt", "kill", "merge", "diff", "review", "sync",
+            "undo", "label", "rename", "roles", "skills", "spawn", "autonomy"]
+```
+
+- `/spawn` from a phone starts your own roles and `[agents.x]` profiles only, not a raw adapter
+  (`/spawn codex`); add `"spawn:any"` to allow those.
+- `/autonomy` and the autonomy switch only go stricter (normal, ask); add `"autonomy:any"` for auto and `"yolo"`
+  for YOLO.
+- Anything else (`/yolo`, `/features`, `/mode`, `/model`, `/team`, `/recipe`, `/issue`, `/pr`, `/notes`, …) is
+  refused with a message saying which word to add. Setting `commands` replaces the default list, so list
+  everything you want. A repository's own `.baton/config.toml` can't change it without `baton trust`.
+
 **Security.**
 - Off by default and bound to 127.0.0.1 unless you ask for `--lan`.
-- Every API call needs the project's access token. The printed link carries it in the URL *fragment*, which
-  browsers never send to a server; the page then keeps it in local storage.
-- `baton web --rotate` makes a new token and invalidates old links.
+- Every API call needs a key: a paired device's own, or the legacy link token. Pairing codes and the legacy
+  token travel only in the URL *fragment*, which browsers never send to a server; the page keeps its key in
+  local storage.
+- `baton web --rotate` makes a new legacy link token and invalidates old links; paired devices keep working.
 - Requests must address the server by IP, `localhost`, this machine's name, its Tailscale name or `remote.public_url`.
   Other host names get `421`, so a web page can't reach the server through DNS rebinding.
 - Encryption: `--https` serves it with a certificate Baton creates for this machine (your phone asks you to trust it

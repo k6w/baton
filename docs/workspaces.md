@@ -44,6 +44,7 @@ your project (working tree, your index untouched)
 | status bar | `⎇ 7 unmerged` or `▲ 1 conflict` |
 | `ctrl+d` Changes | every worker branch with its files, `+/−`, review and merge state · `enter` diff · `m` merge · `s` sync · `r` review |
 | `d` on a focused card | that agent's diff (`m` merges from there) |
+| diff view | `[` / `]` previous / next hunk · `a` accept the hunk · `x` reject it: it is reverted in the worker's worktree and the worker is told · `c` comment on a line, `C` send the comments |
 | `ctrl+g` Task plan | the orchestrator's plan with states, owners and dependencies · `a` approve / `x` reject when a plan is proposed |
 
 ## File claims
@@ -57,10 +58,33 @@ asking it to coordinate. Claims expire (30 minutes by default) and are released 
 The orchestrator records its plan with `plan_tasks` (ids, titles, dependencies, owned files, acceptance checks)
 and links workers to tasks with `spawn_agent(task_id: …)`. Task states update as results come back.
 
+A task can also say what "done" means:
+
+| Field | Meaning |
+|---|---|
+| `done_when` | plain-language conditions ("the empty-input case returns 400") |
+| `boundaries` | what the worker must not touch ("don't change src/api") |
+| `evidence` | `"screenshots"`: the result must list screenshots that exist · `"none"`: no evidence needed, even for a UI role |
+
+A worker spawned with `task_id` starts with a **Done means** block built from these and the acceptance check.
+The plan view (`ctrl+g`) and the web plan show them. With `[features] ui_evidence` on (the default),
+`frontend` and `visual-qa` workers and tasks with `evidence = "screenshots"` must end with an Evidence section
+whose screenshot paths exist; Baton sends a result without them back once.
+
 With `orchestrator.plan_approval = true`, `plan_tasks` waits for you:
 - `ctrl+g` shows the plan.
 - `/plan approve` lets the orchestrator dispatch.
 - `/plan reject <why>` sends your notes back so it revises the plan.
+
+## Undo and cleanup
+
+`/undo` (or `u` in Changes) takes a merge back off the branch while it is still the tip. The undo record is
+kept in the event log and its commits are pinned under `refs/baton/undo/`, so undo still works after a restart
+or a resumed run. The last 20 merges are kept.
+
+Worktrees of ended runs are cleaned up when the daemon starts, and on demand with `baton gc` (`--dry-run` to
+see what would go). Only worktrees whose content equals their recorded base are removed: anything uncommitted
+or unmerged is kept and listed.
 
 ## Opting out
 

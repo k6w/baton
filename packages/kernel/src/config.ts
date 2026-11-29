@@ -13,6 +13,7 @@ import { join } from "node:path"
 import { shellCommand } from "@batonsh/protocol"
 import { parse as parseToml } from "smol-toml"
 import { z } from "zod"
+import { roleFileSurface } from "./catalog.ts"
 import { PROJECT_LAYERS, stripUntrusted, type TrustEntry, trustedIds, trustSurface } from "./trust.ts"
 
 const Approval = z.enum(["ask", "auto-edit", "auto", "yolo"])
@@ -86,7 +87,7 @@ export const AgentStyle = z.object({
   name_pattern: z.string().optional(),
 })
 
-export const UiConfig = z.object({
+const UiConfigObject = z.object({
   theme: z.string().default("baton"),
   /** Style preset (shapes, not colors): classic · modern · minimal · accent · tabs · neon · retro · zen · paper · glass · brutalist. Sets the keys below. */
   style: z.string().default("classic"),
@@ -105,7 +106,14 @@ export const UiConfig = z.object({
   density: z.enum(["comfy", "compact"]).default("comfy"),
   /** native = each agent mimics its own CLI's look; unified = one look for all. */
   render_style: z.enum(["native", "unified"]).default("native"),
+  /** A spinner by name (star, dots, moon, …) or "custom" with spinner_frames (also: spinner = { frames = [...], interval = 80 }). */
   spinner: z.string().default("star"),
+  /** Frames of your own spinner (ui.spinner = "custom"). */
+  spinner_frames: z.array(z.string().min(1)).optional(),
+  /** Milliseconds per frame of your own spinner. */
+  spinner_interval: z.number().int().min(16).max(2000).optional(),
+  /** Spinner colour: a theme token name (accent, primary, success, …) or "#rrggbb". Empty = the theme's spinner colour. */
+  spinner_color: z.string().default(""),
   verbs: z.array(z.string()).optional(),
   animations: z.boolean().default(true),
   fps: z.number().int().min(5).max(120).default(30),
@@ -114,19 +122,98 @@ export const UiConfig = z.object({
   max_columns: z.number().int().min(1).default(4),
   show_bus: z.boolean().default(true),
   show_thoughts: z.boolean().default(false),
+  /** Verbose transcripts: thoughts shown, longer tool output, raw tool input (ctrl+o). */
+  verbose: z.boolean().default(false),
+  /** Vim-style normal/insert modes in the message box (/vim). */
+  vim: z.boolean().default(false),
+  /** Syntax highlighting in code blocks and diffs. */
+  syntax: z.boolean().default(true),
+  /** Composer: editor for ctrl+g ("" = $VISUAL, then $EDITOR, then a platform default). */
+  editor: z.string().default(""),
+  /** Composer: how many sent messages to keep in the saved input history. */
+  history_size: z.number().int().min(1).max(100_000).default(1000),
+  /** Composer: keep input history per project or one shared history. */
+  history_scope: z.enum(["project", "global"]).default("project"),
+  /** Composer: a paste with more lines than this becomes a chip (0 = never). */
+  paste_collapse_lines: z.number().int().min(0).default(10),
+  /** Composer: inline small @file mentions into the message when sending. */
+  mentions_expand: z.boolean().default(false),
+  /** Shown on a card before its agent has output: adapter version model dir approval role session context cost todo branch elapsed files. */
   card_fields: z.array(z.string()).default(["adapter", "version", "model", "dir", "approval"]),
+  /** Card title as a format string, e.g. "{name} · {model}" ({name} {role} {label} {adapter} {model} {status} {ctx} {context} {cost} {todo} {branch} {elapsed} {files} {progress}). Empty = name and role. */
+  card_header: z.string().default(""),
+  /** An extra line at the bottom of every card, same variables, e.g. "{context} · {cost} · {elapsed}". Empty = none. */
+  card_status: z.string().default(""),
   status_left: z.string().default("{trust} {focus} {dot} {running}/{total} {noun} running · {calls} calls · {msgs} msgs  {attention}"),
-  status_right: z.string().default("{viewers}  {unmerged}  {cost}  {added} {removed}  {repo}@{branch}"),
+  status_right: z.string().default("{viewers}  {unmerged}  {model} · {ctx}  {cost}  {added} {removed}  {repo}@{branch}"),
+  /** A command whose first output line becomes {custom}: it gets the run as JSON on stdin (ANSI colours kept). */
+  status_command: z.string().default(""),
+  /** How often the status command runs (ms). */
+  status_command_interval_ms: z.number().int().min(250).default(2000),
   timestamp_format: z.enum(["ss.mmm", "hh:mm:ss", "relative"]).default("ss.mmm"),
   mouse: z.boolean().default(true),
-  /** One-line hint bar with the keys that matter in the current context. */
-  hints: z.boolean().default(true),
+  /** Leader key for chords: with "ctrl+x", a [keys] binding "<leader> m" means ctrl+x then m. Empty = none. */
+  leader: z.string().default(""),
+  /** Where runtime tweaks (ctrl+t, ctrl+l, …) are saved: global = for you everywhere · project = this project only (.baton/ui.json). */
+  remember: z.enum(["global", "project"]).default("global"),
+  /** One-line hint bar with the keys that matter right now: auto = each hint retires once you've used its key 3 times · always · never (true/false still work). */
+  hints: z.preprocess((v) => (v === true ? "auto" : v === false ? "never" : v), z.enum(["auto", "always", "never"])).default("auto"),
   /** Show "⚑ 2 baton · project" in the terminal tab title. */
   tab_title: z.boolean().default(true),
   /** Render agents' Markdown (bold, lists, tables, code blocks); off shows the raw text. */
   markdown: z.boolean().default(true),
+  /** Per-worker notifications: needs-you = a worker asked a question or needs approval · needs-you-or-finished = also when one finishes its task · off. */
+  notify: z.enum(["needs-you", "needs-you-or-finished", "off"]).default("needs-you"),
+  /** Coming back after this many seconds away (terminal unfocused, or focus mode) shows a "while you were away" card. 0 = never. */
+  digest_after_s: z.number().int().min(0).default(300),
+  /** Take the wheel: embedded = the agent's CLI in a pane inside Baton · attach = it gets the whole terminal while Baton waits. */
+  takeover: z.enum(["embedded", "attach"]).default("embedded"),
 })
-export type UiConfig = z.infer<typeof UiConfig>
+
+/**
+ * `spinner = { frames = ["◐", "◓", "◑", "◒"], interval = 120 }` is your own spinner: it becomes
+ * spinner = "custom" with spinner_frames / spinner_interval.
+ */
+function liftSpinner(v: unknown): unknown {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return v
+  const ui = v as Record<string, unknown>
+  const sp = ui.spinner
+  if (!sp || typeof sp !== "object" || Array.isArray(sp)) return v
+  const { frames, interval } = sp as { frames?: unknown; interval?: unknown }
+  return {
+    ...ui,
+    spinner: "custom",
+    ...(frames !== undefined ? { spinner_frames: frames } : {}),
+    ...(interval !== undefined ? { spinner_interval: interval } : {}),
+  }
+}
+
+export const UiConfig = z.preprocess(liftSpinner, UiConfigObject)
+export type UiConfig = z.infer<typeof UiConfigObject>
+
+/**
+ * Slash commands a phone may run through the web view by default: reading the run, answering, steering and
+ * merging. /spawn takes only your roles and profiles there, /autonomy only a stricter mode.
+ */
+export const REMOTE_COMMANDS = [
+  "agents",
+  "approve",
+  "deny",
+  "plan",
+  "interrupt",
+  "kill",
+  "merge",
+  "diff",
+  "review",
+  "sync",
+  "undo",
+  "label",
+  "rename",
+  "roles",
+  "skills",
+  "spawn",
+  "autonomy",
+] as const
 
 export const BatonConfig = z.object({
   project: z.object({ name: z.string().optional() }).default({}),
@@ -167,7 +254,7 @@ export const BatonConfig = z.object({
       claude: z.boolean().default(true),
       /** Also offer your personal ~/.claude/skills. */
       claude_user: z.boolean().default(false),
-      /** Offer the skills that ship with Baton (design-taste, visual-qa, ui-evidence). */
+      /** Offer the skills that ship with Baton (engineering, UI and planning know-how; `baton skills` lists them). */
       builtin: z.boolean().default(true),
     })
     .default({ dirs: [], claude: true, claude_user: false, builtin: true }),
@@ -185,8 +272,10 @@ export const BatonConfig = z.object({
       acceptance: z.boolean().default(true),
       /** Team notes: agents record facts (note / recall) in .baton/notes.md and new workers start with them. Opt-in. */
       notes: z.boolean().default(false),
+      /** UI evidence: frontend / visual-qa workers (or tasks with evidence: "screenshots") must list screenshots that exist. */
+      ui_evidence: z.boolean().default(true),
     })
-    .default({ roles: true, skills: true, acceptance: true, notes: false }),
+    .default({ roles: true, skills: true, acceptance: true, notes: false, ui_evidence: true }),
   /** Team notes settings (turn them on with features.notes). */
   notes: z
     .object({
@@ -261,20 +350,37 @@ export const BatonConfig = z.object({
       loop_repeats: z.number().int().nonnegative().default(4),
     })
     .default({ stall_s: 300, loop_repeats: 4 }),
+  /** Memory hygiene: idle workers sleep (session closed, worktree kept) and spawns stop when RAM runs low. */
+  resources: z
+    .object({
+      /**
+       * Close the session of a worker idle this long (seconds, 0 = off). It keeps its worktree,
+       * claims and name; the next message or task resumes it. Never the lead, never one with
+       * pending approvals, questions, queued input or a merge in progress.
+       */
+      idle_sleep_s: z.number().int().nonnegative().default(120),
+      /** Keep at most one warm idle worker per this many GiB of RAM (0 = no cap); the longest-idle sleep first. */
+      warm_per_gib: z.number().nonnegative().default(8),
+      /** …but always allow this many warm idle workers. */
+      warm_min: z.number().int().nonnegative().default(2),
+      /** Refuse new spawns while free RAM is below this (GiB, 0 = off). */
+      min_free_gib: z.number().nonnegative().default(1.5),
+    })
+    .default({ idle_sleep_s: 120, warm_per_gib: 8, warm_min: 2, min_free_gib: 1.5 }),
   notify: z
     .object({
       /** Desktop notifications (OSC 9/777 via the terminal). */
       desktop: z.boolean().default(true),
       /** Ring the terminal bell. */
       bell: z.boolean().default(false),
-      /** Play a sound: system = a different system sound per kind (approval, done, error, merge). */
-      sound: z.enum(["off", "system"]).default("off"),
+      /** Play a sound: system = a different system sound per kind · builtin = Baton's own short chimes · off. */
+      sound: z.enum(["off", "system", "builtin"]).default("off"),
       /** Your own sound files per kind, e.g. { approval = "~/sounds/ding.wav" }. */
       sounds: z.record(z.string(), z.string()).default({}),
       /** Also notify while the Baton window has focus. */
       when_focused: z.boolean().default(false),
-      /** approval = an agent needs you · done = the orchestrator finished · error = an agent failed · merge = a merge landed or failed */
-      events: z.array(z.enum(["approval", "done", "error", "merge"])).default(["approval", "done", "error"]),
+      /** approval = an agent needs your OK · question = an agent asked you something · done = the orchestrator finished · error = an agent failed · merge = a merge landed or failed */
+      events: z.array(z.enum(["approval", "question", "done", "error", "merge"])).default(["approval", "question", "done", "error"]),
       /** POST notifications here even when no TUI is attached (phone, chat). */
       webhook: z.string().optional(),
       /** json: {title, body, kind, …} · ntfy: ntfy.sh-style text + headers · slack: {text} */
@@ -282,7 +388,15 @@ export const BatonConfig = z.object({
       /** Shell command run per notification; receives JSON on stdin and BATON_TITLE/BATON_BODY env vars. */
       command: z.string().optional(),
     })
-    .default({ desktop: true, bell: false, sound: "off", sounds: {}, when_focused: false, events: ["approval", "done", "error"], webhook_format: "json" }),
+    .default({
+      desktop: true,
+      bell: false,
+      sound: "off",
+      sounds: {},
+      when_focused: false,
+      events: ["approval", "question", "done", "error"],
+      webhook_format: "json",
+    }),
   workspace: z
     .object({
       /** worktree: every worker gets its own git worktree; shared: everyone edits the project directly. */
@@ -374,8 +488,13 @@ export const BatonConfig = z.object({
       tailscale: z.boolean().default(false),
       /** How phones reach the web view (e.g. a Tailscale / tunnel URL); used for one-tap approve buttons in notifications. */
       public_url: z.string().optional(),
+      /**
+       * Slash commands a phone (the web view) may run. Replaces the default list; add "yolo", "features",
+       * "spawn:any" (raw adapters), "autonomy:any" (auto), "mode", "model", "pr", … to allow more.
+       */
+      commands: z.array(z.string().toLowerCase()).default([...REMOTE_COMMANDS]),
     })
-    .default({ autostart: false, lan: false, port: 0, tls: "off", tailscale: false }),
+    .default({ autostart: false, lan: false, port: 0, tls: "off", tailscale: false, commands: [...REMOTE_COMMANDS] }),
   daemon: z
     .object({
       /** Keep the daemon alive after the last client detaches. */
@@ -525,6 +644,8 @@ export function loadConfig(
     }
     mergeInto(merged, data, layer.name, provenance)
   }
+  // role files are applied by loadRoles; they only need listing here so `baton trust` covers them
+  if (trusted && opts.projectRoot) untrusted.push(...roleFileSurface(opts.projectRoot).filter((e) => !trusted.has(e.id)))
 
   // One bad key must not take the whole config down: drop each invalid leaf (reporting
   // where it came from) and re-validate, so every other setting still applies.
@@ -541,6 +662,25 @@ export function loadConfig(
     }
   }
   return { config: BatonConfig.parse({}), provenance: {}, layers, errors, untrusted, failed }
+}
+
+/**
+ * The `[ui]` keys this project sets itself (.baton/config.toml, then .baton/config.local.toml, then
+ * BATON_UI__* env vars). They win over the runtime prefs you saved elsewhere (ctrl+t, ctrl+l, …).
+ */
+export function projectUiOverrides(projectRoot: string | undefined, env: Record<string, string | undefined> = process.env): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  const ignore: string[] = []
+  const add = (data: Record<string, unknown> | undefined) => {
+    const ui = data?.ui
+    if (ui && typeof ui === "object" && !Array.isArray(ui)) Object.assign(out, ui)
+  }
+  if (projectRoot) {
+    add(readToml(join(projectBatonDir(projectRoot), "config.toml"), ignore))
+    add(readToml(join(projectBatonDir(projectRoot), "config.local.toml"), ignore))
+  }
+  add(envLayer(env))
+  return out
 }
 
 /**

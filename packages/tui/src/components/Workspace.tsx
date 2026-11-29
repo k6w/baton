@@ -1,16 +1,17 @@
 /** Workspace overlays: Changes (per-worker branches), Diff viewer, Task plan. */
 
 import type { WorkspaceView } from "@batonsh/kernel"
-import { parseUnifiedDiff } from "@batonsh/protocol"
+import { type PatchHunk, splitPatch } from "@batonsh/protocol"
 import type { InputRenderable, ScrollBoxRenderable } from "@opentui/core"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createMemo, createResource, createSignal, Show } from "solid-js"
 import { agentLook, whoFn } from "../agent-style.ts"
 import { useUi } from "../context.ts"
 import { keyString } from "../keymap.ts"
-import { clip, type Line, type Seg } from "../lines.ts"
+import { clip, type Line, type Seg, width } from "../lines.ts"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
+import { mixHex, pairChangedLines, type WordSpan, wordDiff } from "../word-diff.ts"
 import { ListView, Modal } from "./Overlays.tsx"
 
 async function act<T>(ui: ReturnType<typeof useUi>, p: Promise<T> | undefined, ok: (v: T) => string | undefined) {
@@ -129,73 +130,141 @@ interface DiffRow {
   line: Line
   /** Commentable target (diff lines only). */
   target?: { path: string; line: number; text: string }
+  /** The hunk this row belongs to (for accept / reject). */
+  hunk?: { path: string; index: number; lines: string[]; key: string }
+}
+
+/** Display rows of one hunk: kind, text and line number (new side; old side for removals). */
+function hunkLines(h: PatchHunk): { kind: "add" | "del" | "ctx"; text: string; n: number }[] {
+  const out: { kind: "add" | "del" | "ctx"; text: string; n: number }[] = []
+  let o = h.oldStart
+  let nn = h.newStart
+  for (const raw of h.lines) {
+    const c = raw[0]
+    if (c === "\\") continue
+    if (c === "+") out.push({ kind: "add", text: raw.slice(1), n: nn++ })
+    else if (c === "-") out.push({ kind: "del", text: raw.slice(1), n: o++ })
+    else {
+      out.push({ kind: "ctx", text: raw.slice(1), n: nn })
+      o++
+      nn++
+    }
+  }
+  return out
+}
+
+/** Word spans of a diff line as segments, clipped to `max` columns; changed words get `strong` as background. */
+function wordSegs(spans: WordSpan[], max: number, fg: string, bg: string | undefined, strong: string | undefined): Seg[] {
+  const out: Seg[] = []
+  let used = 0
+  for (const sp of spans) {
+    const room = max - used
+    if (room <= 0) break
+    const text = clip(sp.text, room)
+    out.push(sp.changed ? { text, fg, bg: strong ?? bg, bold: true, underline: !strong } : { text, fg, bg })
+    used += width(text)
+    if (text !== sp.text) break
+  }
+  return out
 }
 
 /**
- * Diff review: cursor over the diff (j/k), `c` comments on a line, `C` sends every comment to the
- * author agent as one request, `m` merges. Comments render inline under their line.
+ * Diff review: cursor over the diff (j/k, [ ] by hunk), `c` comments on a line, `C` sends every
+ * comment to the author agent as one request, `a` accepts the hunk under the cursor, `x` rejects
+ * it (reverse-applied in the worker's worktree), `m` merges. Comments render inline under their line.
  */
 export function DiffOverlay(props: { onClose: () => void }) {
   const ui = useUi()
   const dims = useTerminalDimensions()
   const agentId = ui.diffAgent()
   const name = agentId ? (ui.run.agents.get(agentId)?.name ?? "agent") : "agent"
-  const [patch] = createResource(async () => (agentId && ui.client ? (await ui.client.call("workspace.diff", { agentId })).patch : ""))
+  const [patch, { refetch }] = createResource(async () => (agentId && ui.client ? (await ui.client.call("workspace.diff", { agentId })).patch : ""))
   const [cursor, setCursor] = createSignal(0)
   const [comments, setComments] = createSignal<{ path: string; line: number; snippet: string; text: string }[]>([])
+  const [accepted, setAccepted] = createSignal<ReadonlySet<string>>(new Set())
   const [editing, setEditing] = createSignal(false)
+  let busy = false
   let scroll: ScrollBoxRenderable | undefined
   let inputRef: InputRenderable | undefined
   const w = () => Math.max(40, dims().width - 4)
   const viewH = () => dims().height - 2 - 4
 
-  const rows = createMemo<DiffRow[]>(() => {
+  const rows = createMemo<DiffRow[]>((prev) => {
     const t = ui.theme()
+    // a reload after a reject keeps the old rows on screen until the new patch arrives
+    if (patch.loading) return prev?.some((r) => r.target) ? prev : [{ line: { segs: [{ text: "loading diff…", fg: t.textMuted }] } }]
     const p = patch()
-    if (patch.loading) return [{ line: { segs: [{ text: "loading diff…", fg: t.textMuted }] } }]
     if (!p?.trim()) return [{ line: { segs: [{ text: `${name} has no unmerged changes.`, fg: t.textMuted }] } }]
     const out: DiffRow[] = []
     const width = w() - 4
-    for (const f of parseUnifiedDiff(p)) {
-      const added = f.lines.filter((l) => l.kind === "add").length
-      const removed = f.lines.filter((l) => l.kind === "del").length
+    const strongAdd = mixHex(t.diffAddedBg, t.diffAdded, 0.3)
+    const strongDel = mixHex(t.diffRemovedBg, t.diffRemoved, 0.3)
+    for (const f of splitPatch(p)) {
+      const path = f.path ?? "?"
+      const body = f.hunks.flatMap((h) => h.lines)
+      const added = body.filter((l) => l[0] === "+").length
+      const removed = body.filter((l) => l[0] === "-").length
       out.push({
         line: {
           segs: [
             { text: "▸ ", fg: t.accent },
-            { text: f.path ?? "?", fg: t.text, bold: true },
+            { text: path, fg: t.text, bold: true },
             { text: `  +${added}`, fg: t.success },
             { text: ` −${removed}`, fg: t.error },
+            ...(f.hunks.length ? [] : [{ text: "  (binary or mode change)", fg: t.textMuted }]),
           ],
         },
       })
-      const numW = Math.max(3, String(Math.max(0, ...f.lines.map((l) => l.newLine ?? l.oldLine ?? 0))).length)
-      for (const l of f.lines) {
-        const bg = l.kind === "add" ? t.diffAddedBg : l.kind === "del" ? t.diffRemovedBg : undefined
-        const fg = l.kind === "add" ? t.diffAdded : l.kind === "del" ? t.diffRemoved : t.diffContext
-        const n = l.kind === "del" ? (l.oldLine ?? 0) : (l.newLine ?? 0)
-        const ln = String(n || "").padStart(numW)
-        const sign = l.kind === "add" ? "+" : l.kind === "del" ? "-" : " "
+      const numW = Math.max(3, String(Math.max(0, ...f.hunks.map((h) => Math.max(h.oldStart, h.newStart) + h.lines.length))).length)
+      f.hunks.forEach((h, index) => {
+        const key = `${path}\n${h.lines.join("\n")}`
+        const hunk = { path, index, lines: h.lines, key }
         out.push({
+          hunk,
           line: {
-            bg,
             segs: [
-              { text: `${ln} ${sign} `, fg: l.kind === "ctx" ? t.diffLineNumber : fg, bg },
-              { text: clip(l.text, width - numW - 5), fg, bg },
+              { text: `${" ".repeat(numW)}   `, fg: t.diffLineNumber },
+              { text: clip(h.header, width - numW - 16), fg: t.textSubtle },
+              ...(accepted().has(key) ? [{ text: "  ✓ accepted", fg: t.success }] : []),
             ],
           },
-          target: { path: f.path ?? "?", line: n, text: l.text },
         })
-        for (const c of comments().filter((x) => x.path === f.path && x.line === n && x.snippet === l.text))
+        const lines = hunkLines(h)
+        const partner = pairChangedLines(lines.map((l) => l.kind))
+        lines.forEach((l, i) => {
+          const bg = l.kind === "add" ? t.diffAddedBg : l.kind === "del" ? t.diffRemovedBg : undefined
+          const fg = l.kind === "add" ? t.diffAdded : l.kind === "del" ? t.diffRemoved : t.diffContext
+          const ln = String(l.n || "").padStart(numW)
+          const sign = l.kind === "add" ? "+" : l.kind === "del" ? "-" : " "
+          const max = width - numW - 5
+          const other = lines[partner[i] ?? -1]
+          const text: Seg[] =
+            other && l.kind !== "ctx"
+              ? wordSegs(
+                  l.kind === "del" ? wordDiff(l.text, other.text).del : wordDiff(other.text, l.text).add,
+                  max,
+                  fg,
+                  bg,
+                  l.kind === "add" ? strongAdd : strongDel,
+                )
+              : [{ text: clip(l.text, max), fg, bg }]
           out.push({
-            line: {
-              segs: [
-                { text: `${" ".repeat(numW)}   ✎ `, fg: t.accent },
-                { text: clip(c.text, width - numW - 8), fg: t.text, bold: true },
-              ],
-            },
+            hunk,
+            line: { bg, segs: [{ text: `${ln} ${sign} `, fg: l.kind === "ctx" ? t.diffLineNumber : fg, bg }, ...text] },
+            target: { path, line: l.n, text: l.text },
           })
-      }
+          for (const c of comments().filter((x) => x.path === path && x.line === l.n && x.snippet === l.text))
+            out.push({
+              hunk,
+              line: {
+                segs: [
+                  { text: `${" ".repeat(numW)}   ✎ `, fg: t.accent },
+                  { text: clip(c.text, width - numW - 8), fg: t.text, bold: true },
+                ],
+              },
+            })
+        })
+      })
       out.push({ line: { segs: [] } })
     }
     return out
@@ -222,6 +291,55 @@ export function DiffOverlay(props: { onClose: () => void }) {
       const top = scroll.scrollTop
       if (i < top + 2) scroll.scrollTo(Math.max(0, i - 2))
       else if (i > top + viewH() - 3) scroll.scrollTo(i - viewH() + 3)
+    }
+  }
+
+  /** Jump to the first line of the next hunk after the cursor's. */
+  const nextHunk = () => {
+    const list = rows()
+    const from = cursor()
+    const here = list[from]?.hunk?.key
+    const i = list.findIndex((r, k) => k > from && r.target && r.hunk && r.hunk.key !== here)
+    if (i > 0) move(i - from)
+  }
+  /** Jump to the first line of the hunk before the cursor's. */
+  const prevHunk = () => {
+    const list = rows()
+    const here = list[cursor()]?.hunk?.key
+    let k = cursor()
+    while (k > 0 && (!list[k]?.hunk || list[k]?.hunk?.key === here)) k--
+    const target = list[k]?.hunk?.key
+    if (!target || target === here) return
+    while (k > 0 && list[k - 1]?.hunk?.key === target) k--
+    const first = list.findIndex((r, j) => j >= k && r.target)
+    if (first >= 0) move(first - cursor())
+  }
+
+  const reject = async () => {
+    const h = rows()[cursor()]?.hunk
+    if (!h) return ui.toast("move to a hunk first (j/k)", "warn")
+    if (!agentId || !ui.client || busy) return
+    busy = true
+    try {
+      const r = await ui.client.call("workspace.revertHunk", { agentId, file: h.path, hunkIndex: h.index, expect: h.lines })
+      ui.toast(`rejected a hunk in ${r.file} — reverted in ${name}'s worktree`)
+      await refetch()
+      const list = rows()
+      const c = Math.min(cursor(), Math.max(0, list.length - 1))
+      const next = list.findIndex((row, k) => k >= c && row.target)
+      setCursor(
+        next >= 0
+          ? next
+          : Math.max(
+              0,
+              list.findLastIndex((row) => row.target),
+            ),
+      )
+    } catch (e) {
+      ui.toast(e instanceof Error ? e.message : String(e), "error")
+      void refetch()
+    } finally {
+      busy = false
     }
   }
 
@@ -253,6 +371,14 @@ export function DiffOverlay(props: { onClose: () => void }) {
       if (rows()[cursor()]?.target) setTimeout(() => setEditing(true), 0)
       else ui.toast("move to a diff line first (j/k)", "warn")
     } else if (ks === "shift+c") void send()
+    else if (ks === "a") {
+      const h = rows()[cursor()]?.hunk
+      if (!h) return ui.toast("move to a hunk first (j/k)", "warn")
+      setAccepted((s) => new Set([...s, h.key]))
+      nextHunk()
+    } else if (ks === "x") void reject()
+    else if (ks === "]") nextHunk()
+    else if (ks === "[") prevHunk()
     else if (ks === "m" && agentId)
       void act(ui, ui.client?.call("workspace.merge", { agentId }), (r) => (r.status === "merged" ? `merged ${name}` : `${r.status}: ${r.detail ?? ""}`))
   })
@@ -271,7 +397,7 @@ export function DiffOverlay(props: { onClose: () => void }) {
       title={`Diff · ${name}${comments().length ? ` · ${comments().length} comment${comments().length === 1 ? "" : "s"}` : ""}`}
       width={w()}
       height={dims().height - 2}
-      hint={editing() ? "enter save comment · esc cancel" : "j/k move · c comment · C send comments · m merge · esc back"}
+      hint={editing() ? "enter save comment · esc cancel" : "j/k move · [ ] hunk · a accept · x reject · c comment · C send · m merge · esc"}
     >
       <scrollbox
         ref={(r: ScrollBoxRenderable) => {
@@ -529,6 +655,21 @@ export function TasksOverlay(props: { onClose: () => void; onPrefill: (text: str
           { text: clip(x.acceptance, w - 11), fg: t.success },
         ],
       })
+    for (const d of x.doneWhen ?? [])
+      out.push({
+        segs: [
+          { text: "done when: ", fg: t.textSubtle },
+          { text: clip(d, w - 11), fg: t.success },
+        ],
+      })
+    if (x.boundaries?.length)
+      out.push({
+        segs: [
+          { text: "don't touch: ", fg: t.textSubtle },
+          { text: clip(x.boundaries.join("; "), w - 13), fg: t.warning },
+        ],
+      })
+    if (x.evidence === "screenshots") out.push({ segs: [{ text: "evidence: screenshots", fg: t.textSubtle }] })
     if (x.files?.length)
       out.push({
         segs: [

@@ -7,6 +7,7 @@
  * styles kept across line breaks. Pure: no OpenTUI, unit-tested.
  */
 import type { ResolvedTheme } from "@batonsh/themes"
+import { highlightCode } from "./highlight.ts"
 import { type Line, type Seg, sanitize, width } from "./lines.ts"
 
 type Style = Omit<Seg, "text">
@@ -156,11 +157,69 @@ function table(rows: string[][], w: number, t: ResolvedTheme): Line[] {
   return out
 }
 
+export interface MarkdownOpts {
+  /** Syntax-highlight code fences (default true). */
+  syntax?: boolean
+}
+
+/** Split styled segments into rows of at most `room` columns; broken rows end in `mark` (↩). */
+export function breakSegs(segs: Seg[], room: number, mark: Seg): Seg[][] {
+  const total = segs.reduce((n, s) => n + width(s.text), 0)
+  if (total <= room) return [segs]
+  const rows: Seg[][] = []
+  const limit = Math.max(1, room - width(mark.text))
+  let cur: Seg[] = []
+  let used = 0
+  for (const s of segs) {
+    let piece = ""
+    for (const ch of s.text) {
+      const cw = width(ch)
+      if (used + cw > limit) {
+        if (piece) cur.push({ ...s, text: piece })
+        rows.push([...cur, mark])
+        cur = []
+        used = 0
+        piece = ""
+      }
+      piece += ch
+      used += cw
+    }
+    if (piece) cur.push({ ...s, text: piece })
+  }
+  if (cur.length) rows.push(cur)
+  return rows
+}
+
+/** A fenced code block: a `┌ ts ───` header, a `│` gutter, highlighted rows on the code background. */
+/** `partial`: no closing fence yet (the agent is still writing it). */
+export function codeBlock(body: string[], lang: string | undefined, w: number, t: ResolvedTheme, opts: MarkdownOpts = {}, partial = false): Line[] {
+  const src = body.length ? body : [""]
+  const hl = opts.syntax === false ? undefined : highlightCode(src.join("\n"), lang, t, {}, { partial })
+  const label = lang ? ` ${lang} ` : " "
+  const out: Line[] = [
+    {
+      segs: [
+        { text: "┌", fg: t.borderSubtle },
+        { text: label, fg: t.textSubtle, italic: true },
+        { text: "─".repeat(Math.max(2, Math.min(w, 48) - 1 - width(label))), fg: t.borderSubtle },
+      ],
+    },
+  ]
+  const gutter: Seg = { text: "│ ", fg: t.borderSubtle }
+  const mark: Seg = { text: "↩", fg: t.textSubtle }
+  src.forEach((row, k) => {
+    // long code lines wrap with a marker rather than vanish
+    const segs = hl?.[k] ?? (row ? [{ text: row, fg: t.toolArgs }] : [])
+    for (const part of breakSegs(segs, Math.max(4, w - 2), mark)) out.push({ segs: [gutter, ...part], bg: t.backgroundElement })
+  })
+  return out
+}
+
 /**
  * Render Markdown to lines of at most `w` columns. Agent text is sanitized (no escape codes)
  * line by line first.
  */
-export function renderMarkdown(src: string, w: number, t: ResolvedTheme, base: Style = { fg: t.text }): Line[] {
+export function renderMarkdown(src: string, w: number, t: ResolvedTheme, base: Style = { fg: t.text }, opts: MarkdownOpts = {}): Line[] {
   const text = src
     .replace(/\r\n/g, "\n")
     .split("\n")
@@ -179,27 +238,8 @@ export function renderMarkdown(src: string, w: number, t: ResolvedTheme, base: S
       const body: string[] = []
       for (i++; i < text.length && !(text[i] ?? "").trimStart().startsWith(marker); i++) body.push(text[i] ?? "")
       blank()
-      if (lang) out.push({ segs: [{ text: lang, fg: t.textSubtle, italic: true }] })
-      for (const b of body.length ? body : [""]) {
-        let row = b
-        while (width(row) > w - 2) {
-          // long code lines wrap with a marker rather than vanish
-          let cut = ""
-          for (const ch of row) {
-            if (width(cut) + width(ch) > w - 3) break
-            cut += ch
-          }
-          out.push({
-            segs: [
-              { text: ` ${cut}`, fg: t.toolArgs },
-              { text: "↩", fg: t.textSubtle },
-            ],
-            bg: t.backgroundElement,
-          })
-          row = row.slice(cut.length)
-        }
-        out.push({ segs: [{ text: ` ${row}`, fg: t.toolArgs }], bg: t.backgroundElement })
-      }
+      // ran off the end without its closing fence: still streaming
+      out.push(...codeBlock(body, lang, w, t, opts, i >= text.length))
       blank()
       continue
     }

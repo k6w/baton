@@ -3,7 +3,20 @@
  * totals) and per-agent activity feeds. The daemon and every client run the same reducer,
  * so a client that replays the event log sees exactly what the daemon sees.
  */
-import type { AgentView, BatonEvent, BusMessageView, DiffHunkLine, PendingApproval, Snapshot, TaskView, ToolKind, ToolStatus } from "@batonsh/protocol"
+import type {
+  AgentView,
+  BatonEvent,
+  BusMessageView,
+  DiffHunkLine,
+  PendingApproval,
+  PendingQuestion,
+  Question,
+  Snapshot,
+  TaskView,
+  ToolKind,
+  ToolStatus,
+} from "@batonsh/protocol"
+import { type AgentEta, type EtaPrior, estimateEta, forecastRun, MAX_SAMPLES, type RunForecast, type Sample } from "./forecast.ts"
 
 export type FeedItem =
   | { kind: "message"; id: string; role: "assistant" | "thought"; text: string; done: boolean; ts: number }
@@ -26,8 +39,12 @@ export type FeedItem =
     }
   | { kind: "bus"; id: string; from: string; to: string; body: string; direction: "in" | "out"; ts: number }
   | { kind: "permission"; id: string; title: string; resolved?: string; ts: number }
+  /** `answers` once answered; `resolved` = how it ended ("answered by ana", "declined"). */
+  | { kind: "question"; id: string; questions: Question[]; answers?: Record<string, string>; resolved?: string; ts: number }
   | { kind: "error"; id: string; text: string; ts: number }
   | { kind: "note"; id: string; text: string; ts: number }
+  /** The agent's todo list as it changed (its plan): one item per update, the latest one updated in place. */
+  | { kind: "todo"; id: string; entries: NonNullable<AgentView["planEntries"]>; ts: number }
 
 /** The user's input the agent has not received yet (`input.pending` … `input.delivered`). */
 export interface PendingInput {
@@ -96,6 +113,8 @@ export class RunState {
   feeds = new Map<string, AgentFeed>()
   tasks = new Map<string, TaskView>()
   approvals = new Map<string, PendingApproval>()
+  /** Open questions to the user, by request id. */
+  questions = new Map<string, PendingQuestion>()
   workspaces = new Map<string, WorkspaceView>()
   plan: { planId: string; status: "proposed" | "approved" | "rejected"; notes?: string } | undefined
   /** Budget stops that still need the user's attention. */
@@ -114,11 +133,27 @@ export class RunState {
   /** Recent activity timestamps for sparklines. */
   activity: number[] = []
 
-  /** Back to an empty state (replay seeking backwards). */
+  /** Samples and priors behind the forecasts (the daemon sets `budgetUsd` / `priors`). */
+  forecaster = new Forecaster()
+
+  /** Run-wide spend rate, projected total and per-agent ETAs, as of now. */
+  get forecast(): RunForecast {
+    return this.forecaster.forecast(this)
+  }
+
+  /** One agent's ETA, as of now. */
+  etaOf(agentId: string, now?: number): AgentEta {
+    return this.forecaster.eta(this, agentId, now)
+  }
+
+  /** Back to an empty state (replay seeking backwards); the forecaster keeps its budget and priors. */
   reset(): void {
+    const { budgetUsd, priors } = this.forecaster
     const fresh = new RunState()
     for (const k of Object.keys(this) as (keyof this)[]) delete this[k]
     Object.assign(this, fresh)
+    this.forecaster.budgetUsd = budgetUsd
+    this.forecaster.priors = priors
   }
 
   static fromSnapshot(s: Snapshot): RunState {
@@ -132,6 +167,7 @@ export class RunState {
     for (const a of s.agents) r.agents.set(a.agentId, { ...a })
     for (const t of s.tasks) r.tasks.set(t.taskId, { ...t })
     for (const p of s.approvals) r.approvals.set(p.requestId, { ...p })
+    for (const q of s.questions ?? []) r.questions.set(q.requestId, { ...q })
     r.bus = [...s.bus]
     r.totals = { ...s.totals }
     r.lastSeq = s.lastSeq
@@ -189,6 +225,11 @@ export class RunState {
       if (e.seq <= this.lastSeq && this.lastSeq !== 0) return
       this.lastSeq = e.seq
     }
+    this.fold(e)
+    this.forecaster.observe(this, e)
+  }
+
+  private fold(e: BatonEvent): void {
     if (!this.runId) this.runId = e.runId
     const aid = e.agentId
     const agent = aid ? this.agents.get(aid) : undefined
@@ -297,6 +338,12 @@ export class RunState {
           agent.turnStartedAt = undefined
         }
         for (const [k, p] of this.approvals) if (p.agentId === aid) this.approvals.delete(k)
+        for (const [k, q] of this.questions)
+          if (q.agentId === aid) {
+            this.questions.delete(k)
+            const it = this.feed(aid).index.get(k)
+            if (it && it.kind === "question" && !it.resolved) it.resolved = "cancelled"
+          }
         if (aid && this.pendingInputs.delete(aid)) this.inputVersion++
         if (aid && this.trimExited) {
           const f = this.feeds.get(aid)
@@ -423,9 +470,19 @@ export class RunState {
       }
       case "plan.updated":
         if (agent) {
-          const total = e.data.entries.length
-          const done = e.data.entries.filter((x) => x.status === "completed").length
+          const entries = e.data.entries.map((x) => ({ ...x }))
+          const total = entries.length
+          const done = entries.filter((x) => x.status === "completed").length
           agent.progress = total ? done / total : undefined
+          const same = JSON.stringify(entries) === JSON.stringify(agent.planEntries ?? [])
+          agent.planEntries = total ? entries : undefined
+          if (aid && !same && total) {
+            const f = this.feed(aid)
+            const last = f.items[f.items.length - 1]
+            // back-to-back updates (status ticks while nothing else happened) edit one list
+            if (last?.kind === "todo") last.entries = entries
+            else this.push(aid, { kind: "todo", id: `td_${e.id}`, entries, ts: e.ts })
+          }
         }
         break
       case "usage.updated":
@@ -445,6 +502,10 @@ export class RunState {
             u.reasoning = e.data.reasoning
             if (e.data.costUsd !== undefined) u.costUsd = e.data.costUsd
           }
+          // the context window: absolute numbers, whatever the mode
+          if (e.data.contextTokens !== undefined) u.contextTokens = e.data.contextTokens
+          if (e.data.contextLimit !== undefined) u.contextLimit = e.data.contextLimit
+          if (u.contextTokens !== undefined && u.contextLimit) u.contextPct = Math.min(100, Math.round((u.contextTokens / u.contextLimit) * 100))
           this.totals.input += u.input - before.input
           this.totals.output += u.output - before.output
           this.totals.costUsd += u.costUsd - before.costUsd
@@ -474,9 +535,44 @@ export class RunState {
         }
         break
       }
+      case "question.requested":
+        if (aid) {
+          const q = {
+            agentId: aid,
+            requestId: e.data.requestId,
+            questions: e.data.questions,
+            ts: e.ts,
+            ...(e.data.toolCallId ? { toolCallId: e.data.toolCallId } : {}),
+          }
+          this.questions.set(e.data.requestId, q)
+          this.push(aid, { kind: "question", id: e.data.requestId, questions: e.data.questions, ts: e.ts })
+        }
+        break
+      case "question.answered": {
+        this.questions.delete(e.data.requestId)
+        if (aid) {
+          const it = this.feed(aid).index.get(e.data.requestId)
+          if (it && it.kind === "question") {
+            if (e.data.by === "user") {
+              it.answers = e.data.answers
+              it.resolved = e.data.who ? `answered by ${e.data.who}` : "answered"
+            } else it.resolved = e.data.by === "timeout" ? "timed out" : "declined"
+          }
+        }
+        break
+      }
       case "bus.message": {
         const d = e.data
-        this.bus.push({ messageId: d.messageId, ts: e.ts, from: d.from, to: d.to, kind: d.kind, body: d.body, delivery: d.delivery })
+        this.bus.push({
+          messageId: d.messageId,
+          ts: e.ts,
+          from: d.from,
+          to: d.to,
+          kind: d.kind,
+          body: d.body,
+          delivery: d.delivery,
+          ...(d.replyTo ? { replyTo: d.replyTo } : {}),
+        })
         if (this.bus.length > MAX_BUS) this.bus.splice(0, this.bus.length - MAX_BUS)
         this.busVersion++
         if (d.kind !== "heartbeat" && d.kind !== "progress") {
@@ -506,6 +602,9 @@ export class RunState {
           note: e.data.description,
           files: e.data.files,
           acceptance: e.data.acceptance,
+          ...(e.data.boundaries?.length ? { boundaries: e.data.boundaries } : {}),
+          ...(e.data.doneWhen?.length ? { doneWhen: e.data.doneWhen } : {}),
+          ...(e.data.evidence ? { evidence: e.data.evidence } : {}),
           order: this.tasks.size,
         })
         break
@@ -655,6 +754,7 @@ export class RunState {
       agents: [...this.agents.values()],
       tasks: [...this.tasks.values()],
       approvals: [...this.approvals.values()],
+      questions: [...this.questions.values()],
       bus: this.bus.slice(-200),
       totals: { ...this.totals },
       lastSeq: this.lastSeq,
@@ -693,4 +793,79 @@ function stripUndefined<T extends Record<string, unknown>>(o: T): Partial<T> {
   const out: Partial<T> = {}
   for (const [k, v] of Object.entries(o)) if (v !== undefined) (out as Record<string, unknown>)[k] = v
   return out
+}
+
+/** Forecast samples kept from the event stream (fed by RunState.apply; the math is in forecast.ts). */
+export class Forecaster {
+  cost: Sample[] = []
+  progress = new Map<string, Sample[]>()
+  /** When each agent's current work began (spawn, or the turn after it was idle). */
+  workStart = new Map<string, number>()
+  /** Typical durations by adapter (set by the daemon from earlier runs). */
+  priors = new Map<string, EtaPrior>()
+  budgetUsd?: number
+
+  observe(state: RunState, e: BatonEvent): void {
+    const id = e.agentId
+    switch (e.type) {
+      case "agent.spawned":
+        if (id) this.workStart.set(id, e.ts)
+        break
+      case "turn.started": {
+        if (!id) break
+        // a new piece of work after the last one finished: progress starts over
+        const s = this.progress.get(id)
+        if (!this.workStart.has(id) || (s?.at(-1)?.value ?? 0) >= 1) {
+          this.workStart.set(id, e.ts)
+          this.progress.delete(id)
+        }
+        break
+      }
+      case "plan.updated": {
+        if (!id) break
+        const total = e.data.entries.length
+        if (!total) break
+        const done = e.data.entries.filter((x) => x.status === "completed").length
+        push(this.progressOf(id), { ts: e.ts, value: done / total })
+        break
+      }
+      case "usage.updated":
+        push(this.cost, { ts: e.ts, value: state.totals.costUsd })
+        break
+    }
+  }
+
+  private progressOf(id: string): Sample[] {
+    let s = this.progress.get(id)
+    if (!s) {
+      s = []
+      this.progress.set(id, s)
+    }
+    return s
+  }
+
+  eta(state: RunState, agentId: string, now = Date.now()): AgentEta {
+    const a = state.agents.get(agentId)
+    const start = this.workStart.get(agentId) ?? a?.startedAt ?? now
+    return estimateEta(this.progress.get(agentId) ?? [], now, start, a ? this.priors.get(a.adapter) : undefined)
+  }
+
+  forecast(state: RunState, now = Date.now()): RunForecast {
+    const agents: Record<string, AgentEta> = {}
+    const busy: AgentEta[] = []
+    for (const [id, a] of state.agents) {
+      if (a.status === "exited") continue
+      const e = this.eta(state, id, now)
+      agents[id] = e
+      if (a.status === "busy" || a.status === "awaiting_approval") busy.push(e)
+    }
+    return forecastRun({ costSamples: this.cost, costUsd: state.totals.costUsd, now, budgetUsd: this.budgetUsd, busy, agents })
+  }
+}
+
+function push(list: Sample[], s: Sample) {
+  const last = list.at(-1)
+  if (last && last.value === s.value) return
+  list.push(s)
+  if (list.length > MAX_SAMPLES) list.splice(0, list.length - MAX_SAMPLES)
 }

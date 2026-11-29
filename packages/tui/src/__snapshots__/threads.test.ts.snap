@@ -1,0 +1,11 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`chatRows: sides, heads, wrapping 1`] = `
+"what is the
+login
+endpoint?
+      POST
+      /api/login
+      ship it?
+yes"
+`;

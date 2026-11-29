@@ -4,7 +4,7 @@
  */
 
 import { mockAdapter } from "@batonsh/adapter-mock"
-import type { AgentAdapter, DetectResult } from "@batonsh/protocol"
+import type { AgentAdapter, DetectResult, ModelDetail } from "@batonsh/protocol"
 
 type Loader = () => Promise<AgentAdapter[]>
 
@@ -54,20 +54,34 @@ export class AdapterRegistry {
     return [...this.adapters.values()]
   }
 
-  private modelCache = new Map<string, { models: string[]; at: number }>()
+  private modelCache = new Map<string, { models: string[]; details: ModelDetail[]; at: number }>()
 
   /** Models an adapter offers (asked from the agent when it can say, cached 10 minutes). */
   async models(id: string): Promise<string[]> {
+    return (await this.modelInfo(id)).models
+  }
+
+  /**
+   * Models plus what the agent says about them (names, effort levels), for the models the agent
+   * reported itself. Cached 10 minutes.
+   */
+  async modelInfo(id: string): Promise<{ models: string[]; details: ModelDetail[] }> {
     const a = this.adapters.get(id)
     if (!a) throw new Error(`unknown adapter "${id}"`)
     const hit = this.modelCache.get(id)
-    if (hit && Date.now() - hit.at < 10 * 60_000) return hit.models
+    if (hit && Date.now() - hit.at < 10 * 60_000) return hit
     const detected = await this.detect(id)
+    let details: ModelDetail[] = []
     let listed: string[] = []
-    if (a.listModels && detected?.installed) listed = await a.listModels(detected).catch(() => [])
+    if (detected?.installed) {
+      if (a.modelDetails) details = await a.modelDetails(detected).catch(() => [])
+      if (details.length) listed = details.map((d) => d.id)
+      else if (a.listModels) listed = await a.listModels(detected).catch(() => [])
+    }
     const models = [...new Set([...listed, ...a.capabilities(detected).models])]
-    this.modelCache.set(id, { models, at: Date.now() })
-    return models
+    const out = { models, details }
+    this.modelCache.set(id, { ...out, at: Date.now() })
+    return out
   }
 
   async detect(id: string, refresh = false): Promise<DetectResult | undefined> {

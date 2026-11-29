@@ -5,30 +5,202 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
-**New**
-- Built-in skills `design-taste`, `visual-qa` and `ui-evidence` ship inside the binary. A skill folder
-  with the same name replaces one; `skills.builtin = false` hides them. The `frontend` role starts with
-  them and asks for screenshots at four widths.
+**Agents can ask you questions**
+- When an agent needs a decision only you can make, it asks a multiple-choice question (1–4 questions,
+  2–4 options each, and you can always type your own answer). Claude Code's `AskUserQuestion` and the
+  Baton agent's `ask_user` both come to you instead of guessing.
+- Answer in the TUI inbox (<kbd>ctrl</kbd>+<kbd>a</kbd>; number keys pick, Enter sends, ctrl+d declines),
+  in the web view's inbox or inline in its conversation, or on your phone. A banner in the orchestrator
+  pane says a question is waiting, and the agent shows as waiting for you.
+- Questions are their own `question` notification kind, on by default.
+
+**Built-in skills**
+- Engineering skills ship inside the binary: `debugging`, `test-driven`, `code-review`, `lean-code`,
+  `planning`, `shipping`, `prototyping`, `writing-skills` and `security-audit`. UI skills: `design-taste`,
+  `motion`, `ui-testing`, `visual-qa` and `ui-evidence`. `baton skills` lists them.
+- Roles start with the skills that fit them (the reviewer with `code-review`, the debugger with
+  `debugging`, the frontend role with the UI skills, …), and the lead loads `planning` for multi-worker
+  work.
+- A skill can carry reference files: `load_skill(name)` lists them, `load_skill("name/file")` reads one.
+- When the lead starts a worker without skills, `spawn_agent` and `pick_agent` suggest the skills that
+  match the task, from each skill's description and its optional `keywords:` list.
+- A skill folder with the same name replaces a built-in one; `skills.builtin = false` hides them all.
 - A read-only `visual-qa` role screenshots a UI at 1440, 1024, 768 and 390 wide, reviews what it sees
   and answers with `submit_review`.
-- Steering in the web view and on the phone: messages show as queued or steering, like in the terminal,
-  with a delivery marker once the agent has them. The lead stops waiting on workers when you talk to it.
-- Secrets are redacted in notifications and exports. `baton export --no-redact` writes the raw run.
-- Approvals show the full command instead of a shortened title.
-- The web view is redesigned: clearer depth and status, a five-tab phone layout (Changes added) with a
-  composer that takes the tab bar's room while you type, larger touch targets and full keyboard and
-  screen-reader labels.
+
+**Quality gates**
+- Plan tasks can say what "done" means: `done_when` conditions, `boundaries` (what not to touch) and
+  `evidence`. A worker spawned for a task starts with a "Done means" block, and the TUI and web plan
+  show it.
+- UI evidence: `frontend` and `visual-qa` workers, and tasks that ask for screenshots, must list
+  screenshots that exist. A result without them is sent back once. Switch: `[features] ui_evidence`.
+- Read-only workers can hand back long reports with `submit_report`. They are stored under
+  `.baton/reports/<run>/`, linked from the result, and the lead reads them with `read_report`.
+- The lead is warned when a summary says tests passed but Baton's own acceptance run failed.
+- A worker that ends its turn while a background job (a test run, a build) is still going is told to
+  wait for it. If its next result still isn't final, the lead gets it marked provisional.
+  `workspace.background_nudge = false` turns this off.
+
+**Running a team** ([guide](docs/orchestration.md))
+- Review loops: `workspace.review_loop = { max_rounds = 3 }` (or `review: true` on one spawn) sends a
+  worker's result to a reviewer, the notes back to the author, and repeats until it is approved or the
+  rounds run out. The lead gets one result with the verdict history.
+- Poll the team: `/ask-all <question>` (the lead's `poll_team` tool) asks every live worker the same
+  question, read-only, and shows the answers side by side. `--agents` picks who, `--fresh n` starts new
+  agents just for the poll.
+- Team templates: `/team save <name>` saves the running workers and recipe to `[teams]`;
+  `/team <name> [task]` starts them again. The list shows each team's track record.
+- Forecasts: an ETA per agent, the spend rate and a projected total. With a budget set, the lead is
+  warned before it runs out (at `budget.warn_at`, or earlier if the current rate would use it up within
+  `budget.forecast_warn_min` minutes).
+- While you were away: a summary of merges, failures, results, reviews and cost since you left, and
+  what is waiting on you. The web view shows it after 5 minutes in the background.
+- Scheduled and chained commands: `/schedule "every weekday 9:00" <command>` (plain words or a cron
+  line), `/schedule list`, `/schedule cancel <id>`, and `/after <agent> <command>` once that agent
+  reports. Schedules survive a restart.
+- `baton export <run> --format html` writes a self-contained report: a timeline per agent, agent cards,
+  costs, changes, results, reviews and the transcript.
+
+**Terminal app: writing messages**
+- Input history is saved per project (`ui.history_size`, `ui.history_scope`). ↑/↓ moves through it and
+  <kbd>ctrl</kbd>+<kbd>r</kbd> searches it.
+- Fuzzy completion for `/commands`, `@agents` and `@path` mentions of the project's files;
+  `ui.mentions_expand` adds small mentioned files to the message.
+- <kbd>esc</kbd> twice clears the message (<kbd>ctrl</kbd>+<kbd>z</kbd> brings it back);
+  <kbd>ctrl</kbd>+<kbd>s</kbd> stashes the draft; <kbd>ctrl</kbd>+<kbd>g</kbd> opens it in `ui.editor`,
+  `$VISUAL` or `$EDITOR`.
+- Pastes longer than `ui.paste_collapse_lines` (10) collapse to a chip (`[Pasted text #1 · 214 lines]`) and expand when sent. Pasted images
+  are saved under `.baton/attachments/` and the agent gets the path.
+- Vim normal and insert modes (`ui.vim`, `/vim`).
+- Input modes: `!!command` runs a shell command in the project root and shows its output in the
+  orchestrator pane; `#text` adds a team note.
+- <kbd>alt</kbd>+<kbd>enter</kbd> sends a message as steering, into a busy agent's current turn.
+
+**Terminal app: reading the run**
+- Syntax highlighting in code blocks and diffs (`ui.syntax`), with syntax colours in every theme.
+- Diffs have a header per file, line-number backgrounds and word-level highlights of changed lines.
+- Agents' todo lists show as checklists; a card's subtitle shows the current item, and
+  <kbd>alt</kbd>+<kbd>t</kbd> shows every agent's list.
+- In a zoomed agent, tool calls fold to one line (`[` / `]` select, Enter expands, `e` expands all).
+  <kbd>ctrl</kbd>+<kbd>o</kbd> switches to the verbose view (thoughts, full tool output). Thinking shows
+  as one row.
+- The spinner line always shows time, tokens and cost, and says when an agent has been quiet for a
+  while.
+- A context gauge on cards and in the zoom view, from the numbers the agent reports (Claude Code and
+  the Baton agent).
+- The bus pane shows a request and its answer as one row with the reply time; heartbeats become an
+  alive count.
+
+**Terminal app: reviewing and history**
+- Per-hunk review in the diff view: `a` accepts a hunk, `x` rejects it (reverted in the worker's
+  worktree, and the worker is told).
+- History: `/` searches runs by task, name, agent or date; `n` names a run; `P` pins it to the top.
+- `s` on an approval card stops that agent's turn as well as denying.
+- Per-worker notifications when a worker asks a question, needs approval or (optionally) finishes:
+  `ui.notify = "needs-you"`, `"needs-you-or-finished"` or `"off"`.
+- Sounds on Windows. `notify.sound = "builtin"` plays Baton's own chimes, one per kind; `t` in Settings
+  plays a test.
+
+**Terminal app: making it yours**
+- Status line: `ui.status_command` runs your own script (the run as JSON on stdin) and shows its first
+  line as `{custom}`. New variables `{model}` `{ctx}` `{ctx_bar}` `{elapsed}` `{burn}` `{budget}` `{vim}`
+  `{queue}`; the default right side shows the lead's model and context use.
+- Settings › Keys rebinds any command: Enter and the new key (clashes are flagged), `a` adds a key,
+  backspace unbinds, `r` resets. Leader-key chords: with `ui.leader = "ctrl+x"`, `"<leader> m"` is
+  ctrl+x then m.
+- The theme picker filters as you type, has all / dark / light tabs and previews code and a diff.
+  `/theme export [name]` writes the current theme to `.baton/themes/` to edit.
+- Cards: `ui.card_header` and `ui.card_status` format strings, and `ui.card_fields` gains context, cost,
+  todo, branch, elapsed and files. All three are in Settings › Layout.
+- The hint bar follows what you're doing; `ui.hints = "auto"` (the default) retires a hint once you've
+  used its key three times.
+- Your own spinner: `ui.spinner = { frames = ["◐", "◓", "◑", "◒"], interval = 120 }`, and
+  `ui.spinner_color`.
+- `ui.remember = "project"` saves the looks you change on the fly to `.baton/ui.json`, for this project
+  only. Settings marks each value `(project)` or `(you)`.
+- `/doctor` runs the `baton doctor` checks in a modal; Enter on a problem copies or runs its fix.
+  `/init` runs `baton init` and shows what it wrote as a diff to keep or discard. The empty lead pane
+  shows a rotating tip; the welcome screen lists each agent's version and login state.
+- Take the wheel: <kbd>T</kbd> on a worker card or `/takeover <agent>` parks the worker and opens its own
+  CLI (Claude Code, Codex or OpenCode) on the same session in its worktree, inside Baton;
+  <kbd>ctrl</kbd>+<kbd>]</kbd> or quitting the CLI hands it back. `ui.takeover = "attach"` gives the CLI the
+  whole terminal instead.
+- Team views: <kbd>alt</kbd>+<kbd>l</kbd> / `/timeline` (one lane per agent: turns, tool calls, approvals with
+  their wait, messages, merges, ETA; Enter opens the replay at that moment), <kbd>alt</kbd>+<kbd>c</kbd> / `/talk`
+  (bus traffic as conversations, unanswered requests pinned, <kbd>r</kbd> to reply) and
+  <kbd>alt</kbd>+<kbd>r</kbd> / `/radar` (files the team edited or claimed, overlaps in red; <kbd>s</kbd> syncs,
+  <kbd>m</kbd> messages the agents).
+- <kbd>f</kbd> in a replay, or `/fork <event#>`, forks the team from that moment (Claude, Codex and the native
+  agent fork their session; others start from a transcript summary).
+- A while-you-were-away card when you come back after `ui.digest_after_s` (default 300 s); `/away` opens it.
+
+**Web and phone**
+- Pair a phone with a one-time QR code (valid 10 minutes). Each device gets its own key; list, rename
+  and sign out devices from `/web`, the web view, or `baton web --devices` / `--revoke <id|legacy|all>`.
+- A phone may only run the slash commands in `[remote] commands` (a safe default list). There,
+  `/spawn` takes your roles and profiles only, and `/autonomy` only goes stricter, unless you allow more.
+- The composer completes `/commands`, `@agents` and `@files`, keeps a history per device with your
+  draft, and turns long pastes into chips. While an agent is busy, a toggle picks queue or steer.
+- Code blocks are highlighted, tool calls fold to one line (with a verbose switch), and agents' todo
+  lists and context are shown. Cards show elapsed time, cost, todo count and context; sleeping agents
+  have their own status light.
+- Steering in the web view and on the phone: messages show as queued or steering, like in the
+  terminal, with a delivery marker once the agent has them. Pending messages can be edited or
+  cancelled.
+- The web view is redesigned: clearer depth and status, a five-tab phone layout with a Changes tab,
+  larger touch targets, and full keyboard and screen-reader labels.
 - The website is redesigned, with a docs sidebar, on-page contents and search.
 
+**Agents**
+- New presets: Grok (`grok`, over ACP), Pi (`pi`, its RPC mode) and `agy-acp`. None of them is tested
+  here yet.
+- Antigravity (`agy`) is also found in its installer folder, and its auto-updater is turned off.
+- Claude Code: the model list comes from the CLI itself, with the effort levels each model takes, so
+  new models show up without a Baton update.
+- The Baton agent gains `multi_edit`, a todo list, `ask_user`, skills, `web_search`, retries with
+  backoff, clear quota and API-key errors, and context usage ([details](docs/native-agent.md)).
+- Claude workers report background work still running at the end of a turn.
+
+**Resources and robustness**
+- Idle workers sleep: after `resources.idle_sleep_s` (120 s) a worker's session is closed to save
+  memory and resumes on its next message, with its worktree, claims and name kept. Never the lead, and
+  never with approvals, questions, queued input or a merge pending.
+- Baton refuses to start new workers while free RAM is below `resources.min_free_gib` (1.5 GiB), and
+  keeps at most one warm idle worker per `resources.warm_per_gib` (8) GiB of RAM. `baton doctor` checks
+  free RAM against the limit.
+- `baton gc [--dry-run]` removes worktrees and base pins of ended runs that hold nothing unmerged; the
+  daemon sweeps them at start too.
+- `/undo` of a merge survives a restart (the last 20 merges are kept).
+- A slow browser or phone gets the run's backlog in pages instead of being disconnected; one that
+  falls too far behind is resynced.
+- Stopping agents no longer blocks the app on Windows: process trees are killed in the background.
+- Secrets are redacted in notifications and exports. `baton export --no-redact` writes the raw run.
+- Approvals show the full command instead of a shortened title.
+
 **Changed**
+- An agent's question to you is the `question` notification kind (it was `approval`). It's in the
+  default `notify.events`; if you set `events` yourself, add `"question"` to keep hearing about them.
+- A project's own `[ui]` settings (`.baton/config.toml`, `config.local.toml`) now win over the looks you
+  saved at runtime with ctrl+t, ctrl+l or Settings. To keep your own look in a project that sets one,
+  remove it from that project's `[ui]` or set it in `.baton/config.local.toml`.
+- In the orchestrator input, alt+enter now sends as steering instead of adding a newline. Use ctrl+j
+  (or shift+enter in terminals with the kitty keyboard protocol) for a new line.
+- ctrl+o toggles the verbose view instead of only thoughts (`/thoughts` still toggles them). While
+  you type, ctrl+r, ctrl+g and ctrl+s belong to the message box (history search, editor, stash);
+  from the grid they still open History, the task plan and Settings (f2 opens Settings everywhere).
 - The project is the nearest folder with a `.baton/` folder or a git repository. A stray
-  `~/.baton/config.toml` no longer turns every repository under your home folder into one project.
+  `~/.baton/config.toml` no longer turns every repository under your home folder into one project, and
+  `baton doctor` points it out.
 - The orchestrator delegates only through `spawn_agent`. A Claude lead runs with Claude Code's own
   Agent/Task tools turned off, so every worker is visible, isolated and on the budget.
 - Claude workers load your user, project and local settings explicitly (CLAUDE.md, allowlists, hooks)
   and no longer connect to your IDE (`CLAUDE_CODE_AUTO_CONNECT_IDE=0` unless you set it).
 
 **Fixes**
+- Windows: multi-line or long prompts reach `.cmd`-shimmed CLIs intact (aider via `--message-file`,
+  crush via stdin), and Baton runs the `.exe` behind an npm shim when it finds one.
+- Hunk reverts work for files with spaces or non-ASCII characters in their names.
+- Agents waiting on their own question show as waiting for you, not as needing approval.
 - An agent stopped while it was still starting no longer leaves its process running.
 - Setup and verify commands that time out kill their whole process tree, so a backgrounded server can't
   hang the merge queue. Hung git calls time out too (60 s; 10 min for large adds).

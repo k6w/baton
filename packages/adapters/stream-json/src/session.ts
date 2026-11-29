@@ -5,7 +5,7 @@
  */
 import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { isAbsolute, resolve } from "node:path"
-import { IS_WINDOWS, spawnable } from "@batonsh/protocol"
+import { argvProblem, IS_WINDOWS, spawnable, unshim, which } from "@batonsh/protocol"
 import type { AdapterContext, AgentEvent, AgentSession, PermissionOptionKind, PromptInput, SessionConfig } from "../../../protocol/src/index.ts"
 import { augmentedPath, DEFAULT_PERMISSION_OPTIONS, deferred, killProcessTree, newId, readLines } from "../../../protocol/src/index.ts"
 import { ClaudeTranslator } from "../../claude/src/translator.ts"
@@ -69,6 +69,22 @@ export function launchArgv(preset: StreamJsonPreset, cfg: SessionConfig, binary:
   return [binary, ...(preset.prefixArgs ?? []), ...preset.buildArgs(cfg, { binary, ...(resumeId ? { resumeId } : {}) }), ...(cfg.args ?? [])]
 }
 
+/**
+ * How the system prompt reaches the CLI. A preset that passes it as a flag falls back to the
+ * first message when the command line can't carry it: a Windows .cmd shim (cmd.exe cuts an
+ * argument at its first line break) or a prompt too long for a Windows command line.
+ * `resolved` is the program that will really run (the target behind an npm shim, if found).
+ */
+export function systemPromptVia(
+  preset: Pick<StreamJsonPreset, "systemPrompt">,
+  cfg: Pick<SessionConfig, "systemPrompt">,
+  resolved: string,
+  windows = IS_WINDOWS,
+): "args" | "first-message" {
+  if (preset.systemPrompt !== "args" || !cfg.systemPrompt) return preset.systemPrompt
+  return argvProblem(resolved, [cfg.systemPrompt], windows) ? "first-message" : "args"
+}
+
 export async function startSession(
   preset: StreamJsonPreset,
   binary: string,
@@ -79,6 +95,11 @@ export async function startSession(
   const graceMs = timings.interruptGraceMs ?? INTERRUPT_GRACE_MS
   const closeMs = timings.closeTimeoutMs ?? CLOSE_TIMEOUT_MS
   const env = childEnv(preset, cfg)
+  const resolvedBin = IS_WINDOWS ? (unshim(binary, true, { node: () => which("node") })?.[0] ?? binary) : binary
+  const promptVia = systemPromptVia(preset, cfg, resolvedBin)
+  // the flag can't carry it: the prompt goes with the first message instead
+  const argCfg: SessionConfig = promptVia === preset.systemPrompt ? cfg : { ...cfg, systemPrompt: undefined }
+  if (argCfg !== cfg) ctx.log("info", `${preset.id}: system prompt sent with the first message (the Windows command line can't carry it)`)
 
   // File contents captured when an edit tool_use is first seen (fallback diff base).
   const snapshots = new Map<string, string | null>()
@@ -151,8 +172,7 @@ export async function startSession(
 
   const writeUser = (text: string, steer: boolean, uuid: string) => {
     let body = text
-    if (!sentFirst && preset.systemPrompt === "first-message" && cfg.systemPrompt)
-      body = `<system-instructions>\n${cfg.systemPrompt}\n</system-instructions>\n\n${text}`
+    if (!sentFirst && promptVia === "first-message" && cfg.systemPrompt) body = `<system-instructions>\n${cfg.systemPrompt}\n</system-instructions>\n\n${text}`
     sentFirst = true
     write(preset.encodeUser(body, { steer, uuid, ...(tr.sessionId ? { sessionId: tr.sessionId } : {}) }))
   }
@@ -295,7 +315,8 @@ export async function startSession(
       },
     })
     const pre: AgentEvent[] = []
-    const err = (type === "result" && m.is_error === true) || (type === "system" && String(m.subtype ?? "").startsWith("error")) ? frameError(m) : undefined
+    const err =
+      (msg.type === "result" && msg.is_error === true) || (msg.type === "system" && String(msg.subtype ?? "").startsWith("error")) ? frameError(msg) : undefined
     if (err) pre.push({ type: "error", data: { message: err } })
     const events = [...pre, ...tr.handle(msg as Parameters<ClaudeTranslator["handle"]>[0])]
     if (interruptTimer && !tr.isInterrupting) {
@@ -321,7 +342,7 @@ export async function startSession(
   // ───────────────────────── process lifecycle ─────────────────────────
 
   function spawnProc(resumeId: string | undefined) {
-    const argv = launchArgv(preset, cfg, binary, resumeId)
+    const argv = launchArgv(preset, argCfg, binary, resumeId)
     ctx.log("debug", `${preset.id}: spawn ${argv.map((a) => (a.length > 80 ? `${a.slice(0, 77)}...` : a)).join(" ")}`)
     // Own process group, so close() can take down the CLI's whole tree (shells, MCP servers…).
     const run = spawnable(argv)
@@ -329,7 +350,7 @@ export async function startSession(
   }
 
   /** Signal the CLI's process group (falls back to the pid alone). */
-  const killTree = (p: Proc, sig: NodeJS.Signals) => killProcessTree(p.pid, sig, p)
+  const killTree = (p: Proc, sig: NodeJS.Signals) => void killProcessTree(p.pid, sig, p)
 
   const launch = (resumeId: string | undefined) => {
     const myGen = ++gen

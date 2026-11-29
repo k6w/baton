@@ -10,9 +10,15 @@ Baton reads TOML config in layers. Later layers win; tables are deep-merged, arr
 | 4 | project-local | `<project>/.baton/config.local.toml` (git-ignored, for your personal overrides) |
 | 5 | environment | `BATON_<SECTION>__<KEY>=value`, e.g. `BATON_UI__THEME=nord`, `BATON_BUDGET__RUN_USD=5` (values are parsed as JSON when possible), plus the shortcuts `BATON_THEME`, `BATON_LAYOUT`, `BATON_ICONS`; `NO_COLOR` selects the `mono` theme |
 | 6 | CLI flags | `--theme`, `--layout`, `--orchestrator` |
-| 7 | runtime prefs | choices you make inside the TUI (theme, layout, icons, …) are stored in `~/.local/state/baton/ui.json`. They are **never** written back into your config files |
+| 7 | runtime prefs | choices you make inside the TUI (theme, layout, icons, …) are stored in `~/.local/state/baton/ui.json` (or `<project>/.baton/ui.json` with `ui.remember = "project"`). They are **never** written back into your config files |
 
-Most of this is also in the **settings screen** (`ctrl+s`): search, change values with live preview, and choose
+**Looks: the project wins.** For the `[ui]` looks you can also change on the fly (theme, style, layout,
+icons, …) the order is: built-in → global config → your runtime prefs → the project's own `[ui]`
+(`config.toml`, `config.local.toml`, `BATON_UI__*`). So a repository can pin its theme or layout, and the
+last theme you picked elsewhere doesn't override it. Settings marks each value `(project)` or `(you)`. To
+keep your own look in a project that sets one, put it in that project's `.baton/config.local.toml`.
+
+Most of this is also in the **settings screen** (`f2`, or `ctrl+s` when you are not typing): search, change values with live preview, and choose
 whether they're written to the project or global file (comments are preserved).
 
 `baton config explain ui.theme` tells you which layer set a value. An invalid value is reported and ignored
@@ -111,6 +117,7 @@ roles = true                      # roles for workers; reviews use the read-only
 skills = true                     # SKILL.md folders workers load with load_skill
 acceptance = true                 # run a worker's check before its result counts
 notes = false                     # team notes (opt-in): agents note facts, new workers start with them
+ui_evidence = true                # frontend / visual-qa workers and screenshot tasks must list screenshots that exist
 
 [roles.tester]                    # built-in roles, .baton/roles/*.md and these merge field by field (see roles.md)
 description = "Writes and fixes tests"
@@ -125,7 +132,7 @@ skills = ["bun-testing"]          # skills it starts with
 dirs = []                         # extra folders of <name>/SKILL.md
 claude = true                     # offer the project's .claude/skills to every agent
 claude_user = false               # and your ~/.claude/skills
-builtin = true                    # the skills that ship with Baton (design-taste, visual-qa, ui-evidence)
+builtin = true                    # the skills that ship with Baton (engineering and UI skills; `baton skills` lists them)
 
 [notes]                           # used when features.notes = true
 max = 30                          # notes given to each new worker (all stay searchable with recall)
@@ -141,6 +148,7 @@ max_agents = 16
 soft_max_agents = 4               # above this, the orchestrator must get your OK to spawn more
 max_depth = 2                     # how deep agents may spawn agents
 warn_at = 0.8
+forecast_warn_min = 15            # also warn the lead early if the current spend rate would hit run_usd within 15 min
 
 [policy]
 autonomy = "normal"               # normal | ask | auto | yolo — one dial for every agent (shift+tab switches it live)
@@ -165,18 +173,28 @@ cleanup = "merged"                # merged (keep worktrees with unmerged work) |
 conflict_check = true             # predict conflicts between workers while they edit
 ports = 2                         # BATON_PORT_0..1 and PORT per worktree (blocks of 10 from port_base)
 port_base = 4100
+review_loop = { max_rounds = 3 }  # review every writing worker until approved (enabled = false turns it off; docs/orchestration.md)
+background_nudge = true           # hold a result while the worker's background job still runs, and tell it once
 
 [watchdog]
 stall_s = 300                     # flag a busy agent with no activity for 5 minutes (0 = off)
 loop_repeats = 4                  # flag the same tool call 4× in a row (0 = off)
 
+[resources]
+idle_sleep_s = 120                # close an idle worker's session after 2 minutes (0 = off); worktree, claims and
+                                  # name stay, the next message resumes it. Never the lead, never with pending
+                                  # approvals, queued input or a merge in progress
+warm_per_gib = 8                  # at most one warm idle worker per 8 GiB of RAM (0 = no cap); longest-idle sleep first
+warm_min = 2                      # …but always allow this many
+min_free_gib = 1.5                # refuse new workers while free RAM is below this (0 = off)
+
 [notify]
 desktop = true                    # via the terminal (OSC 9/777); only when Baton isn't focused…
 when_focused = false              # …unless this is on
 bell = false
-sound = "off"                     # off | system (a different system sound per kind; plays even while focused)
-# sounds = { approval = "~/sounds/ding.wav" }   # your own files per kind
-events = ["approval", "done", "error"]   # + "merge"
+sound = "off"                     # off | system (your OS's sounds) | builtin (Baton's chimes); a different one per kind, plays even while focused
+# sounds = { approval = "~/sounds/ding.wav" }   # your own files per kind (approval question done error merge)
+events = ["approval", "question", "done", "error"]   # + "merge"
 # webhook = "https://ntfy.sh/my-baton"     # reach you when no TUI is attached (phone push via ntfy)
 # webhook_format = "ntfy"                 # json | ntfy | slack
 # command = "say \"$BATON_TITLE\""         # any command; JSON on stdin
@@ -188,6 +206,7 @@ port = 0                          # fixed port keeps bookmarks working
 tls = "off"                       # off | self-signed (HTTPS with a certificate Baton creates)
 tailscale = false                 # publish via `tailscale serve` (real certificate on your tailnet)
 # public_url = "https://my-mac.tailnet.ts.net:4777"   # for one-tap approve buttons in notifications
+# commands = ["agents", "approve", "deny", …]   # slash commands a phone may run (replaces the default list; docs/remote.md)
 
 [a2a]                             # serve the team as an A2A agent (docs/a2a.md)
 autostart = false
@@ -226,13 +245,25 @@ background = "theme"              # theme | terminal (transparent: your terminal
 brand_borders = false             # tint agent cards with their brand color
 appearance = "auto"               # auto | dark | light — picks a theme's light/dark counterpart
 layout = "grid"                   # grid | list | focus | swarm | wide
-hints = true                      # key-hint bar
+hints = "auto"                    # key-hint bar: auto (a hint retires after you've used its key 3 times) | always | never
+remember = "global"               # where runtime tweaks (ctrl+t, ctrl+l, …) are saved: global | project (.baton/ui.json)
+leader = ""                       # leader key for chords, e.g. "ctrl+x" → [keys] "costs.open" = "<leader> c"
+verbose = false                   # verbose transcripts: thoughts, longer tool output (ctrl+o)
+syntax = true                     # syntax highlighting in code blocks and diffs
+vim = false                       # vim normal / insert modes in the message box (/vim)
+editor = ""                       # editor for ctrl+g while typing; "" = $VISUAL, then $EDITOR, then code --wait / notepad (Windows) or nano / vi
+history_size = 1000               # sent messages kept in the saved input history
+history_scope = "project"         # project (one history per project) | global (one shared history)
+paste_collapse_lines = 10         # a paste with more lines becomes a chip; 0 = never
+mentions_expand = false           # append small text files you @mention (up to 16 KB each) to the message
 tab_title = true                  # "⚑2 baton · project" in the terminal tab
+notify = "needs-you"              # per-worker notifications: needs-you (asked a question / needs approval) | needs-you-or-finished | off
 icons = "auto"                    # auto (logos if the terminal supports images) | unicode | nerd | ascii
 border = "rounded"                # rounded | single | heavy | double | ascii | none
 density = "comfy"                 # comfy | compact
 render_style = "native"           # native (each agent looks like its own CLI) | unified
-spinner = "star"                  # star dots circle moon arc pulse bounce line diamond
+spinner = "star"                  # star dots circle moon arc pulse bounce line diamond, or { frames = ["◐", "◓", "◑", "◒"], interval = 120 }
+spinner_color = ""                # a theme token (accent, primary, …) or "#rrggbb"; empty = the theme's spinner colour
 verbs = ["Spelunking", "Wrangling", "Schlepping"]   # spinner words
 animations = true
 fps = 30
@@ -243,9 +274,13 @@ max_columns = 4
 show_bus = true
 show_thoughts = false
 markdown = true                   # render agents' Markdown (bold, lists, tables, code); false = raw text
-card_fields = ["adapter", "version", "model", "dir", "approval"]   # idle identity card (+ role, session)
-status_left = "{dot} {running}/{total} {noun} running · {calls} calls · {msgs} msgs"
-status_right = "{unmerged}  {cost}  {added} {removed}  {repo}@{branch}"
+card_fields = ["adapter", "version", "model", "dir", "approval"]   # before output (+ role session context cost todo branch elapsed files)
+card_header = ""                  # card title as a format string, e.g. "{name} · {model}"; empty = name and role
+card_status = ""                  # an extra line at the bottom of each card, e.g. "{context} · {cost} · {elapsed}"
+status_left = "{trust} {focus} {dot} {running}/{total} {noun} running · {calls} calls · {msgs} msgs  {attention}"
+status_right = "{viewers}  {unmerged}  {model} · {ctx}  {cost}  {added} {removed}  {repo}@{branch}"
+status_command = ""               # your own script: its first output line is {custom} (see below)
+status_command_interval_ms = 2000
 timestamp_format = "ss.mmm"       # ss.mmm | hh:mm:ss | relative
 
 [agent_style.claude]              # per adapter (or per agent name)
@@ -264,8 +299,51 @@ mcp_port = 0                      # 0 = random free port on 127.0.0.1
 ### Status bar variables
 
 `{dot} {running} {total} {noun} {calls} {msgs} {cost} {tokens} {added} {removed} {unmerged} {repo} {branch}
-{mode} {approvals} {spark} {theme} {layout}`. Variables with no value are dropped, along with any separator left
-dangling.
+{mode} {approvals} {spark} {theme} {layout} {style} {trust} {autonomy} {attention} {focus} {viewers}`, plus:
+
+| Variable | Shows |
+|---|---|
+| `{model}` | the lead's model |
+| `{ctx}` / `{ctx_bar}` | how full the lead's context window is: `ctx 62%` / `ctx ▰▰▰▱▱ 62%` (warning from 80 %, error from 95 %) |
+| `{elapsed}` | how long the run has been going |
+| `{burn}` | spend rate over the last 10 minutes, `$0.41/h` |
+| `{budget}` | spend against `budget.run_usd`, `$1.20/$5` |
+| `{vim}` | `NORMAL` / `INSERT` when vim mode is on |
+| `{queue}` | messages waiting for a busy agent, `◌ 2 queued` |
+| `{custom}` | the first line your `status_command` printed |
+
+Variables with no value are dropped, along with any separator left dangling. Context % is what the agent
+reports; when it reports nothing, `{ctx}` shows nothing.
+
+### Your own status line
+
+`ui.status_command` runs a command every `status_command_interval_ms` (2 s). Baton writes the run to its
+stdin as JSON and shows the first line it prints as `{custom}`. ANSI colours are kept; other escape codes
+are dropped. A run that fails or takes longer than 500 ms is ignored and the last good line stays.
+
+```json
+{ "run": { "id": "…", "mode": "orchestrator", "autonomy": "normal", "cost": 0.42, "tokens": 18200, "branch": "main", "repo": "app" },
+  "agents": [{ "name": "codex-1", "adapter": "codex", "model": "gpt-5", "status": "busy", "contextPct": 31, "cost": 0.12 }],
+  "attention": 1 }
+```
+
+```toml
+[ui]
+status_command = "~/.config/baton/status.sh"
+status_right = "{custom}  {cost}  {repo}@{branch}"
+```
+
+```sh
+#!/bin/sh
+# status.sh: the number of busy agents, in green
+jq -r '"\u001b[32m" + ([.agents[] | select(.status == "busy")] | length | tostring) + " busy"'
+```
+
+### Card templates
+
+`ui.card_header` and `ui.card_status` use the same `{name}` syntax with per-agent variables: `{name} {role}
+{label} {adapter} {model} {status} {ctx} {context} {cost} {todo} {branch} {elapsed} {files} {progress}`.
+`{todo}` is the agent's own todo list as `▸ Add test · 2/3`.
 
 ### Playbooks
 

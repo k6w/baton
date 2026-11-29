@@ -3,23 +3,28 @@
  * of four styles (`ui.status_style`): plain bar · blocks (chips) · powerline · minimal.
  * Variables: {trust} {autonomy} {attention} {dot} {running} {total} {noun} {calls} {msgs} {cost} {tokens} {added}
  *            {removed} {unmerged} {repo} {branch} {mode} {approvals} {spark} {theme} {layout} {style} {viewers}
+ *            {model} {ctx} {ctx_bar} {elapsed} {burn} {budget} {vim} {queue} {custom}
  */
 
-import { attentionItems, formatCost, formatCount, formatTokens, urgentCount } from "@batonsh/kernel"
+import { attentionItems, displayStatus, formatCost, formatCount, formatTokens, urgentCount } from "@batonsh/kernel"
 import { mix, type ResolvedTheme, type StatusStyle } from "@batonsh/themes"
-import { createMemo } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { agentLook } from "../agent-style.ts"
 import { AUTONOMY_INFO, anyYoloAgent, currentAutonomy } from "../autonomy.ts"
 import { useUi } from "../context.ts"
 import { type Line, type Seg, width as sw } from "../lines.ts"
+import { contextPct } from "../models.ts"
+import { burnRate, ctxBar, formatElapsed, parseAnsi, StatusCommand, statusPayload } from "../status-line.ts"
 import { onColor } from "../ui/Frame.tsx"
 import { toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
 
 const SPARK = "▁▂▃▄▅▆▇█"
 
-/** A status variable; `tone` makes it a highlighted chip of its own in chip styles. */
-export type StatusVar = Seg & { tone?: string }
+/** A status variable; `tone` makes it a highlighted chip of its own in chip styles; `parts` = several styled pieces. */
+export type StatusVar = Seg & { tone?: string; parts?: Seg[] }
+
+const pieces = (v: Seg & { parts?: Seg[] }): Seg[] => v.parts ?? [v]
 
 export function sparkline(times: readonly number[], now: number, buckets = 16, bucketMs = 5000): string {
   const counts = new Array<number>(buckets).fill(0)
@@ -32,14 +37,14 @@ export function sparkline(times: readonly number[], now: number, buckets = 16, b
   return counts.map((c) => (c === 0 ? " " : SPARK[Math.min(SPARK.length - 1, Math.floor((c / max) * (SPARK.length - 1)))])).join("")
 }
 
-export function renderTemplate(fmt: string, vars: Record<string, Seg | undefined>, fallback: string): Seg[] {
+export function renderTemplate(fmt: string, vars: Record<string, (Seg & { parts?: Seg[] }) | undefined>, fallback: string): Seg[] {
   const out: Seg[] = []
   for (const part of fmt.split(/(\{\w+\})/)) {
     if (!part) continue
     const m = /^\{(\w+)\}$/.exec(part)
     if (m) {
       const v = vars[m[1] as string]
-      if (v?.text) out.push(v)
+      if (v?.text) out.push(...pieces(v))
     } else out.push({ text: part, fg: fallback })
   }
   // collapse separators left dangling by empty variables ("·  ·")
@@ -74,8 +79,8 @@ export function templateChips(fmt: string, vars: Record<string, StatusVar | unde
       if (!v?.text) continue
       if (v.tone) {
         flush()
-        chips.push({ segs: [{ ...v, tone: undefined } as Seg], tone: v.tone })
-      } else cur.push(v)
+        chips.push({ segs: pieces({ ...v, tone: undefined } as StatusVar), tone: v.tone })
+      } else cur.push(...pieces(v))
       continue
     }
     // literal text: "·" and wide gaps separate chips
@@ -158,15 +163,46 @@ export function renderStatusRow(
   }
 }
 
+/** Context fill colour: warning from 80 %, error from 95 %. */
+export function ctxTone(pct: number, t: ResolvedTheme): string {
+  return pct >= 95 ? t.error : pct >= 80 ? t.warning : t.statusText
+}
+
 export function StatusBar(props: { width: number }) {
   const ui = useUi()
+  // ui.status_command → {custom}
+  const [custom, setCustom] = createSignal<string | undefined>(undefined)
+  createEffect(() => {
+    const cmd = ui.config.ui.status_command
+    const every = ui.config.ui.status_command_interval_ms
+    if (!cmd?.trim() || ui.replay) return setCustom(undefined)
+    const sc = new StatusCommand(cmd, every, () => statusPayload(ui.run, urgentCount(attentionItems(ui.run))), setCustom, ui.run.projectRoot || undefined)
+    sc.start()
+    onCleanup(() => sc.stop())
+  })
+  // cost samples for {burn}
+  const samples: { ts: number; cost: number }[] = []
   const content = createMemo(() => {
     ui.version()
     ui.now()
     const t = ui.theme()
     const run = ui.run
+    const nowTs = ui.now()
+    if (!samples.length || nowTs - samples[samples.length - 1]!.ts >= 10_000) {
+      samples.push({ ts: nowTs, cost: run.totals.costUsd })
+      while (samples.length && nowTs - samples[0]!.ts > 11 * 60_000) samples.shift()
+    }
+    const lead = run.orchestratorId ? run.agents.get(run.orchestratorId) : undefined
+    const ctx = contextPct(lead)
+    const started = Math.min(...[...run.agents.values()].map((a) => a.startedAt ?? Infinity))
+    const burn = burnRate(samples, nowTs)
+    const budget = ui.config.budget?.run_usd
+    const queued = run.pending().length
+    const vimMode = ui.prefs.vim ? (ui.vimMode() ?? "insert") : undefined
     const workers = run.workers()
-    const running = workers.filter((w) => w.status === "busy" || w.status === "awaiting_approval").length
+    // an agent waiting on its own question is waiting for you, not running
+    const asking = [...run.agents.values()].filter((a) => displayStatus(run, a.agentId) === "question").length
+    const running = workers.filter((w) => (w.status === "busy" || w.status === "awaiting_approval") && displayStatus(run, w.agentId) !== "question").length
     const kinds = new Set(workers.map((w) => agentLook(ui, w).icon.id))
     const noun = workers.length === 0 ? "agents" : kinds.size === 1 ? [...kinds][0]! : "subagents"
     const level = currentAutonomy(ui)
@@ -195,12 +231,20 @@ export function StatusBar(props: { width: number }) {
       repo: { text: run.projectName, fg: t.statusText },
       branch: run.branch ? { text: run.branch, fg: t.statusText } : undefined,
       mode: { text: run.mode, fg: t.statusText },
-      approvals: run.approvals.size ? { text: `▲ ${run.approvals.size}`, fg: t.warning, tone: t.warning } : undefined,
+      approvals:
+        run.approvals.size || run.questions.size
+          ? {
+              text: [run.questions.size ? `? ${run.questions.size}` : "", run.approvals.size ? `▲ ${run.approvals.size}` : ""].filter(Boolean).join(" "),
+              fg: run.approvals.size ? t.warning : t.accent,
+              tone: run.approvals.size ? t.warning : t.accent,
+            }
+          : undefined,
       trust: autonomy,
       autonomy,
       attention: (() => {
         const n = urgentCount(attentionItems(run))
-        return n ? { text: `⚑ ${n}`, fg: t.warning, bold: true, tone: t.warning } : undefined
+        const ask = asking ? `? ${asking} waiting for you` : ""
+        return n ? { text: ask ? `⚑ ${n} · ${ask}` : `⚑ ${n}`, fg: t.warning, bold: true, tone: t.warning } : undefined
       })(),
       spark: { text: sparkline(run.activity, ui.now()), fg: t.accent },
       theme: { text: t.name, fg: t.statusText },
@@ -217,6 +261,37 @@ export function StatusBar(props: { width: number }) {
         const others = [...new Set(run.viewers.map((v) => v.name))].filter((n) => n !== ui.me)
         if (!others.length) return undefined
         return { text: `◎ ${others.slice(0, 2).join(", ")}${others.length > 2 ? ` +${others.length - 2}` : ""}`, fg: t.info }
+      })(),
+      model: lead?.model ? { text: lead.model, fg: t.statusText } : undefined,
+      ctx: ctx !== undefined ? { text: `ctx ${ctx}%`, fg: ctxTone(ctx, t), bold: ctx >= 80 } : undefined,
+      ctx_bar:
+        ctx !== undefined
+          ? {
+              text: `ctx ${ctxBar(ctx)} ${ctx}%`,
+              parts: [
+                { text: `ctx ${ctxBar(ctx)}`, fg: ctxTone(ctx, t) },
+                { text: ` ${ctx}%`, fg: t.statusText },
+              ],
+            }
+          : undefined,
+      elapsed: Number.isFinite(started) ? { text: formatElapsed(nowTs - started), fg: t.statusText } : undefined,
+      burn: burn !== undefined && burn > 0 ? { text: `${formatCost(burn)}/h`, fg: t.statusText } : undefined,
+      budget: budget
+        ? {
+            text: `${formatCost(run.totals.costUsd)}/$${budget}`,
+            fg: run.totals.costUsd >= budget * (ui.config.budget.warn_at ?? 0.8) ? t.warning : t.statusText,
+          }
+        : undefined,
+      vim: vimMode
+        ? { text: vimMode === "normal" ? "NORMAL" : "INSERT", fg: vimMode === "normal" ? t.accent : t.statusText, bold: vimMode === "normal" }
+        : undefined,
+      queue: queued ? { text: `◌ ${queued} queued`, fg: t.accent } : undefined,
+      custom: (() => {
+        const c = custom()
+        if (!c) return undefined
+        const parts = parseAnsi(c, t.statusText)
+        const text = parts.map((p) => p.text).join("")
+        return text ? { text, parts } : undefined
       })(),
       unmerged: (() => {
         let files = 0

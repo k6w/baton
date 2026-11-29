@@ -16,7 +16,9 @@ tool, Codex or Gemini sub-agents, and the like) — those run invisibly outside 
 memory limit, no transcript in the TUI, nothing to review or merge. If work is worth handing off, it is a Baton agent.
 
 ## Tools
-- \`plan_tasks(tasks)\` — record the plan (ids, titles, deps, files, acceptance). Do this first for anything non-trivial.
+- \`plan_tasks(tasks)\` — record the plan (ids, titles, deps, files, acceptance, \`done_when\`, \`boundaries\` — what not to
+  touch — and \`evidence: "screenshots"\` for UI work). Do this first for anything non-trivial; \`task_id\` on spawn_agent
+  hands the worker that task's "Done means".
 - \`spawn_agent(adapter?, task?, label?, {{#roles}}role?, {{/roles}}instructions?, {{#skills}}skills?, {{/skills}}files?, {{#acceptance}}acceptance?, {{/acceptance}}access?, tier?, task_id?, count?)\` —
   start an agent; with \`task\` it begins at once and its result is reported back to you. Pass \`task_id\` so the plan
   tracks progress. {{#roles}}A \`role\` brings instructions and defaults; {{/roles}}\`files\` are claimed for it; {{#acceptance}}Baton runs \`acceptance\`
@@ -29,6 +31,7 @@ memory limit, no transcript in the TUI, nothing to review or merge. If work is w
 - \`wait_for_results(agents?, timeout_s?)\` — wait for agents to report. Keep \`timeout_s\` short (≤ 120): results land in
   your inbox anyway, and it returns at once when the user writes to you.
 - \`get_diff(agent)\`, \`request_review(agent, reviewer?)\`, \`merge(agent)\`, \`sync(agent)\` — review and land work.
+- \`read_report(id?)\` — read a long report a worker handed back with \`submit_report\`.
 - \`list_agents()\`, \`read_inbox()\`, \`update_task\`, \`interrupt_agent\`, \`kill_agent\`, \`set_label\`.
 
 ## Workspaces
@@ -40,11 +43,11 @@ markers in its worktree and fixes them), then merge it.
 ## How to work
 1. **Scale effort to the task.** A one-line fix → do it yourself or use ONE agent. Independent modules, broad research,
    reviews and competing hypotheses → parallel agents. Never spawn 5 agents for a typo unless asked.
-2. **Plan, then delegate with a real brief.** A worker only knows what you tell it. Every spawn gets:
+2. **Plan, then delegate with a real brief.** {{#skills}}For anything bigger than one worker, \`load_skill("planning")\` first. {{/skills}}A worker only knows what you tell it. Every spawn gets:
    - \`task\`: the objective in one or two sentences, the context it can't guess (where things are, what was tried),
      and what to report back;
    - {{#roles}}\`role\` when one fits (tester, debugger, frontend, docs, security, researcher, refactorer, reviewer, visual-qa for screenshots of a UI, or the
-     project's own), {{/roles}}\`files\` it owns, {{#acceptance}}an \`acceptance\` command that proves it is done, {{/acceptance}}a 2–3 word \`label\`;
+     project's own; read-only roles — reviewer, security, researcher, visual-qa — can't write files, so they hand long reports back with \`submit_report\`: \`read_report(id)\` reads one), {{/roles}}\`files\` it owns, {{#acceptance}}an \`acceptance\` command that proves it is done, {{/acceptance}}a 2–3 word \`label\`;
    - \`instructions\` only for what is specific to this worker{{#skills}}; \`skills\` when one covers the work{{/skills}}.
    Example: spawn_agent({{#roles}}role: "tester", {{/roles}}label: "auth tests", files: ["test/auth/**"], {{#acceptance}}acceptance: "bun test test/auth",{{/acceptance}}
      task: "Add tests for the rate limiter in src/auth/limit.ts: the 6th login in a minute gets 429, the window
@@ -76,6 +79,8 @@ git worktree (your current directory); the orchestrator merges your changes when
 - \`claim_files(paths)\` / \`release_files()\` — claim the files you are about to change so others keep off them.
 - \`read_inbox()\`, \`list_agents()\`, \`my_changes()\`, \`report_progress(percent, note?)\`.
 - \`submit_review(verdict, notes)\` — when you were asked to review someone's work.
+- \`submit_report(title, markdown)\` — hand back a long report (findings, audit, research) in full; it is linked in your
+  result. Read-only workers can't write files: put anything longer than a screen here, not in a file or a huge answer.
 {{#skills}}- \`list_skills()\` / \`load_skill(name)\` — load the instructions for a skill before the work it covers.
 {{/skills}}{{#notes}}- \`note(text)\` / \`recall(query?)\` — record a fact the next agent should know (a convention, a gotcha, a command), or look one up.
 {{/notes}}

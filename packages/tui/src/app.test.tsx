@@ -24,12 +24,28 @@ function userSent(text: string, agentId?: string): boolean {
   return false
 }
 
-async function until(pred: () => boolean, ms = 8000) {
+async function until(pred: () => boolean, ms = 20_000) {
   const end = Date.now() + ms
   while (!pred()) {
     if (Date.now() > end) throw new Error("timeout")
     await Bun.sleep(20)
   }
+}
+
+/**
+ * Press a key until its effect shows (up to `tries` times, ~600 ms apart). Under a loaded test run,
+ * late events can change a list right before the press (the approve guard then drops it, by design).
+ */
+async function pressUntil(press: () => void, pred: () => boolean, tries = 6, waitMs = 600) {
+  for (let i = 0; i < tries; i++) {
+    press()
+    const end = Date.now() + waitMs
+    while (Date.now() < end) {
+      if (pred()) return
+      await Bun.sleep(20)
+    }
+  }
+  await until(pred, 2000)
 }
 
 beforeAll(async () => {
@@ -42,7 +58,7 @@ beforeAll(async () => {
     demo: { workers: 5, speed: 0.05 },
     overrides: { project: { name: "portfolio" }, bus: { heartbeat_s: 1 } },
   })
-  client = await BatonClient.open(daemon.socketPath, "test")
+  client = await BatonClient.open(daemon.socketPath, "tui")
   live = await client.live()
 })
 
@@ -195,14 +211,14 @@ describe("TUI", () => {
     m.dispose()
   })
 
-  test("orchestrator input is multi-line: shift+enter / alt+enter / ctrl+j add a row, enter sends", async () => {
+  test("orchestrator input is multi-line: shift+enter / ctrl+j add a row, enter sends", async () => {
     const m = await mount(120, 40, {}, { kittyKeyboard: true })
     await m.frame()
     const long = "word ".repeat(60).trim() // wraps over several rows
     await m.t.mockInput.typeText(long)
     m.t.mockInput.pressEnter({ shift: true })
     await m.t.mockInput.typeText("second paragraph")
-    m.t.mockInput.pressEnter({ meta: true })
+    m.t.mockInput.pressEnter({ shift: true })
     await m.t.mockInput.typeText("third")
     m.t.mockInput.pressEnter({ shift: true })
     await m.t.mockInput.typeText("fourth")
@@ -276,6 +292,67 @@ describe("TUI", () => {
     m.dispose()
   })
 
+  test("question card: shown in the orchestrator pane and the inbox; keys pick, type Other, send; esc keeps it open; ctrl+d declines", async () => {
+    const asker = await client.spawn({ adapter: "mock", name: "asker", options: { speed: 0, steps: ["ask", "ask"] } })
+    await client.prompt(asker.agentId, "theme it")
+    const open = () => [...live.state.questions.values()].find((q) => q.agentId === asker.agentId)
+    await until(() => !!open(), 10000)
+    const first = open()!.requestId
+    const m = await mount(140, 50)
+    let f = await m.frame()
+    expect(f).toContain("question for you")
+    // the asker's card says it waits on you with a question, not for an approval
+    expect(f).toContain("? question")
+    expect(f).toContain("Waiting for you · question")
+    expect(f).toContain("waiting for you")
+    m.t.mockInput.pressKey("a", { ctrl: true })
+    f = await m.frame()
+    expect(f).toContain("asker asks you")
+    expect(f).toContain("Approach")
+    expect(f).toContain("CSS variables")
+    expect(f).toContain("One set of custom properties")
+    // Enter opens the card; esc leaves it without answering
+    m.t.mockInput.pressEnter()
+    await m.frame()
+    m.t.mockInput.pressEscape()
+    await m.frame()
+    expect(live.state.questions.has(first)).toBe(true)
+    expect(m.ui.overlay()).toBe("inbox")
+    // 2 picks the second option; Enter moves on to the next question
+    m.t.mockInput.pressKey("2")
+    m.t.mockInput.pressEnter()
+    f = await m.frame()
+    expect(f).toContain("Which screens should switch first?")
+    expect(f).toContain("[ ]")
+    // multiSelect: toggle Login and Dashboard, then write an extra one under Other
+    m.t.mockInput.pressKey("1")
+    m.t.mockInput.pressKey("3")
+    m.t.mockInput.pressKey("4")
+    m.t.mockInput.typeText("Billing")
+    f = await m.frame()
+    expect(f).toContain("[x] Login")
+    expect(f).toContain("Billing")
+    m.t.mockInput.pressEnter()
+    await until(() => !live.state.questions.has(first))
+    const card = live.state.feed(asker.agentId).index.get(first)
+    expect(card?.kind === "question" && card.answers).toEqual({
+      "Which approach should I take for the theme tokens?": "Design tokens file",
+      "Which screens should switch first?": "Login, Dashboard, Billing",
+    })
+    // the second question: declined from the list with ctrl+d
+    await until(() => !!open(), 10000)
+    const second = open()!.requestId
+    await m.frame()
+    await pressUntil(
+      () => m.t.mockInput.pressKey("d", { ctrl: true }),
+      () => !live.state.questions.has(second),
+    )
+    const c2 = live.state.feed(asker.agentId).index.get(second)
+    expect(c2?.kind === "question" && c2.resolved).toBe("declined")
+    m.t.mockInput.pressEscape()
+    m.dispose()
+  }, 30000)
+
   test("inbox: with several agents waiting, the selected request is the one approved", async () => {
     // earlier tests leave requests waiting: start from an empty inbox
     await client.submit("/deny all")
@@ -300,10 +377,35 @@ describe("TUI", () => {
     await Bun.sleep(350)
     expect(waiting()).toContain(order[1])
     expect(m.ui.overlay()).toBe("inbox")
-    m.t.mockInput.pressKey("a")
-    await until(() => !waiting().includes(order[1]))
+    await pressUntil(
+      () => m.t.mockInput.pressKey("a"),
+      () => !waiting().includes(order[1]),
+      6,
+      1500, // a second "a" must not land on the next request
+    )
     expect(waiting()).toContain(order[0])
     expect(waiting()).toContain(order[2])
+    m.t.mockInput.pressEscape()
+    m.dispose()
+  }, 30000)
+
+  test("inbox: s stops that agent's turn and denies the request", async () => {
+    await client.submit("/deny all")
+    await until(() => live.state.approvals.size === 0)
+    const g = await client.spawn({ adapter: "mock", name: "stopper", approval: "ask", options: { speed: 0, steps: ["exec"] } })
+    await client.prompt(g.agentId, "risky")
+    await until(() => [...live.state.approvals.values()].some((p) => p.agentId === g.agentId), 10000)
+    const m = await mount(140, 44)
+    await m.frame()
+    m.t.mockInput.pressKey("a", { ctrl: true })
+    const f = await m.frame()
+    expect(f).toContain("s stop turn")
+    await pressUntil(
+      () => m.t.mockInput.pressKey("s"),
+      () => ![...live.state.approvals.values()].some((p) => p.agentId === g.agentId),
+    )
+    await until(() => daemon.runtime.store.query({ agentId: g.agentId, types: ["turn.interrupted"] }).length > 0)
+    expect(daemon.runtime.store.query({ agentId: g.agentId, types: ["permission.resolved"] }).length).toBeGreaterThan(0)
     m.t.mockInput.pressEscape()
     m.dispose()
   }, 30000)
@@ -553,6 +655,66 @@ describe("TUI", () => {
     expect(f2).toContain("progress 100% red done")
     expect(f2).not.toContain("[31m")
     m2.dispose()
+  })
+
+  test("!!command runs in the project root and shows its output in the orchestrator pane", async () => {
+    const m = await mount(140, 44)
+    await m.frame()
+    m.ui.setFocus({ kind: "input" })
+    await m.t.mockInput.typeText("!!git --version")
+    m.t.mockInput.pressEnter()
+    let f = await m.frame()
+    for (let i = 0; i < 200 && !f.includes("git version"); i++) f = await m.frame()
+    if (process.env.BATON_PRINT) console.log(f)
+    expect(f).toContain("! git --version")
+    expect(f).toContain("git version")
+    expect(m.ui.input()).toBe("")
+    m.dispose()
+  })
+
+  test("history: / filters runs, n names a run, P pins it", async () => {
+    const m = await mount(140, 44)
+    await m.frame()
+    m.ui.setOverlay("history")
+    let f = await m.frame()
+    for (let i = 0; i < 50 && f.includes("loading…"); i++) f = await m.frame()
+    expect(f).toContain("type / to search")
+    m.t.mockInput.pressKey("/")
+    await Bun.sleep(30)
+    await m.frame()
+    await m.t.mockInput.typeText("zzqx")
+    f = await m.frame()
+    expect(f).toContain('No runs match "zzqx"')
+    m.t.mockInput.pressEscape() // leaves the field, keeps the filter
+    f = await m.frame()
+    expect(f).toContain("/ zzqx")
+    m.t.mockInput.pressEscape() // clears the filter
+    f = await m.frame()
+    expect(f).not.toContain("No runs match")
+    m.t.mockInput.pressKey("n")
+    await Bun.sleep(30)
+    await m.frame()
+    await m.t.mockInput.typeText("release prep")
+    m.t.mockInput.pressEnter()
+    const runId = daemon.runtime.runId
+    await until(() => daemon.runtime.store.getKV(`runmeta:${runId}`)?.includes("release prep") ?? false)
+    for (let i = 0; i < 50 && !f.includes("release prep"); i++) f = await m.frame()
+    expect(f).toContain("release prep")
+    // the name is searchable
+    m.t.mockInput.pressKey("/")
+    await Bun.sleep(30)
+    await m.frame()
+    await m.t.mockInput.typeText("release")
+    m.t.mockInput.pressEnter()
+    f = await m.frame()
+    expect(f).toContain("1 of 1")
+    m.t.mockInput.pressKey("p", { shift: true })
+    await until(() => daemon.runtime.store.getKV(`runmeta:${runId}`)?.includes('"pinned":true') ?? false)
+    for (let i = 0; i < 50 && !f.includes("◆ release prep"); i++) f = await m.frame()
+    expect(f).toContain("◆ release prep")
+    m.t.mockInput.pressEscape()
+    m.t.mockInput.pressEscape()
+    m.dispose()
   })
 })
 

@@ -3,7 +3,7 @@ import { readFileSync, realpathSync, statSync } from "node:fs"
 import { join } from "node:path"
 import type { AgentAdapter, SessionConfig } from "../../../protocol/src/index.ts"
 import { type Harness, startHarness, tempWorkspace } from "../../testkit/src/index.ts"
-import { ampPreset, claudeCliPreset, createStreamJsonAdapter, qwenStreamPreset, type StreamJsonPreset } from "./index.ts"
+import { ampPreset, claudeCliPreset, createStreamJsonAdapter, normalizeTool, piPreset, piToClaude, qwenStreamPreset, type StreamJsonPreset } from "./index.ts"
 
 const FAKE = join(import.meta.dir, "fixtures", "fake-cli.ts")
 
@@ -384,5 +384,51 @@ describe("stream-json: detect", () => {
   test("start fails clearly when the binary is missing", async () => {
     const a = createStreamJsonAdapter({ ...qwenStreamPreset, binaries: ["baton-definitely-not-installed"] })
     expect(startHarness(a, { cwd: tempWorkspace() })).rejects.toThrow("not found on PATH")
+  })
+})
+
+describe("stream-json: pi dialect (fake pi --mode rpc)", () => {
+  test("prompt → assistant text, edit tool with diff, turn end; system prompt rides the first message", async () => {
+    const adapter = createStreamJsonAdapter({
+      ...piPreset,
+      id: "pi-fake",
+      binaries: [process.execPath],
+      prefixArgs: [join(import.meta.dir, "fixtures", "fake-pi.ts")],
+    })
+    const cwd = tempWorkspace({ "notes.txt": "teh quick brown fox\n" })
+    const h = await startHarness(adapter, { cwd, systemPrompt: "You are w." })
+    open.push(h)
+    await h.session.prompt({ text: "fix the typo" })
+    await h.waitTurn(10_000)
+    const text = assistantText(h, "message.completed")
+    expect(text).toContain("Fixing it (fix the typo).")
+    expect(text).toContain("Done.")
+    const call = h.ofType("tool.call")[0]
+    expect(call?.data.kind).toBe("edit")
+    const upd = h.ofType("tool.update").find((e) => e.data.status === "completed")
+    expect(upd).toBeTruthy()
+    expect(h.ofType("turn.completed")).toHaveLength(1)
+    expect(h.ofType("error")).toHaveLength(0)
+    expect(readFileSync(join(cwd, "notes.txt"), "utf8")).toStartWith("the quick")
+  })
+
+  test("piToClaude maps Pi events to Claude frames", () => {
+    expect(piToClaude({ type: "message_update" }).type).toBe("pi_skip")
+    expect(piToClaude({ type: "agent_end" })).toMatchObject({ type: "result", subtype: "success" })
+    expect(piToClaude({ type: "response", command: "prompt", success: false, error: "boom" })).toMatchObject({
+      type: "system",
+      subtype: "error",
+      error: "boom",
+    })
+    const a = piToClaude({
+      type: "message_end",
+      message: { role: "assistant", content: [{ type: "toolCall", id: "c1", name: "bash", arguments: { command: "ls" } }] },
+    })
+    expect(a).toMatchObject({ type: "assistant", message: { content: [{ type: "tool_use", id: "c1", name: "bash", input: { command: "ls" } }] } })
+    expect(piToClaude({ type: "message_end", message: { role: "user", content: [] } }).type).toBe("pi_skip")
+    expect(normalizeTool("pi", "edit", { path: "a.ts", oldText: "x", newText: "y" })).toEqual({
+      name: "Edit",
+      input: { path: "a.ts", oldText: "x", newText: "y", file_path: "a.ts", old_string: "x", new_string: "y" },
+    })
   })
 })

@@ -17,13 +17,15 @@
  * its header, plus any files next to it. Workers see each skill's name and description and load
  * the full text with the load_skill tool when they need it. A few skills ship inside Baton
  * (builtin-skills.ts); they have the lowest precedence, so any skill folder with the same name wins.
+ * An optional `keywords:` list in the header feeds suggestSkills (which skills fit a task).
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
-import { basename, join } from "node:path"
-import { BUILTIN_SKILLS } from "./builtin-skills.ts"
+import { basename, join, relative, resolve, sep } from "node:path"
+import { BUILTIN_SKILL_FILES, BUILTIN_SKILLS } from "./builtin-skills.ts"
 import type { Access, BatonConfig, RoleConfig } from "./config.ts"
 import { configDir } from "./config.ts"
+import { type TrustEntry, trustEntry, trustedIds } from "./trust.ts"
 
 export interface Role extends RoleConfig {
   name: string
@@ -41,6 +43,10 @@ export interface Skill {
   source: "builtin" | "user" | "project" | "claude" | "claude-user" | "config"
   /** The SKILL.md body, for built-in skills (embedded in the binary, no folder on disk). */
   text?: string
+  /** Extra files of a built-in skill (relative path → text), embedded like `text`. */
+  files?: Record<string, string>
+  /** Optional `keywords:` from the header: extra words that make suggestSkills pick it. */
+  keywords?: string[]
 }
 
 // ───────────────────────────── built-in roles ─────────────────────────────
@@ -50,7 +56,9 @@ export const BUILTIN_ROLES: Record<string, Omit<Role, "name" | "source">> = {
     description: "Reviews another agent's changes for correctness, edge cases and tests (read-only)",
     tier: "medium",
     access: "read-only",
+    skills: ["code-review"],
     prompt: `You are a code reviewer. You read and run things; you never edit files.
+- Load the code-review skill (if skills are available) and follow it: no concrete failing case, no finding.
 - Read the diff and the surrounding code. Run the project's tests and linters if it has them.
 - Look for: wrong behaviour, unhandled edge cases (empty, null, unicode, large inputs, concurrency), missing or weak tests, security problems, and changes outside the task's scope.
 - Be concrete: file:line, what is wrong, why, and the fix. Separate blocking issues from nits.
@@ -59,7 +67,9 @@ export const BUILTIN_ROLES: Record<string, Omit<Role, "name" | "source">> = {
   tester: {
     description: "Writes and fixes tests; makes the suite pass for real",
     tier: "medium",
+    skills: ["test-driven", "ui-testing"],
     prompt: `You are the team's tester.
+- Load the test-driven skill (if skills are available) and follow it; for UI flows, the ui-testing skill.
 - Find how the project tests (package.json scripts, Makefile, pyproject, existing *_test / *.test files) and follow its conventions exactly.
 - Cover the behaviour that matters: the happy path, edge cases, errors. Test behaviour, not implementation details.
 - Never weaken or skip a test to make it pass; never change production code unless the task says so — report bugs you find instead.
@@ -68,7 +78,9 @@ export const BUILTIN_ROLES: Record<string, Omit<Role, "name" | "source">> = {
   debugger: {
     description: "Finds the root cause of a bug and fixes it minimally, with a regression test",
     tier: "large",
+    skills: ["debugging"],
     prompt: `You are a debugger.
+- Load the debugging skill (if skills are available) and follow it.
 - Reproduce first: get a failing command or test before changing anything.
 - Form hypotheses and check them with evidence (logs, prints, a bisect); don't guess-and-patch.
 - Fix the root cause with the smallest change, add a regression test that failed before the fix, and run it.
@@ -77,7 +89,9 @@ export const BUILTIN_ROLES: Record<string, Omit<Role, "name" | "source">> = {
   refactorer: {
     description: "Restructures code without changing behaviour",
     tier: "large",
+    skills: ["lean-code"],
     prompt: `You are a refactorer. Behaviour must not change.
+- Load the lean-code skill (if skills are available) and follow its refactoring steps.
 - Run the tests before you start and after every step; keep them green.
 - Work in small, reviewable steps; don't mix refactoring with new features or formatting churn.
 - Keep public APIs unless the task says otherwise; update every call site you touch.
@@ -96,7 +110,9 @@ export const BUILTIN_ROLES: Record<string, Omit<Role, "name" | "source">> = {
     description: "Audits code for vulnerabilities and unsafe patterns (read-only)",
     tier: "large",
     access: "read-only",
+    skills: ["security-audit"],
     prompt: `You are a security reviewer. You read and run things; you never edit files.
+- Load the security-audit skill (if skills are available) and follow it.
 - Check: injection (SQL, shell, path traversal), authentication and authorization, secrets in code or logs, unsafe deserialization, SSRF, XSS, insecure defaults, dependency risks.
 - For each finding: severity, location (file:line), how it could be exploited, and the fix.
 - Don't report theoretical issues without a plausible path; say so when you found nothing serious.
@@ -114,7 +130,7 @@ export const BUILTIN_ROLES: Record<string, Omit<Role, "name" | "source">> = {
   frontend: {
     description: "Builds and restyles UI with a designer's eye, and proves it with screenshots at four widths",
     tier: "medium",
-    skills: ["design-taste", "ui-evidence", "visual-qa"],
+    skills: ["design-taste", "motion", "ui-testing", "visual-qa", "ui-evidence"],
     prompt: `You are a frontend engineer with a designer's eye. Your work should look made for this product, not like a template.
 - Before designing, load the design-taste skill (if skills are available) and follow it: one concept taken from the subject, one anchor reference for type, palette, radius and components, plain specific copy, real assets, none of the generic tells (glow blobs, gradient text, purple-blue gradients, eyebrows on every heading, six identical icon cards, KPI cards with tinted icon circles, emoji).
 - Follow the project's components, styling approach and design tokens; extend them rather than adding UI libraries or one-off values. Fix visual problems at the shared token or base style, not with overrides.
@@ -210,12 +226,29 @@ export function loadRoles(projectRoot: string, config: Pick<BatonConfig, "roles"
     const r = roleFromFile(f)
     merge(r.name, r, "user")
   }
+  // a repo's role file can carry an acceptance command: it only runs after `baton trust`
+  const trusted = trustedIds(projectRoot)
   for (const f of mdFiles(join(projectRoot, ".baton", "roles"))) {
     const r = roleFromFile(f)
+    if (r.acceptance && !trusted.has(roleFileEntry(projectRoot, r.name, r.acceptance).id)) delete r.acceptance
     merge(r.name, r, "project")
   }
   for (const [name, r] of Object.entries(config.roles ?? {})) merge(name, r, "config")
   return roles
+}
+
+function roleFileEntry(projectRoot: string, name: string, acceptance: string): TrustEntry {
+  return trustEntry(projectRoot, `.baton/roles/${name}.md acceptance`, acceptance)
+}
+
+/** The acceptance commands in the project's .baton/roles/*.md files (they need `baton trust`). */
+export function roleFileSurface(projectRoot: string): TrustEntry[] {
+  const out: TrustEntry[] = []
+  for (const f of mdFiles(join(projectRoot, ".baton", "roles"))) {
+    const r = roleFromFile(f)
+    if (r.acceptance) out.push(roleFileEntry(projectRoot, r.name, r.acceptance))
+  }
+  return out
 }
 
 function stripUndefined<T extends object>(o: T): Partial<T> {
@@ -251,7 +284,8 @@ function skillsIn(dir: string, source: Skill["source"]): Skill[] {
         .map((l) => l.trim())
         .find((l) => l && !l.startsWith("#")) ??
       ""
-    out.push({ name, description: description.slice(0, 300), dir: sdir, source })
+    const keywords = strList(data.keywords)
+    out.push({ name, description: description.slice(0, 300), dir: sdir, source, ...(keywords?.length ? { keywords } : {}) })
   }
   return out
 }
@@ -279,14 +313,23 @@ export function loadSkills(projectRoot: string, config: Pick<BatonConfig, "skill
 export function builtinSkills(): Skill[] {
   return Object.entries(BUILTIN_SKILLS).map(([name, raw]) => {
     const { data, body } = frontmatter(raw)
-    return { name, description: str(data.description) ?? "", dir: `builtin:${name}`, source: "builtin" as const, text: body.trim() }
+    const keywords = strList(data.keywords)
+    const files = BUILTIN_SKILL_FILES[name]
+    return {
+      name,
+      description: str(data.description) ?? "",
+      dir: `builtin:${name}`,
+      source: "builtin" as const,
+      text: body.trim(),
+      ...(files && Object.keys(files).length ? { files } : {}),
+      ...(keywords?.length ? { keywords } : {}),
+    }
   })
 }
 
-/** A skill's full text for an agent: SKILL.md plus a list of the other files in its folder. */
-export function readSkill(skill: Skill): string {
-  if (skill.text !== undefined) return `# Skill: ${skill.name}\n\n${skill.text}`
-  const body = frontmatter(readFileSync(join(skill.dir, "SKILL.md"), "utf8")).body.trim()
+/** The other files that come with a skill (relative paths, `/`-separated, sorted). */
+export function skillFiles(skill: Skill): string[] {
+  if (skill.text !== undefined) return Object.keys(skill.files ?? {}).sort()
   const files: string[] = []
   const walk = (dir: string, rel: string, depth: number) => {
     if (depth > 3 || files.length > 50) return
@@ -306,5 +349,82 @@ export function readSkill(skill: Skill): string {
     }
   }
   walk(skill.dir, "", 0)
-  return `# Skill: ${skill.name}\n\n${body}${files.length ? `\n\n---\nFiles in this skill (read them from ${skill.dir}):\n${files.map((f) => `- ${f}`).join("\n")}` : ""}`
+  return files
+}
+
+/** A skill's full text for an agent: SKILL.md plus a list of the other files that come with it. */
+export function readSkill(skill: Skill): string {
+  const body = skill.text ?? frontmatter(readFileSync(join(skill.dir, "SKILL.md"), "utf8")).body.trim()
+  const files = skillFiles(skill)
+  const where = skill.text !== undefined ? "" : ` (also on disk in ${skill.dir})`
+  const list = files.length
+    ? `\n\n---\nFiles in this skill: read one with load_skill("${skill.name}", "<file>")${where}:\n${files.map((f) => `- ${f}`).join("\n")}`
+    : ""
+  return `# Skill: ${skill.name}\n\n${body}${list}`
+}
+
+/**
+ * One supporting file of a skill (e.g. `references/mocking.md`), or undefined when the skill has no
+ * such file. Paths may not leave the skill's folder.
+ */
+export function readSkillFile(skill: Skill, file: string): string | undefined {
+  const rel = file.replace(/\\/g, "/").replace(/^\.\//, "").trim()
+  if (!rel || rel === "SKILL.md") return readSkill(skill)
+  if (skill.text !== undefined) return skill.files?.[rel]
+  const root = resolve(skill.dir)
+  const p = resolve(root, rel)
+  const inside = relative(root, p)
+  if (!inside || inside.startsWith("..") || inside.startsWith(sep) || /^[A-Za-z]:/.test(inside)) return undefined
+  try {
+    return statSync(p).isFile() ? readFileSync(p, "utf8") : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// ───────────────────────────── skill suggestions ─────────────────────────────
+
+const STOP = new Set(
+  "a an and are as at be by for from has have in into is it its of on or that the this to with when use used using any all your you not do does what which how one".split(
+    " ",
+  ),
+)
+/** lower-case words, with a crude plural / -ing / -ed strip so "tests", "testing" and "test" meet. */
+function words(text: string): string[] {
+  return (text.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((w) => !STOP.has(w)).map(stem)
+}
+function stem(w: string): string {
+  if (w.length > 5 && w.endsWith("ing")) return w.slice(0, -3)
+  if (w.length > 4 && w.endsWith("ed")) return w.slice(0, -2)
+  if (w.length > 3 && w.endsWith("s") && !w.endsWith("ss")) return w.slice(0, -1)
+  return w
+}
+
+/**
+ * The skills that best fit a task, best first: a keyword or the skill's name appearing in the task
+ * counts most, words shared with the description a little. Pure; ties keep the input order.
+ */
+export function suggestSkills(taskText: string, skills: Iterable<Skill>, limit = 3): Skill[] {
+  const task = words(taskText)
+  if (!task.length) return []
+  const taskSet = new Set(task)
+  const joined = ` ${task.join(" ")} `
+  const has = (phrase: string) => {
+    const w = words(phrase)
+    return w.length > 0 && (w.length === 1 ? taskSet.has(w[0] as string) : joined.includes(` ${w.join(" ")} `))
+  }
+  const scored: { skill: Skill; score: number; i: number }[] = []
+  let i = 0
+  for (const skill of skills) {
+    let score = 0
+    if (has(skill.name.replace(/[-_.]/g, " "))) score += 3
+    for (const k of new Set(skill.keywords ?? [])) if (has(k)) score += k.includes(" ") ? 3 : 2
+    for (const w of new Set(words(skill.description))) if (w.length >= 4 && taskSet.has(w)) score += 0.5
+    if (score >= 2) scored.push({ skill, score, i })
+    i++
+  }
+  return scored
+    .sort((a, b) => b.score - a.score || a.i - b.i)
+    .slice(0, Math.max(0, limit))
+    .map((x) => x.skill)
 }

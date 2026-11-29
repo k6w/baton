@@ -25,9 +25,10 @@ import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import { createMemo, createSignal, Show } from "solid-js"
 import { agentLook } from "../agent-style.ts"
 import { useUi } from "../context.ts"
-import { keyString } from "../keymap.ts"
+import { type CommandDef, keyString } from "../keymap.ts"
 import { clip, type Line, type Seg, width as sw, wrap } from "../lines.ts"
 import { modelsFor } from "../models.ts"
+import { playSound, SOUND_KINDS } from "../sound.ts"
 import { PREF_KEYS, type Prefs } from "../state.ts"
 import { toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
@@ -72,6 +73,12 @@ function expand(s: SettingDef, v: unknown): [string, unknown][] {
     const st = STYLES.find((x) => x.name === v)
     if (st) return [["ui.style", v], ...Object.entries(st.prefs).map(([k, val]) => [`ui.${k}`, val] as [string, unknown])]
   }
+  // your own spinner frames switch the spinner to them
+  if (s.key === "ui.spinner_frames" && Array.isArray(v) && v.length)
+    return [
+      [s.key, v],
+      ["ui.spinner", "custom"],
+    ]
   return [[s.key, v]]
 }
 
@@ -87,6 +94,7 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
   const [filter, setFilter] = createSignal<string | null>(null)
   const [tick, setTick] = createSignal(0)
   let editRef: InputRenderable | undefined
+  let soundTest = 0
   const themes = listThemes({ global: join(configDir(), "themes"), project: join(projectPaths(root).dir, "themes") }).map((t) => t.name)
 
   // fresh config + provenance from disk (re-read after every write)
@@ -102,7 +110,9 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
   }
   const source = (s: SettingDef): string => {
     const fromFile = loaded().provenance[s.key]
-    if (isPref(s) && getPath(loaded().config, s.key) !== value(s)) return "this session"
+    // runtime tweaks you saved (ctrl+t, ctrl+l, …) vs the project's own [ui]
+    if (isPref(s) && getPath(loaded().config, s.key) !== value(s)) return "you"
+    if (isPref(s) && ui.prefSource(s.key.slice(3) as keyof Prefs) === "project") return "project"
     if (s.key === "policy.autonomy" && ui.run.autonomy !== loaded().config.policy.autonomy) return "this run"
     return fromFile ?? "default"
   }
@@ -129,16 +139,53 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
   })
   const current = () => visible()[Math.min(row(), visible().length - 1)]
 
-  const write = (s: SettingDef, v: unknown) => {
+  // ── Keys: the keybinding editor
+  const keysMode = () => filter() === null && SECTIONS[section()]?.name === "Keys"
+  const commandRows = createMemo<CommandDef[]>(() => {
+    const seen = new Set<string>()
+    return ui.keymap.commands.filter((c) => !seen.has(c.id) && !!seen.add(c.id))
+  })
+  const [keyRow, setKeyRow] = createSignal(0)
+  const [capture, setCapture] = createSignal<{ id: string; add: boolean; first?: string } | null>(null)
+  const [keyWarn, setKeyWarn] = createSignal<{ id: string; text: string } | null>(null)
+  const currentCommand = () => commandRows()[Math.min(keyRow(), commandRows().length - 1)]
+  const writeKeys = (id: string, keys: string[] | undefined) => {
+    if (!writeFile([[`keys."${id}"`, keys]], id)) return
+    setTick((t) => t + 1)
+    ui.setConfig("keys", structuredClone(loaded().config.keys))
+    ui.setKeys(loaded().config.keys)
+    ui.bump()
+    const shown = ui.keymap.keysFor(id).map((k) => ui.keymap.display(k))
+    ui.toast(`${id}: ${keys === undefined ? `reset to ${shown.join(", ") || "unbound"}` : shown.join(", ") || "unbound"} → ${scope()} config`)
+  }
+  /** Capture mode: the next key (or leader + key) becomes the binding. */
+  const captureKey = (k: { name: string; ctrl?: boolean; meta?: boolean; shift?: boolean; option?: boolean; sequence?: string }) => {
+    const c = capture()
+    if (!c) return
+    if (k.name === "escape") return setCapture(null)
+    const ks = keyString(k)
+    const leader = ui.keymap.leader
+    if (!c.first && leader && ks === leader) return setCapture({ ...c, first: "<leader>" })
+    const binding = c.first ? `${c.first} ${ks}` : ks
+    setCapture(null)
+    const cmd = ui.keymap.commands.find((x) => x.id === c.id)
+    if (!cmd) return
+    const clash = ui.keymap.usedBy(binding, cmd.context, c.id)
+    setKeyWarn(clash.length ? { id: c.id, text: `▲ ${ui.keymap.display(binding)} also: ${clash.join(", ")}` } : null)
+    const keys = c.add ? [...new Set([...ui.keymap.keysFor(c.id), binding])] : [binding]
+    writeKeys(c.id, keys)
+  }
+
+  /** Write config changes to the scope's file (comments kept), validated first; false when refused. */
+  const writeFile = (changes: [string, unknown][], label: string): boolean => {
     const path = scopePath(scope(), root)
     mkdirSync(dirname(path), { recursive: true })
-    const changes = expand(s, v)
     let next = existsSync(path) ? readFileSync(path, "utf8") : ""
     try {
       for (const [key, val] of changes) next = setTomlValue(next, key, val)
     } catch (e) {
       ui.toast(`can't update ${path}: ${e instanceof Error ? e.message : String(e)}`, "error")
-      return
+      return false
     }
     // validate the whole file before writing so a bad value can't break the config
     let data: Record<string, unknown>
@@ -146,12 +193,12 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
       data = Bun.TOML.parse(next) as Record<string, unknown>
     } catch (e) {
       ui.toast(`can't update ${path}: ${e instanceof Error ? e.message : String(e)}`, "error")
-      return
+      return false
     }
     const check = BatonConfig.safeParse(data)
     if (!check.success) {
-      ui.toast(`invalid value for ${s.label}: ${check.error.issues[0]?.message ?? "?"}`, "error")
-      return
+      ui.toast(`invalid value for ${label}: ${check.error.issues[0]?.message ?? "?"}`, "error")
+      return false
     }
     writeFileSync(path, next)
     // you set these values yourself, so they don't need `baton trust`
@@ -160,6 +207,12 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
         root,
         trustSurface(root, data).filter((e) => changes.some(([k]) => e.path === k)),
       )
+    return true
+  }
+
+  const write = (s: SettingDef, v: unknown) => {
+    const changes = expand(s, v)
+    if (!writeFile(changes, s.label)) return
     setTick((t) => t + 1)
     // apply live
     for (const [key] of changes) {
@@ -170,6 +223,7 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
         if (k === "theme" || k === "appearance") props.applyTheme(ui.prefs.theme)
       }
       ;(ui.setConfig as unknown as (a: string, b: string, c: unknown) => void)(sec, k, fresh)
+      if (key === "ui.leader") ui.setKeys(loaded().config.keys, String(fresh ?? ""))
     }
     ui.persistPrefs()
     ui.bump()
@@ -246,6 +300,10 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
   }
 
   useKeyboard((k) => {
+    if (capture()) {
+      k.preventDefault?.()
+      return captureKey(k)
+    }
     if (editing()) {
       if (k.name === "escape") setEditing(null)
       return
@@ -283,6 +341,24 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
       }
       return
     }
+    if (keysMode()) {
+      const rows = commandRows().length
+      const c = currentCommand()
+      if (k.name === "down" || ks === "j") setKeyRow((r) => (r + 1) % rows)
+      else if (k.name === "up" || ks === "k") setKeyRow((r) => (r - 1 + rows) % rows)
+      else if (k.name === "pagedown") setKeyRow((r) => Math.min(rows - 1, r + 10))
+      else if (k.name === "pageup") setKeyRow((r) => Math.max(0, r - 10))
+      else if (k.name === "left" || ks === "h") setPane("sections")
+      else if (!c) return
+      else if (k.name === "return" || k.name === "enter") setTimeout(() => setCapture({ id: c.id, add: false }), 0)
+      else if (ks === "a") setTimeout(() => setCapture({ id: c.id, add: true }), 0)
+      else if (k.name === "backspace" || k.name === "delete") writeKeys(c.id, [])
+      else if (ks === "r") {
+        setKeyWarn(null)
+        writeKeys(c.id, undefined)
+      }
+      return
+    }
     const s = current()
     if (k.name === "down" || ks === "j") setRow((r) => (n ? (r + 1) % n : 0))
     else if (k.name === "up" || ks === "k") setRow((r) => (n ? (r - 1 + n) % n : 0))
@@ -302,6 +378,12 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
     else if (k.name === "right" || ks === "l" || ks === "space" || k.name === "space") cycle(s, 1)
     else if (k.name === "return" || k.name === "enter") open(s)
     else if (ks === "r") write(s, undefined)
+    else if (ks === "t" && (s.key === "notify.sound" || s.key === "notify.events")) {
+      // test button: one sound per kind, in turn
+      const kind = SOUND_KINDS[soundTest++ % SOUND_KINDS.length]!
+      const how = playSound(kind, loaded().config.notify, { force: true })
+      ui.toast(how === "played" ? `played the ${kind} sound` : `no sound player found: rang the bell (${kind})`)
+    }
   })
 
   const W = () => Math.min(120, dims().width - 4)
@@ -316,7 +398,7 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
       const active = i === section() && filter() === null
       const focused = pane() === "sections" && active
       const bg = focused ? t.selection : undefined
-      const count = SETTINGS.filter((s) => s.section === sec.name).length
+      const count = sec.name === "Keys" ? commandRows().length : SETTINGS.filter((s) => s.section === sec.name).length
       return {
         bg,
         segs: [
@@ -397,8 +479,53 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
     }
   }
 
+  const keyLines = (): Line[] => {
+    const t = ui.theme()
+    const rw = rightW()
+    const sec = SECTIONS[section()]!
+    const out: Line[] = [{ segs: [{ text: `${sec.icon} ${sec.name}`, fg: t.primary, bold: true }] }]
+    for (const l of wrap(sec.blurb, rw).slice(0, 2)) out.push({ segs: [{ text: l, fg: t.textMuted }] })
+    if (ui.keymap.leader)
+      out.push({ segs: [{ text: "leader ", fg: t.textSubtle }, keycap(t, ui.keymap.leader), { text: "  (<leader> x in [keys])", fg: t.textSubtle }] })
+    out.push({ segs: [] })
+    const list = commandRows()
+    const height = bodyH() - out.length
+    const sel = Math.min(keyRow(), list.length - 1)
+    const start = Math.max(0, Math.min(sel - Math.floor(height / 2), list.length - height))
+    const overrides = loaded().config.keys
+    const titleW = Math.max(16, rw - 40)
+    for (const [i, c] of list.slice(start, start + height).entries()) {
+      const active = start + i === sel && pane() === "settings"
+      const bg = active ? t.selection : undefined
+      const cap = capture()
+      const warn = keyWarn()
+      const mine = overrides[c.id] !== undefined
+      let keySegs: Seg[]
+      if (cap && cap.id === c.id)
+        keySegs = [{ text: cap.first ? `${ui.keymap.leader} … press the next key` : "press a key… (esc cancel)", fg: t.warning, bold: true }]
+      else if (!c.keys.length) keySegs = [{ text: "unbound", fg: t.textSubtle, italic: true }]
+      else keySegs = c.keys.slice(0, 3).flatMap((k, j) => [...(j ? [{ text: " " }] : []), keycap(t, ui.keymap.display(k))])
+      const right: Seg =
+        warn && warn.id === c.id ? { text: clip(warn.text, 30), fg: t.warning } : { text: mine ? "(you)" : c.context, fg: mine ? t.info : t.textSubtle }
+      const title = clip(c.title, titleW - 1).padEnd(titleW)
+      const used = sw(title) + keySegs.reduce((n, x) => n + sw(x.text), 0) + sw(right.text)
+      out.push({
+        bg,
+        segs: [
+          { text: mine ? "• " : "  ", fg: t.accent, bg },
+          { text: title, fg: active ? t.text : t.textMuted, bold: active, bg },
+          ...keySegs.map((x) => ({ ...x, bg: x.bg ?? bg })),
+          { text: " ".repeat(Math.max(1, rw - 2 - used)), bg },
+          { ...right, bg },
+        ],
+      })
+    }
+    return out
+  }
+
   const settingLines = createMemo<Line[]>(() => {
     tick()
+    if (keysMode()) return keyLines()
     ui.version()
     const t = ui.theme()
     const rw = rightW()
@@ -435,7 +562,11 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
           { text: clip(`${prefix}${s.label}`, labelW - 1).padEnd(labelW), fg: active ? t.text : t.textMuted, bold: active, bg },
           ...ctrl,
           { text: " ".repeat(gap), bg },
-          { text: changed ? clip(src, srcW).padStart(srcW) : " ".repeat(srcW), fg: src.startsWith("this") ? t.warning : t.info, bg },
+          {
+            text: changed ? clip(src === "you" || src === "project" ? `(${src})` : src, srcW).padStart(srcW) : " ".repeat(srcW),
+            fg: src.startsWith("this") || src === "you" ? t.warning : t.info,
+            bg,
+          },
         ],
       })
     }
@@ -445,6 +576,28 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
 
   const helpLines = createMemo<Line[]>(() => {
     const t = ui.theme()
+    if (keysMode()) {
+      const c = currentCommand()
+      if (!c) return []
+      const clash = c.keys.flatMap((k) => ui.keymap.usedBy(k, c.context, c.id).map((o) => `${ui.keymap.display(k)} → ${o}`))
+      return [
+        {
+          segs: [
+            { text: c.title, fg: t.text, bold: true },
+            { text: `  ${c.id}`, fg: t.textSubtle },
+            { text: `  · ${c.context}`, fg: t.textSubtle },
+          ],
+        },
+        {
+          segs: [
+            {
+              text: clash.length ? `shared with: ${clash.join(", ")}` : c.context === "input" ? "while typing in the message box" : `active: ${c.context}`,
+              fg: clash.length ? t.warning : t.textMuted,
+            },
+          ],
+        },
+      ]
+    }
     const s = current()
     if (!s) return []
     const src = source(s)
@@ -477,6 +630,8 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
   }
 
   const hint = () => {
+    if (capture()) return "press the new key · esc cancel"
+    if (keysMode() && pane() === "settings") return "↑↓ move · enter rebind · a add · ⌫ unbind · r reset · s scope · esc"
     const s = current()
     if (editing()) return "enter save · empty = unset · esc cancel"
     if (pane() === "sections") return "↑↓ section · → settings · / search · esc close"
@@ -491,7 +646,8 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
             : kind === "string" || kind === "list"
               ? "enter edit"
               : "←→ change"
-    return `↑↓ move · ${change} · r reset · s scope · / search · esc`
+    const test = s?.key === "notify.sound" || s?.key === "notify.events" ? " · t test" : ""
+    return `↑↓ move · ${change}${test} · r reset · s scope · / search · esc`
   }
 
   const header = (): Line[] => {

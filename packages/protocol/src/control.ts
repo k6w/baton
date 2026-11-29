@@ -2,8 +2,8 @@
  * Baton Control Protocol — JSON-RPC 2.0 between clients (TUI, CLI, SDK users) and batond,
  * newline-delimited over a Unix domain socket (or WebSocket).
  */
-import type { DetectResult } from "./adapter.ts"
-import type { AgentInfo, AgentStatus, BatonEvent, BusKind, Delivery, PermissionOption, TaskState, ToolKind } from "./events.ts"
+import type { DetectResult, ModelDetail } from "./adapter.ts"
+import type { AgentInfo, AgentStatus, BatonEvent, BusKind, Delivery, PermissionOption, Question, TaskState, ToolKind } from "./events.ts"
 
 export const CONTROL_PROTOCOL_VERSION = 1
 
@@ -24,6 +24,9 @@ export const ControlErrorCode = {
 } as const
 export type ControlErrorKind = keyof typeof ControlErrorCode
 
+/** How a message from the composer reaches a busy agent. */
+export type InputDelivery = "auto" | "steer" | "queue"
+
 /** Required params per method (validated before handlers run). */
 export const REQUIRED_PARAMS: Partial<Record<string, string[]>> = {
   hello: ["client", "version"],
@@ -33,19 +36,25 @@ export const REQUIRED_PARAMS: Partial<Record<string, string[]>> = {
   "agent.interrupt": ["agentId"],
   "agent.kill": ["agentId"],
   "agent.rename": ["agentId"],
+  "agent.takeover": ["agentId"],
+  "agent.handback": ["agentId"],
+  "run.fork": ["seq"],
   "bus.send": ["to", "body"],
   "permission.respond": ["agentId", "requestId"],
+  "question.answer": ["agentId", "requestId"],
   "run.mode": ["mode"],
   "run.autonomy": ["mode"],
   "workspace.merge": ["agentId"],
   "workspace.sync": ["agentId"],
   "workspace.diff": ["agentId"],
+  "workspace.revertHunk": ["agentId", "file", "hunkIndex"],
   "review.request": ["agentId"],
   "plan.decide": ["approved"],
   "task.edit": ["taskId"],
   "task.add": ["title"],
   "run.export": ["runId", "format"],
   "run.resume": ["runId"],
+  "run.meta": ["runId"],
   "events.unsubscribe": ["subscriptionId"],
   "agents.pick": ["task"],
   "agents.models": ["adapter"],
@@ -66,12 +75,24 @@ export interface AgentView extends AgentInfo {
   startedAt: number
   /** When the current turn started (for the elapsed timer). */
   turnStartedAt?: number
-  usage: { input: number; cachedInput: number; output: number; reasoning: number; costUsd: number }
+  usage: {
+    input: number
+    cachedInput: number
+    output: number
+    reasoning: number
+    costUsd: number
+    /** Context window in use / its size / the share in use (0..100), when the agent reports them. */
+    contextTokens?: number
+    contextLimit?: number
+    contextPct?: number
+  }
   toolCalls: number
   diff: { added: number; removed: number }
   sessionId?: string
   /** 0..1 from the agent's plan, if any. */
   progress?: number
+  /** The agent's own todo list (its latest plan), in its order. */
+  planEntries?: { content: string; status: "pending" | "in_progress" | "completed"; priority?: "high" | "medium" | "low" }[]
   /** Timestamp of the agent's latest event (for stall detection / "last active"). */
   lastEventAt?: number
   /** Watchdog flag (stalled / looping). */
@@ -92,6 +113,15 @@ export interface PendingApproval {
   ts: number
 }
 
+/** A question an agent is waiting on the user to answer. */
+export interface PendingQuestion {
+  agentId: string
+  requestId: string
+  toolCallId?: string
+  questions: Question[]
+  ts: number
+}
+
 export interface TaskView {
   taskId: string
   title: string
@@ -101,6 +131,12 @@ export interface TaskView {
   note?: string
   files?: string[]
   acceptance?: string
+  /** What the worker must not touch. */
+  boundaries?: string[]
+  /** Plain-language conditions that make the task done. */
+  doneWhen?: string[]
+  /** "screenshots": the result must carry UI evidence. */
+  evidence?: "screenshots" | "none"
   /** Preferred agent (adapter or profile) set by the user. */
   agent?: string
   /** Position in the plan; tasks without one keep creation order. */
@@ -116,6 +152,8 @@ export interface BusMessageView {
   body: string
   delivery: Delivery
   delivered?: boolean
+  /** The message this one answers, when the sender said so. */
+  replyTo?: string
 }
 
 export interface Snapshot {
@@ -129,6 +167,8 @@ export interface Snapshot {
   agents: AgentView[]
   tasks: TaskView[]
   approvals: PendingApproval[]
+  /** Open questions to the user. */
+  questions?: PendingQuestion[]
   bus: BusMessageView[]
   totals: {
     toolCalls: number
@@ -143,6 +183,37 @@ export interface Snapshot {
   /** Per-agent workspace state (worktree, unmerged files, merge / review status). */
   workspaces?: Record<string, unknown>
   viewers?: { name: string; via: string }[]
+}
+
+export interface DigestItem {
+  agentId?: string
+  agent: string
+  detail?: string
+  ts: number
+}
+
+/** What happened in a run since a moment, and what waits on the user now (kernel `digest()`). */
+export interface RunDigest {
+  since: number
+  until: number
+  durationMs: number
+  merged: (DigestItem & { files: number })[]
+  failed: DigestItem[]
+  /** Results that came back ok (worker → lead). */
+  completed: DigestItem[]
+  reviews: (DigestItem & { verdict: "approve" | "changes_requested"; reviewer: string })[]
+  spawned: DigestItem[]
+  exited: DigestItem[]
+  costUsd: number
+  /** Open now (asked at any time, not yet answered). */
+  questionsWaiting: DigestItem[]
+  approvalsWaiting: DigestItem[]
+  planWaiting: boolean
+  budget: { scope: string; usedUsd: number; limitUsd: number; exceeded: boolean }[]
+  /** Nothing happened and nothing waits. */
+  empty: boolean
+  /** One line: "In 18 min: 2 merged · 1 failed (codex-2: tests) · $0.84 · 1 question waiting". */
+  headline: string
 }
 
 export interface SpawnParams {
@@ -172,6 +243,11 @@ export interface SpawnParams {
   acceptance?: string
   /** read-only: may not edit files (enforced by Baton's policy, even in yolo). */
   access?: "read-only" | "write"
+  /**
+   * Auto-review loop: its result goes to a reviewer first; changes requested go back to it until
+   * approved (or workspace.review_loop.max_rounds). false opts out of a configured loop.
+   */
+  review?: boolean
 }
 
 export interface ControlMethods {
@@ -183,7 +259,8 @@ export interface ControlMethods {
   "state.snapshot": { params: Record<string, never> | undefined; result: Snapshot }
   "events.subscribe": {
     params: { fromSeq?: number; types?: string[]; agentId?: string }
-    result: { subscriptionId: string; lastSeq: number }
+    /** `replay`: the backlog from `fromSeq` follows in paced pages, ended by `events.replayed`. */
+    result: { subscriptionId: string; lastSeq: number; replay?: boolean }
   }
   "events.unsubscribe": { params: { subscriptionId: string }; result: { ok: true } }
   "events.query": {
@@ -192,7 +269,19 @@ export interface ControlMethods {
     result: { events: BatonEvent[] }
   }
   /** Submit a line from the main input; handles @mentions, /commands and orchestrator routing. */
-  "input.submit": { params: { text: string }; result: { routedTo: string[]; command?: string; output?: string; inputIds?: string[] } }
+  "input.submit": {
+    /** `delivery` for messages to a busy agent: `steer` into the running turn, `queue` until it ends, `auto` (default) = steer when the adapter can. */
+    /** `plain`: the text is a message, never a /command, !interrupt, !!shell or @mention (it starts with pasted content). */
+    params: { text: string; delivery?: InputDelivery; plain?: boolean }
+    result: {
+      routedTo: string[]
+      command?: string
+      output?: string
+      inputIds?: string[]
+      /** `!!command`: what ran in the project root and what it printed (`exitCode` null = killed / didn't start). */
+      shell?: { command: string; output: string; exitCode: number | null; timedOut: boolean; durationMs: number }
+    }
+  }
   /** Withdraw a message the agent has not received yet (a queued one; a steer is already with the agent). */
   "input.cancel": { params: { inputId: string }; result: { ok: true } }
   /** Change the text of a message the agent has not received yet. */
@@ -202,21 +291,50 @@ export interface ControlMethods {
   "agent.interrupt": { params: { agentId: string }; result: { ok: true } }
   "agent.kill": { params: { agentId: string }; result: { ok: true } }
   "agent.rename": { params: { agentId: string; name?: string; label?: string }; result: { ok: true } }
+  /** Take the wheel: park a worker (session closed, nothing wakes it) so the user can drive its native session. */
+  "agent.takeover": { params: { agentId: string }; result: { agentId: string; name: string; adapter: string; sessionId: string; cwd: string } }
+  /** Give a taken-over worker back to Baton (its session resumes on the next message). */
+  "agent.handback": { params: { agentId: string }; result: { ok: boolean } }
   "agents.detect": { params: { refresh?: boolean } | undefined; result: { adapters: (DetectResult & { id: string; displayName: string })[] } }
   /** Models an agent offers (an adapter id or a configured profile): for pickers and completion. */
-  "agents.models": { params: { adapter: string }; result: { models: string[] } }
+  "agents.models": { params: { adapter: string }; result: { models: string[]; details?: ModelDetail[] } }
   "bus.send": {
     params: { from?: string; to: string; body: string; kind?: BusKind; delivery?: Delivery }
     result: { messageId: string }
   }
   "permission.respond": { params: { agentId: string; requestId: string; optionId: string | null }; result: { ok: true } }
+  /** Answer an agent's question: question text → label(s) or free text; `answers: null` declines. */
+  "question.answer": { params: { agentId: string; requestId: string; answers: Record<string, string> | null }; result: { ok: true } }
   "run.mode": { params: { mode: string }; result: { ok: true } }
   /** Start (or report) the web view. `qr` is the open URL as a QR code drawn in text. */
   "remote.start": {
     params: { lan?: boolean; port?: number; rotate?: boolean; tls?: boolean; tailscale?: boolean } | undefined
-    result: { url: string; openUrl: string; lanUrls: string[]; lan: boolean; qr: string[]; tls?: boolean; fingerprint?: string; publicUrl?: string }
+    result: {
+      url: string
+      /** The shared link token in the fragment ("legacy link"); without a fragment once that is revoked. */
+      openUrl: string
+      lanUrls: string[]
+      lan: boolean
+      /** The one-time pairing link (`pairUrl`) as a QR code. */
+      qr: string[]
+      /** Opens the web view and pairs that device; works once, for 10 minutes. */
+      pairUrl: string
+      pairCode: string
+      pairExpiresAt: number
+      tls?: boolean
+      fingerprint?: string
+      publicUrl?: string
+    }
   }
   "remote.stop": { params: Record<string, never> | undefined; result: { ok: true } }
+  /** Devices paired with the web view, and whether the shared (legacy) link still works. */
+  "remote.devices": {
+    params: Record<string, never> | undefined
+    result: { devices: { id: string; name: string; createdAt: number; lastSeen: number }[]; legacy: boolean }
+  }
+  /** Sign out one device, the legacy link, or everything (`all`). */
+  "remote.revoke": { params: { deviceId?: string; legacy?: boolean; all?: boolean } | undefined; result: { ok: boolean; revoked: number } }
+  "remote.rename": { params: { deviceId: string; name: string }; result: { ok: boolean } }
   /** Serve this Baton team as an A2A agent (other agents send it tasks). */
   "a2a.start": {
     params: { port?: number; host?: string; publicUrl?: string; noToken?: boolean; rotate?: boolean; allowPrivatePush?: boolean } | undefined
@@ -254,7 +372,35 @@ export interface ControlMethods {
   "workspace.merge": { params: { agentId: string }; result: { status: string; files: string[]; detail?: string } }
   "workspace.sync": { params: { agentId: string }; result: { clean: boolean; conflicts: string[] } }
   "workspace.diff": { params: { agentId: string; paths?: string[] }; result: { patch: string } }
+  /**
+   * Reject one hunk of a worker's changes: reverse-apply it in the worker's worktree. `file` and
+   * `hunkIndex` address it in the `workspace.diff` patch; `expect` (the hunk's body lines as shown)
+   * guards against a diff that moved on since.
+   */
+  "workspace.revertHunk": {
+    params: { agentId: string; file: string; hunkIndex: number; expect?: string[] }
+    result: { file: string; removed: number; added: number }
+  }
   "review.request": { params: { agentId: string; reviewer?: string }; result: { reviewer: string } }
+  /**
+   * While-you-were-away digest of the current run since `since` (ms epoch): merges, failures,
+   * results, reviews, cost, and what waits on you now. `text`: the digest as a few lines.
+   */
+  "run.digest": { params: { since: number; runId?: string }; result: { digest: RunDigest; text: string } }
+  /**
+   * Poll the team: the same read-only question to several agents (default: every live worker;
+   * `fresh`: that many new read-only agents, stopped afterwards). Resolves when all answered or at the timeout.
+   */
+  "team.poll": {
+    params: { question: string; agents?: string[]; fresh?: number; adapters?: string[]; timeoutMs?: number }
+    result: {
+      pollId: string
+      question: string
+      answers: { agent: string; adapter: string; model?: string; status: "answered" | "failed" | "no_answer"; text: string; ms?: number }[]
+      /** The answers side by side as markdown. */
+      text: string
+    }
+  }
   "recipes.list": {
     params: Record<string, never> | undefined
     /** `steps`: the numbered steps of the recipe's template, for previews. */
@@ -276,11 +422,24 @@ export interface ControlMethods {
         removed: number
         merged: number
         current: boolean
+        agentNames: string[]
+        /** The name the user gave the run, if any. */
+        name?: string
+        pinned?: boolean
       }[]
     }
   }
+  /** Rename (`name: null` or "" clears it) and/or pin a past run; pinned runs list first. */
+  "run.meta": { params: { runId: string; name?: string | null; pinned?: boolean }; result: { name?: string; pinned?: boolean } }
   "run.export": { params: { runId: string; format: "md" | "jsonl" | "html"; redact?: boolean }; result: { text: string } }
   "run.resume": { params: { runId: string }; result: { agents: string[] } }
+  /** New workers branched from event `seq` of a run (default: this one): native session forks where the adapter can, else a transcript summary. */
+  "run.fork": {
+    params: { runId?: string; seq: number; agents?: string[]; note?: string }
+    result: { agents: { name: string; mode: "native" | "summary"; from: string }[] }
+  }
+  /** Worktrees (paths, branches) the daemon's agents are using, adopted ones included: `baton gc` keeps off them. */
+  "workspaces.inUse": { params: Record<string, never> | undefined; result: { paths: string[]; branches: string[] } }
   "plan.decide": { params: { approved: boolean; notes?: string }; result: { ok: boolean } }
   "task.edit": {
     params: {
@@ -312,4 +471,6 @@ export type ControlResult<M extends ControlMethod> = ControlMethods[M]["result"]
 export interface ControlNotifications {
   event: { subscriptionId: string; event: BatonEvent }
   "daemon.closing": { reason: string }
+  /** A subscription's replay caught up: live events follow. */
+  "events.replayed": { subscriptionId: string; lastSeq: number }
 }

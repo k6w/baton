@@ -90,6 +90,22 @@ const kinds = (rt: Runtime, id: string) =>
 const tick = () => Bun.sleep(5)
 
 describe("the user's input: pending until delivered", () => {
+  test("input.submit delivery: queue holds it even when the agent could steer; steer falls back to queue when it can't", async () => {
+    const { rt, fake } = setup()
+    const s = await rt.spawn({ adapter: "fakesteer", name: "s", prompt: "work" })
+    const q = await rt.spawn({ adapter: "fake", name: "q", prompt: "work" })
+    await tick()
+    await handleInput(rt, "@s wait for it", { delivery: "queue" })
+    expect(fake("s").steers).toEqual([])
+    expect(rt.state.pending(s.agentId).map((p) => p.mode)).toEqual(["queue"])
+    await handleInput(rt, "@s now", { delivery: "steer" })
+    expect(fake("s").steers.map((p) => p.text)).toEqual(["now"])
+    await handleInput(rt, "@q now", { delivery: "steer" })
+    expect(rt.state.pending(q.agentId).map((p) => p.mode)).toEqual(["queue"])
+    await handleInput(rt, "@s auto", { delivery: "auto" })
+    expect(fake("s").steers.map((p) => p.text)).toEqual(["now", "auto"])
+  })
+
   test("an idle agent gets it at once: pending → delivered(prompt), one plain user line, no echo duplicate", async () => {
     const { rt, fake, events } = setup()
     const a = await rt.spawn({ adapter: "fake", name: "a" })

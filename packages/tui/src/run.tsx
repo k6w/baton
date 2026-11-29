@@ -1,7 +1,7 @@
 /** Entry point: mount the TUI against a connected Baton client. */
 
 import { join } from "node:path"
-import { type BatonConfig, configDir, noticeFor, projectBatonDir, shouldNotify } from "@batonsh/kernel"
+import { type BatonConfig, configDir, noticeFor, projectBatonDir, shouldNotify, WorkerNotifier } from "@batonsh/kernel"
 import type { BatonEvent } from "@batonsh/protocol"
 import type { BatonClient, LiveRun } from "@batonsh/sdk"
 import { loadTheme } from "@batonsh/themes"
@@ -20,7 +20,7 @@ export interface RunTuiOptions {
   /** Live mode: follow the daemon's current run. */
   live?: LiveRun
   /** Replay mode: play back a past run's events (read-only, no daemon actions). */
-  replay?: { events: BatonEvent[]; title: string }
+  replay?: { events: BatonEvent[]; title: string /** Open paused just after this event (the timeline's enter). */; atSeq?: number }
   /** Open with this overlay showing (`baton --resume` opens the run history). */
   overlay?: "history"
 }
@@ -29,6 +29,8 @@ export interface RunTuiResult {
   shutdown: boolean
   /** The user asked to replay this run (from history); the caller shows it, then comes back. */
   replay?: string
+  /** …at this event. */
+  replayAt?: number
 }
 
 export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
@@ -64,7 +66,9 @@ export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
     renderer.destroy()
     resolveExit(o)
   }
-  ui.requestReplay = (runId) => exit({ shutdown: false, replay: runId })
+  ui.requestReplay = (runId, atSeq) => exit({ shutdown: false, replay: runId, ...(atSeq !== undefined ? { replayAt: atSeq } : {}) })
+  // forks go to the live daemon, replay or not
+  ui.forkRun = (p) => opts.client.call("run.fork", p)
 
   // select text with the mouse: it's copied when the button is released
   renderer.on("selection", (sel: Selection | null) => {
@@ -76,6 +80,7 @@ export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
 
   let watching = new Set(state.viewers.map((v) => v.name).filter((n) => n !== ui.me))
   const off = opts.live ? opts.live.onEvent((e: BatonEvent) => onLiveEvent(e)) : () => {}
+  const workers = new WorkerNotifier(ui.config.ui.notify)
   function onLiveEvent(e: BatonEvent) {
     ui.bump()
     // shared runs: say when someone starts or stops watching
@@ -90,7 +95,9 @@ export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
     // focus mode: only errors break through as toasts; the rest is counted for the summary
     if (n && focusMode && n.level !== "error") ui.holdForFocus()
     else if (n) ui.toast(n.text, n.level)
-    const notice = noticeFor(e, state)
+    workers.mode = ui.config.ui.notify
+    // per-worker notices (one per state change) cover workers' approvals and questions
+    const notice = workers.observe(e, state) ?? (workers.covers(e, state) ? undefined : noticeFor(e, state))
     if (notice) {
       const how = shouldNotify(notice, ui.config.notify, ui.termFocused(), focusMode)
       if (focusMode && !how.desktop && !how.sound && notice.kind !== "approval") ui.holdForFocus()
@@ -117,8 +124,12 @@ export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
   if (opts.overlay && !replay) ui.setOverlay(opts.overlay)
   // replays start playing right away, from the first event
   if (replay) {
-    replay.seek(1)
-    replay.toggle()
+    const at = opts.replay?.atSeq !== undefined ? replay.events.findIndex((e) => e.seq >= opts.replay!.atSeq!) : -1
+    if (at >= 0) replay.seek(at + 1)
+    else {
+      replay.seek(1)
+      replay.toggle()
+    }
   }
   const result = await exited
   off()

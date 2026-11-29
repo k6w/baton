@@ -22,6 +22,10 @@ export interface StoredSession {
   /** Session this one was forked from. */
   forkedFrom?: string
   messages: ModelMessage[]
+  /** The agent's latest todo list (re-shown on resume). */
+  plan?: { content: string; status: "pending" | "in_progress" | "completed"; priority?: "high" | "medium" | "low" }[]
+  /** Session usage totals so far (a resumed session keeps counting from them). */
+  usage?: { input: number; cachedInput: number; output: number; reasoning: number; costUsd: number }
 }
 
 export const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000

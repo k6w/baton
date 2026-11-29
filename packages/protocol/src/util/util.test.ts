@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { diffLines, diffStat, parseUnifiedDiff } from "./diff.ts"
+import { diffLines, diffStat, hunkPatch, parseUnifiedDiff, splitPatch, unquotePath } from "./diff.ts"
 import { type JsonRpcMessage, JsonRpcPeer } from "./jsonrpc.ts"
 import { runCapture } from "./proc.ts"
 
@@ -118,5 +118,71 @@ describe("runCapture", () => {
     await Bun.sleep(100)
     const ps = await runCapture(["ps", "-axo", "command"])
     expect(ps.stdout).not.toContain(marker)
+  })
+})
+
+describe("splitPatch", () => {
+  const patch = [
+    "diff --git a/app.ts b/app.ts",
+    "index 1111111..2222222 100644",
+    "--- a/app.ts",
+    "+++ b/app.ts",
+    "@@ -1,3 +1,3 @@",
+    " one",
+    "-two",
+    "+TWO",
+    " three",
+    "@@ -10,2 +10,3 @@ fn()",
+    " ten",
+    "+--- not a header",
+    " eleven",
+    "diff --git a/new.ts b/new.ts",
+    "new file mode 100644",
+    "--- /dev/null",
+    "+++ b/new.ts",
+    "@@ -0,0 +1 @@",
+    "+hi",
+    "\\ No newline at end of file",
+    "",
+  ].join("\n")
+
+  test("files and hunks with raw bodies", () => {
+    const files = splitPatch(patch)
+    expect(files.map((f) => f.path)).toEqual(["app.ts", "new.ts"])
+    expect(files[0]?.hunks.length).toBe(2)
+    expect(files[0]?.hunks[1]?.lines).toEqual([" ten", "+--- not a header", " eleven"])
+    expect(files[0]?.hunks[1]?.newStart).toBe(10)
+    expect(files[1]?.hunks[0]?.lines).toEqual(["+hi", "\\ No newline at end of file"])
+  })
+
+  test("hunkPatch re-assembles one hunk with its file header", () => {
+    const f = splitPatch(patch)[0]!
+    expect(hunkPatch(f, 0)).toBe(
+      [
+        "diff --git a/app.ts b/app.ts",
+        "index 1111111..2222222 100644",
+        "--- a/app.ts",
+        "+++ b/app.ts",
+        "@@ -1,3 +1,3 @@",
+        " one",
+        "-two",
+        "+TWO",
+        " three",
+        "",
+      ].join("\n"),
+    )
+    expect(hunkPatch(f, 5)).toBeUndefined()
+  })
+
+  test("quoted paths (spaces, unicode) are unquoted", () => {
+    const files = splitPatch('diff --git "a/my file.txt" "b/my file.txt"\n--- "a/my file.txt"\n+++ "b/my file.txt"\n@@ -1 +1 @@\n-a\n+b\n')
+    expect(files[0]?.path).toBe("my file.txt")
+    expect(unquotePath('"b/caf\\303\\251 \\"x\\".md"')).toBe('b/café "x".md')
+    expect(unquotePath("plain")).toBe("plain")
+  })
+
+  test("deleted file keeps its old path", () => {
+    const files = splitPatch("diff --git a/x b/x\ndeleted file mode 100644\n--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n")
+    expect(files[0]?.path).toBe("x")
   })
 })

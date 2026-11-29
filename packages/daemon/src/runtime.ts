@@ -4,6 +4,7 @@
  * socket, MCP server) are thin wrappers around this class.
  */
 
+import { totalmem as osTotalmem } from "node:os"
 import {
   type BatonConfig,
   EventStore,
@@ -25,6 +26,7 @@ import {
   type AgentInfo,
   type AgentSession,
   type ApprovalMode,
+  availableMemory,
   type BatonEvent,
   type BusKind,
   type Delivery,
@@ -32,15 +34,23 @@ import {
   newId,
   type PermissionOption,
   runCapture,
+  type SessionConfig,
   type SpawnParams,
   shellCommand,
   type ToolContent,
   type ToolKind,
 } from "@batonsh/protocol"
+import { BackgroundJobs, NUDGE, pendingWork } from "./background.ts"
 import { Collaboration } from "./collab.ts"
+import { extraBool } from "./extra-config.ts"
+import { watchForecast } from "./forecast-watch.ts"
+import { checkEvidence, claimsPassed, doneMeansBlock, needsEvidence } from "./gates.ts"
 import { identityBlock, loadPlaybook } from "./playbooks.ts"
 import { type Autonomy, PolicyEngine, pickOption } from "./policy.ts"
 import { AdapterRegistry } from "./registry.ts"
+import { readReport, reportLines, type StoredReport } from "./reports.ts"
+import { ReviewLoops } from "./review-loop.ts"
+import { noticeStaleHolds } from "./takeover.ts"
 
 export interface AgentRuntime {
   info: AgentInfo
@@ -84,6 +94,14 @@ export interface AgentRuntime {
   finishing?: boolean
   /** Failed acceptance checks in a row (the worker gets two more tries). */
   acceptanceTries?: number
+  /** Its result must list screenshots that exist (frontend / visual-qa role, or a task with evidence: "screenshots"). */
+  needsEvidence?: boolean
+  /** Sent back once already for missing UI evidence (the next miss is reported to the lead). */
+  evidenceAsked?: boolean
+  /** UI evidence outcome to append to the next result. */
+  evidenceNote?: string
+  /** Reports it submitted (submit_report) since its last result: linked (or inlined) in the next one. */
+  reports?: StoredReport[]
   busy: boolean
   closing: boolean
   /** Aborts an adapter.start still in flight (kill() during start). */
@@ -103,6 +121,35 @@ export interface AgentRuntime {
   exitHandled?: Promise<void>
   /** Running commands' latest output: shown live (throttled), stored once with the result. */
   liveOutput: Map<string, { content: ToolContent; dirty: boolean; timer?: ReturnType<typeof setTimeout> }>
+  /** What the session was started with (a sleeping agent wakes with it plus its resume id). */
+  startCfg?: SessionConfig
+  /** Session generation: events from a session closed for sleep are dropped. */
+  gen: number
+  /** Idle sleep: session closed to save memory, worktree / claims / name kept. */
+  sleeping?: { resumeId: string; since: number }
+  /** A wake in flight (everyone who needs the session awaits the same one). */
+  waking?: Promise<void>
+  /** When it last went idle (turn ended / woke up). */
+  idleSince: number
+  /** The close of the session it slept from (a wake waits for it). */
+  sleepClose?: Promise<void>
+  /** Taken over by the user (takeover.ts): asleep, and nothing wakes it until it is handed back. */
+  held?: {
+    since: number
+    by?: string
+    /** Connection whose take-over window drives it (gone: nobody is at the wheel). */
+    conn?: string
+    /** Told the lead / user it's been held with no window open. */
+    staleNoticed?: boolean
+  }
+  /** Prompts on their way into the session (sent, turn not started yet): take-over waits for them. */
+  prompting?: number
+  /** Background shell jobs it started (run_in_background) that haven't ended. */
+  bg: BackgroundJobs
+  /** Nudged once already to wait for its background job (the next unfinished result goes out provisional). */
+  bgNudged?: boolean
+  /** Why its next result is provisional (it ended its turn with work still running). */
+  provisional?: string
 }
 
 /** How often a running command's output is sent to the screen. */
@@ -230,7 +277,12 @@ export interface RuntimeOptions {
   storePath?: string
   /** Base URL of the MCP server (set by the daemon once it's listening). */
   mcpBaseUrl?: string
+  /** Free / total system memory in bytes (tests inject these). */
+  freemem?: () => number
+  totalmem?: () => number
 }
+
+const GIB = 1024 ** 3
 
 const MAX_AUTO_DELIVERIES_PER_MIN = 20
 /** How long an adapter that ran out of quota is kept out of new spawns. */
@@ -278,8 +330,14 @@ export class Runtime {
   private closed = false
   readonly projectRoot: string
   readonly collab: Collaboration
+  /** Auto-review loops (author ↔ reviewer until approved). */
+  readonly reviewLoops: ReviewLoops
+  private freemem: () => number
+  private totalmem: () => number
 
   constructor(opts: RuntimeOptions) {
+    this.freemem = opts.freemem ?? availableMemory
+    this.totalmem = opts.totalmem ?? osTotalmem
     this.projectRoot = opts.projectRoot
     this.config = opts.config
     this.mcpBaseUrl = opts.mcpBaseUrl
@@ -287,18 +345,24 @@ export class Runtime {
     this.policy = new PolicyEngine(opts.config.policy.preset, opts.config.policy.rules)
     this.runId = this.store.createRun(opts.projectRoot)
     this.collab = new Collaboration(this)
+    this.reviewLoops = new ReviewLoops(this)
     const git = gitInfo(opts.projectRoot)
     this.state.projectRoot = opts.projectRoot
     this.state.projectName = opts.config.project.name ?? projectName(opts.projectRoot)
     this.state.branch = git.branch
     this.store.subscribe((e) => this.state.apply(e))
+    watchForecast(this)
     this.emit({ type: "run.started", data: { cwd: opts.projectRoot, mode: opts.config.orchestrator.mode } })
     if (opts.config.policy.autonomy !== "normal") {
       this.autonomy = opts.config.policy.autonomy
       this.policy.setAutonomy(this.autonomy)
       this.emit({ type: "run.autonomy", data: { mode: this.autonomy } })
     }
-    this.watchdogTimer = setInterval(() => this.watchdog(), 30_000)
+    this.watchdogTimer = setInterval(() => {
+      this.watchdog()
+      noticeStaleHolds(this)
+      void this.sleepIdle()
+    }, 30_000)
     this.watchdogTimer.unref?.()
     if (opts.config.bus.heartbeat_s > 0) {
       this.heartbeatTimer = setInterval(() => this.heartbeat(), opts.config.bus.heartbeat_s * 1000)
@@ -413,6 +477,10 @@ export class Runtime {
     const live = [...this.agents.values()].filter((a) => !a.closing).length
     if (!params.isOrchestrator && live >= this.config.budget.max_agents)
       throw new Error(`agent limit reached (${this.config.budget.max_agents}); raise budget.max_agents`)
+    if (!params.isOrchestrator) {
+      const low = lowMemory(this.freemem(), this.config.resources.min_free_gib)
+      if (low) throw new Error(low)
+    }
     if (params.parentId) {
       let depth = 0
       let p: string | undefined = params.parentId
@@ -463,7 +531,12 @@ export class Runtime {
     // built-ins switched off their absence is expected (only the ones asked for by name are reported)
     const asked = new Set((params.skills ?? []).map((x) => x.toLowerCase()))
     const missingSkills = !this.config.features.skills ? [] : wanted.filter((x) => !catalog.has(x) && (asked.has(x) || this.config.skills.builtin))
-    const acceptance = this.config.features.acceptance ? params.acceptance?.trim() || role?.acceptance?.trim() || undefined : undefined
+    // the plan task it works on brings its own done-conditions, boundaries and acceptance check
+    const task = params.taskId ? this.state.tasks.get(params.taskId) : undefined
+    const acceptance = this.config.features.acceptance
+      ? params.acceptance?.trim() || task?.acceptance?.trim() || role?.acceptance?.trim() || undefined
+      : undefined
+    const evidence = !params.isOrchestrator && this.config.features.ui_evidence !== false && needsEvidence(role?.name ?? params.role, task?.evidence)
     const info: AgentInfo = {
       agentId,
       name,
@@ -502,8 +575,13 @@ export class Runtime {
       blocked: 0,
       openTools: new Set(),
       liveOutput: new Map(),
+      gen: 0,
+      idleSince: Date.now(),
+      bg: new BackgroundJobs(),
+      ...(evidence ? { needsEvidence: true } : {}),
     }
     this.agents.set(agentId, rt)
+    this.reviewLoops.setWanted(agentId, params.review)
     this.policy.setAccess(agentId, access)
     this.emit({ type: "agent.spawned", data: info }, agentId)
     if (missingSkills.length)
@@ -524,12 +602,10 @@ export class Runtime {
       params.isOrchestrator ? workspacePolicy(this.config) : undefined,
       rolePrompt ? `\n## Your role: ${info.role}\n${rolePrompt}` : undefined,
       access === "read-only"
-        ? "\n## Read-only\nYou may read files and run commands, but not edit files: Baton refuses your edits. Report what should change instead."
+        ? "\n## Read-only\nYou may read files and run commands, but not edit files: Baton refuses your edits. Report what should change instead; anything longer than a screen goes in submit_report(title, markdown), not a file."
         : undefined,
       params.instructions?.trim() ? `\n## Instructions for you\n${params.instructions.trim()}` : undefined,
-      acceptance
-        ? `\n## Done means\nBaton runs \`${acceptance}\` in your workspace when you finish; your result counts only if it passes. Run it yourself before you report.`
-        : undefined,
+      doneMeansBlock({ acceptance, doneWhen: task?.doneWhen, boundaries: task?.boundaries, evidence }),
       skills.length ? this.skillsBlock(skills, busless) : undefined,
       this.config.features.notes ? notesBlock(this.projectRoot, this.config.notes.max) : undefined,
     ]
@@ -580,39 +656,33 @@ export class Runtime {
     const ac = new AbortController()
     rt.startAbort = ac
     let session: AgentSession
+    const startCfg: SessionConfig = {
+      agentId,
+      name,
+      cwd: info.cwd,
+      model: model && providerCfg?.models?.[model] ? providerCfg.models[model] : model,
+      provider,
+      systemPrompt,
+      // identity travels as a bearer header, not in the URL (URLs end up in process lists and logs)
+      mcpServers: this.mcpBaseUrl && rt.caps.mcp ? [{ name: "baton", url: `${this.mcpBaseUrl}/mcp`, headers: { Authorization: `Bearer ${rt.token}` } }] : [],
+      approval,
+      env: { ...this.collab.workspaces.env(agentId), ...profile?.env, BATON_AGENT: name, BATON_AGENT_ID: agentId, BATON_PROJECT_ROOT: this.projectRoot },
+      command: profile?.command,
+      args: profile?.args,
+      resumeId: params.resumeId,
+      // the lead's directory also receives merges — don't attribute those to its own commands
+      options: {
+        ...(params.isOrchestrator ? { shellDiffs: false } : {}),
+        // the lead delegates through spawn_agent only: Claude Code's own subagents would run outside Baton
+        // (no worktree, budget, transcript or review), so the orchestrator session doesn't get them at all
+        ...profile?.options,
+        ...params.options,
+        ...this.disallowedTools(adapter.id, !!params.isOrchestrator, profile?.options, params.options),
+      },
+    }
+    rt.startCfg = { ...startCfg, resumeId: undefined }
     try {
-      session = await adapter.start(
-        {
-          agentId,
-          name,
-          cwd: info.cwd,
-          model: model && providerCfg?.models?.[model] ? providerCfg.models[model] : model,
-          provider,
-          systemPrompt,
-          // identity travels as a bearer header, not in the URL (URLs end up in process lists and logs)
-          mcpServers:
-            this.mcpBaseUrl && rt.caps.mcp ? [{ name: "baton", url: `${this.mcpBaseUrl}/mcp`, headers: { Authorization: `Bearer ${rt.token}` } }] : [],
-          approval,
-          env: { ...this.collab.workspaces.env(agentId), ...profile?.env, BATON_AGENT: name, BATON_AGENT_ID: agentId, BATON_PROJECT_ROOT: this.projectRoot },
-          command: profile?.command,
-          args: profile?.args,
-          resumeId: params.resumeId,
-          // the lead's directory also receives merges — don't attribute those to its own commands
-          options: {
-            ...(params.isOrchestrator ? { shellDiffs: false } : {}),
-            // the lead delegates through spawn_agent only: Claude Code's own subagents would run outside Baton
-            // (no worktree, budget, transcript or review), so the orchestrator session doesn't get them at all
-            ...profile?.options,
-            ...params.options,
-            ...this.disallowedTools(adapter.id, !!params.isOrchestrator, profile?.options, params.options),
-          },
-        },
-        {
-          signal: ac.signal,
-          log: (level, message) => this.emit({ type: "log", data: { level, message: `[${name}] ${message}` } }, agentId),
-          emit: (ev) => this.onAgentEvent(rt, ev),
-        },
-      )
+      session = await adapter.start(startCfg, this.sessionContext(rt, ac.signal))
     } catch (e) {
       rt.startAbort = undefined
       rt.earlyAnswers = undefined
@@ -643,6 +713,146 @@ export class Runtime {
     return info
   }
 
+  /** Adapter context for one session of `rt`: events of a session closed for sleep are dropped. */
+  private sessionContext(rt: AgentRuntime, signal: AbortSignal) {
+    const gen = rt.gen
+    const agentId = rt.info.agentId
+    return {
+      signal,
+      log: (level: "debug" | "info" | "warn" | "error", message: string) =>
+        this.emit({ type: "log", data: { level, message: `[${rt.info.name}] ${message}` } }, agentId),
+      emit: (ev: AgentEvent) => {
+        if (rt.gen === gen) this.onAgentEvent(rt, ev)
+      },
+    }
+  }
+
+  // ───────────────────────────── idle sleep ─────────────────────────────
+
+  /** Whether `rt` could be put to sleep now (ignoring how long it has been idle). */
+  canSleep(rt: AgentRuntime, opts: { keepQueued?: boolean } = {}): boolean {
+    if (rt.info.isOrchestrator || !rt.session || rt.closing || rt.sleeping || rt.waking) return false
+    if (rt.busy || rt.finishing || rt.blocked > 0 || rt.waiters.size > 0 || rt.openTools.size > 0) return false
+    if (!rt.caps.resume || !rt.startCfg) return false
+    if (!opts.keepQueued && (rt.inputs.length || rt.inbox.some((m) => !m.quiet))) return false
+    if (rt.earlyAnswers?.length) return false
+    const id = rt.info.agentId
+    if (this.state.agents.get(id)?.status !== "ready") return false
+    for (const p of this.state.approvals.values()) if (p.agentId === id) return false
+    for (const a of this.asks.values()) if (a.agentId === id) return false
+    const merge = this.state.workspaces.get(id)?.merge?.status
+    if (merge === "queued" || merge === "verifying") return false
+    return true
+  }
+
+  /**
+   * Close an idle worker's session to free its memory; worktree, claims, name and inbox stay.
+   * The next prompt resumes the native session (wake). False if it can't sleep now.
+   */
+  async sleepAgent(agentId: string, now = Date.now(), opts: { keepQueued?: boolean } = {}): Promise<boolean> {
+    const rt = this.agents.get(agentId)
+    if (!rt || !this.canSleep(rt, opts)) return false
+    const session = rt.session as AgentSession
+    const resumeId = session.resumeId()
+    if (!resumeId) return false
+    rt.gen++
+    rt.session = undefined
+    rt.sleeping = { resumeId, since: now }
+    this.emit({ type: "agent.status", data: { status: "sleeping", detail: "idle: session closed to save memory, wakes on the next message" } }, agentId)
+    const closing = Promise.race([session.close().catch(() => {}), new Promise((r) => setTimeout(r, 5000))]).then(() => {})
+    rt.sleepClose = closing
+    await closing
+    if (rt.sleepClose === closing) rt.sleepClose = undefined
+    return true
+  }
+
+  /** Resume a sleeping agent's session (once, however many callers need it). */
+  wake(rt: AgentRuntime): Promise<void> {
+    if (!rt.sleeping) return Promise.resolve()
+    rt.waking ??= this.doWake(rt).finally(() => {
+      rt.waking = undefined
+    })
+    return rt.waking
+  }
+
+  private async doWake(rt: AgentRuntime): Promise<void> {
+    const s = rt.sleeping
+    const cfg = rt.startCfg
+    if (!s || !cfg) return
+    const agentId = rt.info.agentId
+    await rt.sleepClose
+    // the run's autonomy may have changed while it slept
+    const approval = capApproval(effectiveApproval(rt.baseApproval, this.autonomy), rt.info.access ?? "write")
+    if (approval !== rt.info.approval) {
+      rt.info.approval = approval
+      this.emit({ type: "agent.updated", data: { approval } }, agentId)
+    }
+    this.emit({ type: "agent.status", data: { status: "starting", detail: "waking up" } }, agentId)
+    const ac = new AbortController()
+    rt.startAbort = ac
+    let session: AgentSession
+    try {
+      session = await rt.adapter.start({ ...cfg, name: rt.info.name, approval, resumeId: s.resumeId }, this.sessionContext(rt, ac.signal))
+    } catch (e) {
+      rt.startAbort = undefined
+      const message = e instanceof Error ? e.message : String(e)
+      if (rt.closing) throw new Error(`${rt.info.name} was stopped while waking`)
+      rt.closing = true
+      rt.sleeping = undefined
+      this.emit({ type: "error", data: { message: `failed to wake ${rt.info.name}: ${message}`, fatal: true } }, agentId)
+      this.emit({ type: "agent.exited", data: { code: null, reason: message } }, agentId)
+      await this.onExited(rt, message)
+      throw new Error(`failed to wake ${rt.info.name}: ${message}`)
+    }
+    rt.startAbort = undefined
+    if (rt.closing) {
+      await Promise.race([session.close().catch(() => {}), new Promise((r) => setTimeout(r, 5000))])
+      throw new Error(`${rt.info.name} was stopped while waking`)
+    }
+    rt.sleeping = undefined
+    rt.session = session
+    rt.idleSince = rt.lastEventAt = Date.now()
+    const st = this.state.agents.get(agentId)?.status
+    if (st === "starting" || st === "sleeping") this.emit({ type: "agent.status", data: { status: "ready" } }, agentId)
+  }
+
+  /**
+   * Put idle workers to sleep: every one idle longer than resources.idle_sleep_s, and — above the
+   * warm cap (one per warm_per_gib of RAM, at least warm_min) — the longest-idle ones first.
+   * Runs on the watchdog timer. Returns the names put to sleep.
+   */
+  async sleepIdle(now = Date.now()): Promise<string[]> {
+    const r = this.config.resources
+    if (this.closed || r.idle_sleep_s <= 0) return []
+    const idleMs = r.idle_sleep_s * 1000
+    const candidates = [...this.agents.values()].filter((a) => this.canSleep(a)).sort((a, b) => a.idleSince - b.idleSince)
+    const pick = new Set(candidates.filter((a) => now - a.idleSince >= idleMs))
+    let warm = candidates.length - pick.size
+    const cap = warmCap(this.totalmem(), r.warm_per_gib, r.warm_min)
+    // the cap still leaves a worker a short grace after its turn (the lead usually answers right away)
+    const grace = Math.min(idleMs, 30_000)
+    for (const a of candidates) {
+      if (warm <= cap) break
+      if (pick.has(a) || now - a.idleSince < grace) continue
+      pick.add(a)
+      warm--
+    }
+    const slept: string[] = []
+    for (const a of pick) if (await this.sleepAgent(a.info.agentId, now)) slept.push(a.info.name)
+    return slept
+  }
+
+  /** Deliver what waited while the agent was held (taken over): inputs first, then its inbox. */
+  deliverWaiting(agentId: string): void {
+    const rt = this.agents.get(agentId)
+    if (rt && !rt.held && !rt.closing) this.flushInbox(rt)
+  }
+
+  /** Has a session, or can get one back (sleeping). */
+  private reachable(rt: AgentRuntime): boolean {
+    return !!rt.session || !!rt.sleeping
+  }
+
   /** Requests the runtime already resolved — adapters echo their own `permission.resolved`. */
   private resolvedRequests = new Set<string>()
 
@@ -650,6 +860,8 @@ export class Runtime {
     if (this.closed) return
     const agentId = rt.info.agentId
     if (ev.type === "permission.resolved" && this.resolvedRequests.has(ev.data.requestId)) return
+    // the user's answer is recorded already; a cancel the adapter reports afterwards changes nothing
+    if (ev.type === "question.answered" && !this.state.questions.has(ev.data.requestId)) return
     if (ev.type === "tool.update") {
       if (isOutputProgress(ev.data)) return rt.closing ? undefined : this.liveOutput(rt, ev.data)
       const last = rt.liveOutput.get(ev.data.toolCallId)
@@ -674,11 +886,13 @@ export class Runtime {
     rt.lastEventAt = stored.ts
     if (rt.flagged === "stalled") rt.flagged = undefined
     if (stored.type === "tool.call") {
+      rt.bg.call(stored.data)
       this.loopCheck(rt, stored.data)
       if (stored.data.status === "pending" || stored.data.status === "in_progress") rt.openTools.add(stored.data.toolCallId)
     } else if (stored.type === "tool.update") {
       const done = stored.data.status === "completed" || stored.data.status === "failed"
       if (done) rt.openTools.delete(stored.data.toolCallId)
+      rt.bg.update({ toolCallId: stored.data.toolCallId, status: stored.data.status, output: toolText(stored.data) })
       // every tool is back: a steer handed meanwhile goes into the agent's next step
       if (done && rt.openTools.size === 0) for (const i of rt.inputs) if (i.handed) i.boundary = true
       this.loopProgress(rt, stored.data, done)
@@ -716,11 +930,18 @@ export class Runtime {
           const outcome = stored.type === "turn.interrupted" ? "interrupted" : stored.data.stopReason === "error" ? "failed" : "ok"
           // what this turn said and changed: a follow-up turn starting meanwhile mustn't replace it
           const snap: TurnSnapshot = { text: rt.lastAssistantText, diff: { ...rt.turnDiff } }
+          if (stored.type === "turn.completed") rt.bg.reported = stored.data.background
+          // "waiting for the test run to finish" with a background job still going is not a result:
+          // the worker is nudged once to wait for it; a second such result goes out provisional
+          if (outcome === "ok" && rt.resultTo.size && !rt.closing && this.holdForBackground(rt, snap)) {
+            queueMicrotask(() => this.flushInbox(rt))
+            break
+          }
           // a worker with an acceptance check is done only when the check passes; messages that
           // arrive meanwhile wait for its result, then start a turn of their own
-          if (outcome === "ok" && rt.info.acceptance && rt.resultTo.size && !rt.closing) {
+          if (outcome === "ok" && (rt.info.acceptance || rt.needsEvidence) && rt.resultTo.size && !rt.closing) {
             rt.finishing = true
-            void this.checkAcceptance(rt, snap)
+            void (rt.info.acceptance ? this.checkAcceptance(rt, snap) : Promise.resolve(this.passGates(rt, snap)))
               .catch(() => {})
               .finally(() => {
                 rt.finishing = false
@@ -733,6 +954,7 @@ export class Runtime {
       case "agent.status":
         if (stored.data.status === "ready") {
           rt.busy = false
+          rt.idleSince = Date.now()
           queueMicrotask(() => this.flushInbox(rt))
         } else if (stored.data.status === "busy") {
           rt.busy = true
@@ -743,6 +965,13 @@ export class Runtime {
       case "permission.requested":
         this.routePermission(rt, stored.data.requestId, stored.data.title, stored.data.kind, stored.data.detail, stored.data.options)
         break
+      case "question.requested": {
+        // only the user answers questions: no policy, no autonomy level, no timeout
+        const q = stored.data.questions
+        const more = q.length > 1 ? ` (and ${q.length - 1} more)` : ""
+        this.notifyApproval(rt, stored.data.requestId, `answer a question: ${q[0]?.question ?? ""}${more}`, undefined)
+        break
+      }
       case "usage.updated":
         this.checkBudget(rt)
         break
@@ -826,6 +1055,7 @@ export class Runtime {
       if (!rt.lastAssistantText.trim()) rt.lastAssistantText = `(${rt.info.name} exited: ${reason})`
       this.reportResult(rt, "failed")
     } else this.collab.onResult(rt, "failed")
+    if (!this.closed) this.reviewLoops.onReviewerExit(rt, reason)
     if (!this.closed) await this.collab.remove(rt.info.agentId).catch(() => {})
     // the entry stays (names, reviews and results still refer to it); what it held goes
     rt.session = undefined
@@ -871,6 +1101,12 @@ export class Runtime {
    */
   async promptAgent(agentId: string, text: string, opts: { from?: string; delivery?: Delivery; expectResult?: boolean } = {}): Promise<void> {
     const rt = this.agents.get(agentId)
+    const heldError = (a: AgentRuntime) =>
+      new Error(`${a.info.name} is taken over by ${a.held?.by ?? "the user"}: hand it back first (messages wait until then)`)
+    if (rt?.held) throw heldError(rt)
+    if (rt?.sleeping && !rt.closing) await this.wake(rt)
+    // taken over while it was waking: the message waits (callers put it back) instead of going into a session about to close
+    if (rt?.held) throw heldError(rt)
     if (!rt?.session || rt.closing) throw new Error(`agent ${agentId} is not running`)
     if ((this.runStopped || rt.budgetStopped) && opts.from !== "user")
       throw new Error(`budget exceeded — ${rt.info.name} gets no new work until the budget is raised (budget.run_usd / budget.per_agent_usd)`)
@@ -879,13 +1115,19 @@ export class Runtime {
     if (fromAgent && (opts.expectResult ?? dispatcher)) rt.resultTo.add(fromAgent.info.agentId)
     const input = { text, from: fromAgent?.info.name ?? opts.from }
     const delivery = opts.delivery ?? "queue"
-    if (delivery === "interrupt" && rt.busy) {
-      await rt.session.interrupt()
-      await rt.session.prompt(input)
-    } else if (delivery === "steer" && rt.busy && rt.caps.steer && rt.session.steer) {
-      await rt.session.steer(input)
-    } else {
-      await rt.session.prompt(input)
+    const session = rt.session
+    rt.prompting = (rt.prompting ?? 0) + 1
+    try {
+      if (delivery === "interrupt" && rt.busy) {
+        await session.interrupt()
+        await session.prompt(input)
+      } else if (delivery === "steer" && rt.busy && rt.caps.steer && session.steer) {
+        await session.steer(input)
+      } else {
+        await session.prompt(input)
+      }
+    } finally {
+      rt.prompting = Math.max(0, (rt.prompting ?? 1) - 1)
     }
   }
 
@@ -1045,7 +1287,7 @@ export class Runtime {
   }
 
   private deliver(rt: AgentRuntime, msg: InboxMessage, delivery: Delivery) {
-    if (!rt.session || rt.closing || msg.quiet || rt.finishing) {
+    if (!this.reachable(rt) || rt.closing || msg.quiet || rt.finishing) {
       rt.inbox.push(msg)
       return
     }
@@ -1105,8 +1347,9 @@ export class Runtime {
   }
 
   private flushInbox(rt: AgentRuntime) {
+    if (rt.held) return
     if (this.flushInputs(rt)) return
-    if (rt.busy || rt.finishing || rt.closing || !rt.session || rt.waiters.size > 0 || !rt.inbox.some((m) => !m.quiet)) return
+    if (rt.busy || rt.finishing || rt.closing || !this.reachable(rt) || rt.waiters.size > 0 || !rt.inbox.some((m) => !m.quiet)) return
     if (this.runStopped || rt.budgetStopped) return
     if (!this.allowAutoDelivery(rt)) return
     const msgs = rt.inbox.splice(0)
@@ -1183,11 +1426,13 @@ export class Runtime {
    */
   async userInput(agentId: string, text: string, opts: { who?: string; mode?: "steer" | "queue" } = {}): Promise<string> {
     const rt = this.agents.get(agentId)
-    if (!rt?.session || rt.closing) throw new Error(`agent ${agentId} is not running`)
-    const canSteer = !!rt.caps.steer && !!rt.session.steer
+    if (!rt || !this.reachable(rt) || rt.closing) throw new Error(`agent ${agentId} is not running`)
+    // a sleeping agent is idle: its input goes in as a prompt (which wakes it)
+    const canSteer = !!rt.caps.steer && (!!rt.session?.steer || !!rt.sleeping)
     const waiting = rt.waiters.size > 0
     const idle = !rt.busy && !rt.finishing && !waiting
-    const mode: UserInput["mode"] = waiting ? "steer" : (opts.mode ?? (canSteer ? "steer" : "queue"))
+    // a steer asked of an agent that can't take one waits for its turn to end, and says so
+    const mode: UserInput["mode"] = waiting ? "steer" : opts.mode === "queue" || !canSteer ? "queue" : "steer"
     const input: UserInput = { inputId: newId("in"), text, mode, handed: false, ...(opts.who ? { author: opts.who } : {}) }
     rt.inputs.push(input)
     this.emit({ type: "input.pending", data: { inputId: input.inputId, text, mode, ...(opts.who ? { author: opts.who } : {}) } }, agentId)
@@ -1220,13 +1465,18 @@ export class Runtime {
   /** Held inputs to an idle agent: one prompt (several queued messages go together). True if one was sent. */
   private flushInputs(rt: AgentRuntime): boolean {
     const held = rt.inputs.filter((i) => !i.handed)
-    if (!held.length || rt.busy || rt.finishing || rt.closing || !rt.session || rt.waiters.size > 0) return false
+    if (rt.held || !held.length || rt.busy || rt.finishing || rt.closing || !this.reachable(rt) || rt.waiters.size > 0) return false
     for (const i of held) i.handed = true
     void this.promptAgent(rt.info.agentId, held.map((i) => i.text).join("\n\n"), { from: "user" }).then(
       () => {
         for (const i of held) this.inputDelivered(rt, i, "prompt")
       },
       (e) => {
+        // taken over meanwhile: they wait for the hand-back
+        if (rt.held) {
+          for (const i of held) i.handed = false
+          return
+        }
         for (const i of held)
           if (rt.inputs.includes(i)) {
             rt.inputs.splice(rt.inputs.indexOf(i), 1)
@@ -1309,6 +1559,8 @@ export class Runtime {
   }
 
   private reportResult(rt: AgentRuntime, outcome: "ok" | "failed" | "interrupted", snap?: TurnSnapshot) {
+    // a review loop's reviewer finishing (with or without its verdict)
+    this.reviewLoops.onReviewerTurn(rt, outcome, (snap?.text ?? rt.lastAssistantText).trim())
     this.collab.onResult(rt, outcome)
     const review = rt.reviewNote
     rt.reviewNote = undefined
@@ -1323,11 +1575,27 @@ export class Runtime {
     let text = rt.failReason
       ? `${rt.failReason}. It cannot work until that is resolved — give its task to a different agent (another adapter).`
       : summary || fallback
+    if (rt.provisional && outcome === "ok" && !rt.failReason)
+      text = `⚠ PROVISIONAL: ${rt.info.name} ended its turn while ${rt.provisional} — this may not be its final result. Ask it for the outcome (or wait for its next message) before acting on it.\n\n${text}`
+    rt.provisional = undefined
     // a review verdict travels with the reviewer's own result: the lead gets it once
     // (a fail reason is never dropped; a summary that only repeats the verdict is)
     if (review) text = rt.failReason || !summary || !review.includes(summary) ? `${review}\n\n${text}` : review
-    const check = rt.acceptanceNote ? `\n${rt.acceptanceNote}` : ""
+    // Baton's own checks beat the worker's word: a summary that says "tests pass" over a failed
+    // acceptance run gets a warning on top, so the lead can't miss the contradiction
+    if (rt.acceptanceNote?.startsWith("acceptance ✗") && summary && claimsPassed(summary))
+      text = `⚠ ${rt.info.name}'s summary says its tests/checks passed, but Baton's acceptance run FAILED (see "acceptance ✗" below) — trust Baton's run.\n\n${text}`
+    // long reports (submit_report) travel as a link the lead can read_report; short ones inline
+    if (rt.reports?.length) {
+      text += `\n${reportLines(rt.reports, 3000, (id) => readReport(this.projectRoot, this.runId, id))}`
+      rt.reports = undefined
+    }
+    const check = [rt.acceptanceNote, rt.evidenceNote]
+      .filter(Boolean)
+      .map((x) => `\n${x}`)
+      .join("")
     rt.acceptanceNote = undefined
+    rt.evidenceNote = undefined
     const send = (d: { added: number; removed: number }, worktree: boolean) => {
       const diff = d.added || d.removed ? ` (+${d.added} −${d.removed})` : ""
       const where =
@@ -1339,6 +1607,8 @@ export class Runtime {
       const head = `result ${outcome}${diff}\n`
       const room = Math.max(1000, Math.min(12_000, this.config.bus.max_body - head.length - check.length - where.length))
       const body = `${head}${clipMiddle(text, room)}${check}${where}`
+      // review loop: the lead gets one combined result once the reviewer approved (or rounds ran out)
+      if (this.reviewLoops.onAuthorResult(rt, outcome, body, targets)) return
       for (const t of targets) {
         if (!this.agents.get(t) || this.agents.get(t)?.closing) continue
         try {
@@ -1357,6 +1627,69 @@ export class Runtime {
   }
 
   /**
+   * Background-job awareness: true when this turn's result is held back because the worker is
+   * still waiting on something it started (it's nudged once). The second time the result goes out,
+   * marked provisional for the lead.
+   */
+  private holdForBackground(rt: AgentRuntime, snap: TurnSnapshot): boolean {
+    if (!extraBool(this.projectRoot, this.config, "workspace.background_nudge", true)) return false
+    const p = pendingWork(snap.text, rt.bg.size)
+    if (!p.pending) {
+      rt.bgNudged = false
+      return false
+    }
+    if (rt.bgNudged) {
+      rt.bgNudged = false
+      rt.provisional = p.why
+      this.emit({ type: "orch.note", data: { level: "warn", text: `${rt.info.name}'s result is provisional: ${p.why}` } }, rt.info.agentId)
+      return false
+    }
+    try {
+      this.send({ from: "baton", to: rt.info.agentId, kind: "chat", body: NUDGE })
+    } catch {
+      return false
+    }
+    rt.bgNudged = true
+    this.emit(
+      {
+        type: "orch.note",
+        data: { level: "info", text: `${rt.info.name} ended its turn with work still running (${p.why}) — asked it to wait and report its final result` },
+      },
+      rt.info.agentId,
+    )
+    return true
+  }
+
+  /**
+   * The gates after the acceptance check: a worker that must show UI evidence lists screenshots
+   * that exist. Missing → it is sent back once (the result waits for its next turn); missing again
+   * → the result goes to the lead with the problem spelled out.
+   */
+  private passGates(rt: AgentRuntime, snap: TurnSnapshot): void {
+    if (rt.needsEvidence && this.config.features.ui_evidence !== false) {
+      const ev = checkEvidence(snap.text, rt.info.cwd)
+      if (!ev.ok) {
+        if (!rt.evidenceAsked) {
+          rt.evidenceAsked = true
+          try {
+            this.send({
+              from: "baton",
+              to: rt.info.agentId,
+              kind: "chat",
+              body: `Your result is missing UI evidence: ${ev.problem}.\n\nTake the screenshots (the visual-qa / ui-evidence skills show how), then finish again with an **Evidence** section listing their paths — relative to your worktree or absolute, files that exist on disk.`,
+            })
+            rt.acceptanceNote = undefined
+            return
+          } catch {}
+        }
+        rt.evidenceNote = `UI evidence ✗ ${rt.info.name}'s result has ${ev.problem} — its UI work is unproven`
+      } else rt.evidenceNote = `UI evidence ✓ ${ev.found.length} screenshot(s)${ev.missing.length ? ` (missing: ${ev.missing.slice(0, 4).join(", ")})` : ""}`
+      rt.evidenceAsked = false
+    }
+    this.reportResult(rt, "ok", snap)
+  }
+
+  /**
    * Run the worker's acceptance check in its workspace (through the policy, like any command).
    * Pass → its result goes out with "acceptance ✓". Fail → the worker gets the output and two
    * more tries; after that the result goes out as failed.
@@ -1368,7 +1701,7 @@ export class Runtime {
     if (d === "ask") d = (await this.askUser(id, `run ${rt.info.name}'s acceptance check?`, cmd)) ? "allow" : "deny"
     if (d === "deny") {
       rt.acceptanceNote = `acceptance check \`${cmd}\` was not run (not allowed)`
-      return this.reportResult(rt, "ok", snap)
+      return this.passGates(rt, snap)
     }
     const toolCallId = newId("acc")
     this.emit({ type: "tool.call", data: { toolCallId, kind: "execute", name: "acceptance", title: `Acceptance: ${cmd}`, status: "in_progress" } }, id)
@@ -1395,7 +1728,7 @@ export class Runtime {
     if (ok) {
       rt.acceptanceTries = 0
       rt.acceptanceNote = `acceptance ✓ \`${cmd}\` passed`
-      return this.reportResult(rt, "ok", snap)
+      return this.passGates(rt, snap)
     }
     rt.acceptanceTries = (rt.acceptanceTries ?? 0) + 1
     if (rt.acceptanceTries <= 2) {
@@ -1506,7 +1839,7 @@ export class Runtime {
    * wait_for_results), and again while it stays pending.
    */
   private notifyApproval(rt: AgentRuntime, requestId: string, title: string, detail: string | undefined, round = 0) {
-    if (this.closed || rt.closing || !this.state.approvals.has(requestId)) return
+    if (this.closed || rt.closing || (!this.state.approvals.has(requestId) && !this.state.questions.has(requestId))) return
     const lead = this.orchestrator()
     if (!lead || lead === rt) return
     const extra = detail?.trim() && !title.includes(detail.trim()) ? `: ${detail.trim()}` : ""
@@ -1658,6 +1991,34 @@ export class Runtime {
       await rt.session.respondPermission(requestId, optionId)
     } catch (e) {
       this.emit({ type: "log", data: { level: "warn", message: `respondPermission failed: ${e instanceof Error ? e.message : e}` } }, agentId)
+    }
+  }
+
+  /**
+   * The user answered an agent's question (question text → label(s) / own text), or declined it
+   * (`answers: null`). Answers to questions that weren't asked are dropped.
+   */
+  async answerQuestion(agentId: string, requestId: string, answers: Record<string, string> | null, who?: string) {
+    const pending = this.state.questions.get(requestId)
+    if (!pending || pending.agentId !== agentId) throw new Error(`no pending question ${requestId}`)
+    const rt = this.agents.get(agentId)
+    if (!rt?.session || rt.closing) throw new Error(`${rt?.info.name ?? "agent"} is not running`)
+    const clean: Record<string, string> = {}
+    for (const q of pending.questions) {
+      const v = answers?.[q.question]
+      if (typeof v === "string" && v.trim()) clean[q.question] = v.trim()
+    }
+    if (answers && !Object.keys(clean).length) throw new Error("answers required (or decline the question)")
+    this.emit(
+      { type: "question.answered", data: { requestId, answers: answers ? clean : {}, by: answers ? "user" : "cancelled", ...(who ? { who } : {}) } },
+      agentId,
+    )
+    rt.lastEventAt = Date.now()
+    try {
+      if (!rt.session.answerQuestion) throw new Error(`${rt.info.adapter} can't take answers`)
+      await rt.session.answerQuestion(requestId, answers ? clean : null)
+    } catch (e) {
+      this.emit({ type: "log", data: { level: "warn", message: `answerQuestion failed: ${e instanceof Error ? e.message : e}` } }, agentId)
     }
   }
 
@@ -1832,6 +2193,36 @@ export function effectiveApproval(base: ApprovalMode, autonomy: Autonomy): Appro
   }
 }
 
+/** What a tool update printed (terminal output, text, summary, raw output): read for background job ids / exits. */
+function toolText(d: ToolUpdate): string {
+  const parts: string[] = []
+  for (const c of d.content ?? []) {
+    if (c.type === "terminal" && c.output) parts.push(c.output)
+    else if (c.type === "text") parts.push(c.text)
+  }
+  if (d.summary) parts.push(d.summary)
+  if (typeof d.rawOutput === "string") parts.push(d.rawOutput)
+  else if (d.rawOutput && typeof d.rawOutput === "object") {
+    try {
+      parts.push(JSON.stringify(d.rawOutput).slice(0, 4000))
+    } catch {}
+  }
+  return parts.join("\n")
+}
+
 function stat(files: { added: number; removed: number }[]): { added: number; removed: number } {
   return { added: files.reduce((n, f) => n + f.added, 0), removed: files.reduce((n, f) => n + f.removed, 0) }
+}
+
+/** The spawn refusal while free RAM is below `minFreeGib` (undefined = fine, or the guard is off). */
+export function lowMemory(freeBytes: number, minFreeGib: number): string | undefined {
+  if (!(minFreeGib > 0) || freeBytes >= minFreeGib * GIB) return undefined
+  const free = (freeBytes / GIB).toFixed(1)
+  return `low memory: ${free} GB free (resources.min_free_gib = ${minFreeGib}); wait for workers to finish or kill idle ones (idle workers sleep after resources.idle_sleep_s), then spawn again. Lower or disable it with resources.min_free_gib = 0`
+}
+
+/** How many idle workers may stay warm: one per `perGib` GiB of RAM, at least `min` (perGib 0 = no cap). */
+export function warmCap(totalBytes: number, perGib: number, min: number): number {
+  if (!(perGib > 0)) return Number.POSITIVE_INFINITY
+  return Math.max(min, Math.floor(totalBytes / (perGib * GIB)))
 }

@@ -5,6 +5,12 @@
 <h1 align="center">Baton</h1>
 
 <p align="center">
+  <a href="https://github.com/marketplace/actions/baton-ai-agents"><img src="https://img.shields.io/badge/GitHub_Marketplace-Baton_AI_Agents-purple?logo=github" alt="GitHub Marketplace"></a>
+</p>
+
+> **🤖 Available on GitHub Marketplace!** Comment `/baton <task>` on any issue or PR to have AI agents fix it automatically. [Set it up →](#github-action)
+
+<p align="center">
   <b>Run your coding agents as one team, from one terminal.</b><br>
   Claude Code, Codex, OpenCode, Gemini and others plan, build and review together, each in its own
   copy of your project. Their work reaches your code only after your checks pass.

@@ -1,5 +1,5 @@
-name: Baton
-description: Comment `/baton <task>` on an issue or pull request and a headless Baton run does it, opens or updates a PR, and replies.
+name: Baton AI Agents
+description: Comment `/baton <task>` on an issue or PR and AI agents fix it, open a PR, and reply. One terminal, every coding agent.
 branding:
   icon: git-pull-request
   color: purple

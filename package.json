@@ -14,6 +14,7 @@
     "format": "biome format --write .",
     "build": "bun scripts/build.ts",
     "build:all": "bun scripts/build.ts --all",
+    "build:vscode": "cd packages/vscode && bun run typecheck && bun run build && bunx @vscode/vsce package --no-dependencies",
     "demo": "bun packages/cli/src/main.ts demo"
   },
   "devDependencies": {

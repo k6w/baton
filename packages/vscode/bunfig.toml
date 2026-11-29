@@ -1,0 +1,2 @@
+# the extension's tests need none of the TUI's preloads
+[test]

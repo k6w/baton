@@ -10,6 +10,8 @@
  *   steps:   fixed step sequence, e.g. ["read", "exec", "edit", "ask"] (default: random)
  *            "ask" puts a multiple-choice question to the user (question.requested) and waits;
  *            a prompt saying "ask me" does the same before the work starts
+ *   showcase: (`baton demo`) named todo items, a context-window reading and a code block in the
+ *            closing reply, so the demo shows what a real agent's card looks like
  *   delegate: (orchestrator) really coordinate through Baton's bus tools: spawn workers for the
  *            task, wait for their results and summarise — a full offline run for SDK scripts
  *            and tests (`[agents.mock] options = { delegate = true }` or orchestrator.agent = "mock")
@@ -58,6 +60,20 @@ const SNIPPETS: [string, string][] = [
   ["const retries = 3", "const retries = 5"],
   ["if (!hex) return", 'if (!hex) throw new Error("missing color")'],
   ["export const timeout = 1000", "export const timeout = 30_000"],
+]
+
+const TODOS: Record<string, string[]> = {
+  read: ["Trace the login redirect", "Read the session middleware", "Find every caller of redirectTo"],
+  edit: ["Keep the return path on redirect", "Guard against open redirects", "Update the button handler"],
+  exec: ["Run the auth tests", "Check the diff", "Lint the changed files"],
+  ask: ["Confirm the approach"],
+}
+
+// short lines: they're read in narrow agent cards
+const CLOSINGS = [
+  'Finished. The redirect keeps the return path:\n\n```ts\nfunction afterLogin(next?: string) {\n  // same-site paths only\n  if (!next?.startsWith("/")) return HOME\n  if (next.startsWith("//")) return HOME\n  return next\n}\n```',
+  'Added the test; it fails on main:\n\n```ts\ntest("login keeps ?next", async () => {\n  const res = await login("/settings")\n  expect(res.location).toBe("/settings")\n})\n```',
+  'Done. The button uses the token now:\n\n```tsx\nconst LoginButton = (p: Props) => (\n  <button className="btn" {...p}>\n    Sign in\n  </button>\n)\n```',
 ]
 
 const COMMANDS: [string, string][] = [
@@ -216,7 +232,8 @@ class MockSession implements AgentSession {
     this.usage.cachedInput += Math.floor(input * 0.6)
     this.usage.output += output
     this.usage.costUsd += (input * 3 + output * 15) / 1_000_000
-    this.emit({ type: "usage.updated", data: { ...this.usage, mode: "cumulative", source: "reported" } })
+    const context = this.cfg.options?.showcase ? { contextTokens: Math.min(190_000, 9_000 + this.usage.input * 3), contextLimit: 200_000 } : {}
+    this.emit({ type: "usage.updated", data: { ...this.usage, ...context, mode: "cumulative", source: "reported" } })
   }
 
   private async say(text: string, role: "assistant" | "thought" = "assistant") {
@@ -390,12 +407,28 @@ class MockSession implements AgentSession {
   private async workLoop(input: PromptInput) {
     const scripted = Array.isArray(this.cfg.options?.steps) ? (this.cfg.options.steps as string[]) : undefined
     const steps = scripted?.length ?? 3 + Math.floor(this.rand() * 4)
+    const showcase = !!this.cfg.options?.showcase
+    // the step kinds are drawn up front so the todo list can name them
+    const draw = () => {
+      const r = this.rand()
+      return r < 0.3 ? "read" : r < 0.65 ? "edit" : "exec"
+    }
+    const kinds: (string | undefined)[] = showcase ? Array.from({ length: steps }, (_, i) => scripted?.[i] ?? draw()) : []
+    const used = new Set<string>()
+    const todo = Array.from({ length: steps }, (_, i) => {
+      if (!showcase) return `step ${i + 1}`
+      // a different item each time while the kind's list lasts
+      const all = TODOS[kinds[i] ?? "exec"] ?? []
+      const item = this.pick(all.filter((x) => !used.has(x)).length ? all.filter((x) => !used.has(x)) : all)
+      used.add(item)
+      return item
+    })
     await this.say(`Looking into: ${input.text.slice(0, 60)}`, "thought")
     if (/\bask me\b/i.test(input.text)) await this.askStep()
     this.emit({
       type: "plan.updated",
       data: {
-        entries: Array.from({ length: steps }, (_, i) => ({ content: `step ${i + 1}`, status: "pending" as const })),
+        entries: todo.map((content, i) => ({ content, status: showcase && i === 0 ? ("in_progress" as const) : ("pending" as const) })),
       },
     })
     for (let i = 0; i < steps && !this.aborted; i++) {
@@ -406,12 +439,7 @@ class MockSession implements AgentSession {
         const body = (bus?.[2] ?? steer.text).slice(0, 60)
         await this.say(`Noted${who ? `, ${who}` : ""}: ${body}`)
       }
-      const kind =
-        scripted?.[i] ??
-        (() => {
-          const r = this.rand()
-          return r < 0.3 ? "read" : r < 0.65 ? "edit" : "exec"
-        })()
+      const kind = kinds[i] ?? scripted?.[i] ?? draw()
       if (kind === "ask") await this.askStep()
       else if (kind === "read") await this.readStep()
       else if (kind === "edit") await this.editStep()
@@ -420,15 +448,16 @@ class MockSession implements AgentSession {
       this.emit({
         type: "plan.updated",
         data: {
-          entries: Array.from({ length: steps }, (_, k) => ({
-            content: `step ${k + 1}`,
+          entries: todo.map((content, k) => ({
+            content,
             status: k <= i ? ("completed" as const) : k === i + 1 ? ("in_progress" as const) : ("pending" as const),
           })),
         },
       })
       await this.sleep(300 + this.rand() * 900)
     }
-    if (!this.aborted) await this.say(this.pick(["Done.", "All checks pass.", "Change landed; tests green.", "Finished — diff is ready for review."]))
+    if (!this.aborted && showcase) await this.say(this.pick(CLOSINGS))
+    else if (!this.aborted) await this.say(this.pick(["Done.", "All checks pass.", "Change landed; tests green.", "Finished — diff is ready for review."]))
   }
 
   private async readStep() {

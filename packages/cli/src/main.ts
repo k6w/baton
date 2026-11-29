@@ -305,7 +305,7 @@ async function cmdDemo(args: Args) {
     projectRoot: root,
     ephemeral: true,
     socketPath,
-    demo: { workers: Number(args.flags.workers) || 5, speed: Number(args.flags.speed) || 1 },
+    demo: { workers: Number(args.flags.workers) || 5, speed: Number(args.flags.speed) || 1, showcase: true },
     overrides: { project: { name: "portfolio" }, orchestrator: { model: "simulated" }, ...overridesFrom(args.flags) },
   })
   const client = await BatonClient.open(socketPath, "tui", defaultUser())

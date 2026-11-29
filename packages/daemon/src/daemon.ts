@@ -32,7 +32,7 @@ export interface DaemonOptions {
   /** Use an in-memory store (tests). */
   ephemeral?: boolean
   /** Demo mode: mock orchestrator + director. */
-  demo?: boolean | { workers?: number; speed?: number }
+  demo?: boolean | { workers?: number; speed?: number; showcase?: boolean }
   /** Explicit socket path (tests). */
   socketPath?: string
   /** Exit the process when the daemon stops (standalone daemon). */

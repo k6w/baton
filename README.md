@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/demo.gif" alt="Baton running a lead agent and four workers from different vendors: they split a task, message each other, ask for approval, and report back" width="100%">
+  <img src="docs/assets/demo.gif" alt="A baton demo run: the task goes to a lead, four workers from different vendors start, one asks a multiple-choice question that is answered in the inbox, and their changes are reviewed and merged" width="100%">
 </p>
 
 Baton is a terminal app and a local daemon. You describe a task; a lead agent splits it up and hands
@@ -111,8 +111,19 @@ The full tour: [how Baton works](docs/concepts.md) and [workspaces & reviews](do
 ### Supervising
 
 <p align="center">
-  <img src="docs/assets/screenshot.png" alt="The Baton terminal app: the lead's conversation, worker panes with live tool calls, and the inbox" width="100%">
+  <img src="docs/assets/screenshot.png" alt="The Baton terminal app mid-run: the lead's conversation on top, four worker cards with todo checklists, a highlighted diff, code blocks and context gauges, and the message bus" width="100%">
 </p>
+
+<table>
+<tr>
+<td width="50%"><img src="docs/assets/media/tui-inbox.png" alt="The inbox over the running team: claude-1 asks which approach to take for the theme tokens, with numbered options and a description for each"><br><sub>A question from an agent, answered in the inbox (<kbd>ctrl</kbd>+<kbd>a</kbd>).</sub></td>
+<td width="50%"><img src="docs/assets/media/tui-zoom.png" alt="A zoomed worker: its todo list, tool calls folded to one line, a syntax-highlighted code block, and the review and merge notes"><br><sub>Zoom into one agent: todos, folded tool calls, highlighted code.</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/assets/media/tui-composer.png" alt="The composer's @file popup: fuzzy matches for login across the project's files"><br><sub>Fuzzy <code>@file</code> mentions in the composer.</sub></td>
+<td width="50%"><img src="docs/assets/media/tui-timeline.png" alt="The team timeline: one lane per agent with tool calls, approvals, messages and merges over time"><br><sub>The team timeline (<kbd>alt</kbd>+<kbd>l</kbd>).</sub></td>
+</tr>
+</table>
 
 - **Inbox** (<kbd>ctrl</kbd>+<kbd>a</kbd>): approvals, questions, plans to confirm, stuck agents and
   conflicts in one list. <kbd>ctrl</kbd>+<kbd>y</kbd> approves the oldest.
@@ -158,6 +169,9 @@ The full tour: [how Baton works](docs/concepts.md) and [workspaces & reviews](do
 
 ### Running a team
 
+- **Team views:** a timeline with one lane per agent (<kbd>alt</kbd>+<kbd>l</kbd>), the bus as
+  conversations (<kbd>alt</kbd>+<kbd>c</kbd>) and a conflict radar of who touches which files
+  (<kbd>alt</kbd>+<kbd>r</kbd>).
 - **Review loops:** a reviewer checks the work and sends notes back until it approves.
 - **Polls:** `/ask-all` asks every worker the same question and shows the answers side by side.
 - **Templates, schedules and forecasts:** save a team with `/team save`, run commands on a schedule
@@ -165,6 +179,10 @@ The full tour: [how Baton works](docs/concepts.md) and [workspaces & reviews](do
 - **Reports:** `baton export <run> --format html` writes one shareable page with a timeline per agent.
 
 More in [running a team](docs/orchestration.md).
+
+<p align="center">
+  <img src="docs/assets/media/tui-radar.png" alt="The conflict radar: the files each agent edited or claimed, with overlaps marked" width="100%">
+</p>
 
 Each feature has its own switch: `baton features notes on`, or `/settings` → Team features. More in
 [roles, skills & notes](docs/roles.md).
@@ -186,6 +204,13 @@ Each feature has its own switch: `baton features notes on`, or `/settings` → T
   and `baton gc` removes worktrees that ended runs left with nothing unmerged.
 
 ### Beyond the terminal
+
+<table>
+<tr>
+<td width="66%"><img src="docs/assets/media/web-desktop.png" alt="The web view in a desktop browser: the inbox with claude-1's question card, options to pick and a send button"></td>
+<td width="34%"><img src="docs/assets/media/web-phone.png" alt="The web view on a phone: a working agent's conversation, with a message typed and the steer or queue delivery toggle"></td>
+</tr>
+</table>
 
 - **Scripts and CI:** `baton run "update the changelog" --approve all --json`.
 - **GitHub:** `baton issue 42` starts from an issue; `baton pr` (or `/pr`) opens a draft pull request

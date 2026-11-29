@@ -162,3 +162,10 @@ test("highlight caches are keyed by a hash and bounded in bytes", () => {
   expect(y[0]?.map((s) => s.text).join("")).toBe("x = '1'#a")
   expect(first).toBeDefined()
 })
+
+test("markdown and diff keep their plain text (a README.md diff line is not blank)", () => {
+  const text = (code: string, lang: string) => highlightCode(code, lang, t)?.map((l) => l.map((s) => s.text).join(""))
+  expect(text("the fastest way", "md")).toEqual(["the fastest way"])
+  expect(text("- see `a` and **b** here\nplain", "md")).toEqual(["- see `a` and **b** here", "plain"])
+  expect(text(" context\n-old", "diff")).toEqual([" context", "-old"])
+})

@@ -121,6 +121,8 @@ export interface AgentView extends AgentInfo {
   planEntries?: { content: string; status: "pending" | "in_progress" | "completed"; priority?: "high" | "medium" | "low" }[]
   /** Timestamp of the agent's latest event (for stall detection / "last active"). */
   lastEventAt?: number
+  /** Conflict prevention paused it: it waits for `agentId`'s overlapping change (`lines`: "a.ts 10-14"). */
+  waitingOn?: { agentId: string; files: string[]; lines?: string; since: number }
   /** Watchdog flag (stalled / looping). */
   attention?: { reason: "stalled" | "looping" | "scope"; detail?: string; ts: number }
   lastActivity?: string

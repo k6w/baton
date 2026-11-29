@@ -506,6 +506,9 @@ export async function startSession(
     resumeId() {
       return tr.sessionId ?? cfg.resumeId
     },
+    pids() {
+      return proc?.pid ? [proc.pid] : []
+    },
     async close() {
       if (closing || exited) return exitedD.promise
       closing = true

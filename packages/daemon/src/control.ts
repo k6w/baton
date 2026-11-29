@@ -18,6 +18,7 @@ import {
   ipcPath,
   JsonRpcError,
   JsonRpcPeer,
+  killProcessTree,
   matchesType,
   newId,
   REQUIRED_PARAMS,
@@ -28,6 +29,7 @@ import { handleInput } from "./input.ts"
 import { formatPoll, pollTeam } from "./poll.ts"
 import { listRecipes } from "./recipes.ts"
 import { ensureRemote, qrLines, remoteDevices, remotePairing, renameDevice, revokeRemote, stopRemote } from "./remote.ts"
+import { sleepNow } from "./resources.ts"
 import type { Runtime } from "./runtime.ts"
 import { getScorecards, pickForTask } from "./scores.ts"
 import { detachHolds, forkRun, handBack, takeOver } from "./takeover.ts"
@@ -172,6 +174,20 @@ export function startControlServer(
       await rt.kill(p.agentId)
       return { ok: true }
     },
+    "agent.sleep": (p) => sleepNow(rt, p.agentId),
+    "process.kill": async (p) => {
+      if (!rt.agents.has(p.agentId)) throw new Error(`no agent ${p.agentId}`)
+      const pid = Number(p.pid)
+      if (!(pid > 0)) throw new Error("pid must be a positive number")
+      const { name } = await rt.resources.helper(p.agentId, pid)
+      await killProcessTree(pid, "SIGTERM")
+      rt.emit(
+        { type: "log", data: { level: "info", message: `ended ${name} (pid ${pid}) in ${rt.agents.get(p.agentId)?.info.name}'s process tree` } },
+        p.agentId,
+      )
+      return { ok: true, name }
+    },
+    "resources.snapshot": (p) => rt.resources.snapshot(!!p?.watch),
     "agent.rename": (p) => {
       rt.rename(p.agentId, p.name, p.label)
       return { ok: true }

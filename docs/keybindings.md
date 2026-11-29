@@ -91,6 +91,7 @@ The `?` overlay lists your current bindings and flags any conflicts.
 | `timeline.open` (team timeline) | `alt+l` (`/timeline`) | global |
 | `talk.open` (conversations between agents) | `alt+c` (`/talk [agent]`); `b` on a card opens that agent's | global, grid |
 | `radar.open` (conflict radar) | `alt+r` (`/radar`) | global |
+| `mem.open` (memory per agent) | `alt+m` (`/mem`) | global |
 | `pane.takeover` (take the wheel of the focused worker) | `shift+t` (`/takeover <agent>`) | grid |
 | `digest.open` (while you were away, last 30 min) | (unbound; `/away [minutes]`) | global |
 
@@ -101,6 +102,7 @@ In the task plan: `a` approve / `x` reject a proposed plan.
 In the timeline: ←/→ scrub (shift: 8 columns), ↑/↓ lane, `+`/`-` zoom, `home`/`end` start / now, Enter opens the replay at that moment.
 In conversations: ↑/↓ conversation, PgUp/PgDn scroll, `r` write into the thread as you (sent to both agents).
 In the conflict radar: ↑/↓ file, Enter fold a folder, `s` sync the agents on it, `m` message them about it.
+In the memory view: ↑/↓ agent or process, `s` put the agent to sleep now, `k` end the selected helper process (asks first; never the agent's own CLI), `x` stop the agent (asks first), `r` refresh.
 Taking the wheel: the worker's own CLI (`claude --resume`, `codex resume`, `opencode --session`) runs in its worktree inside Baton; every key goes to it, ctrl+c included. ctrl+] (or quitting the CLI) hands it back, and Baton resumes the same session. With `ui.takeover = "attach"` the CLI gets the whole terminal instead.
 In a replay: `f` forks the team at that moment (`/fork <event#> [agents…]` from the live run).
 "While you were away": coming back to the terminal (or out of focus mode) after `ui.digest_after_s` (300 s; 0 = never) shows what happened, and number keys jump to it.

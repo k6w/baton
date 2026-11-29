@@ -36,7 +36,8 @@ worktree, claims and name are kept; the next message or task wakes it with its c
 **"low memory: … GB free" when a worker starts**
 Free RAM is below `resources.min_free_gib` (1.5 GiB). Wait for workers to finish or stop idle ones,
 then spawn again. `baton doctor` shows free RAM against the limit; `resources.min_free_gib = 0` turns
-the check off.
+the check off. `/mem` (alt+m) shows which agents and which of their processes (MCP servers, dev
+servers, browsers) use the memory: `s` puts one to sleep, `k` ends a helper process.
 
 **Agents keep asking for permission**
 Raise the autonomy dial (`shift+tab`: normal → auto → yolo), or allow specific actions:

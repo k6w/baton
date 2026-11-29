@@ -1,0 +1,35 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`memory view: per-agent totals, sparkline, top processes, machine free/total 1`] = `
+"                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+  ╭─ Memory ───────────────────────────────────────────────────────────────────────────────────────────────╮  
+  │ machine 5.0 GB free of 14 GB  ·  baton 2.3 GB (daemon 120 MB)  ·  new agents wait below 1.5 GB         │  
+  │                                                                                                        │  
+  │ ▸ codex-1   1.9 GB          ▅▇█  busy  5 processes                                                     │  
+  │     msedge  900 MB  pid 4410                                                                           │  
+  │     codex   500 MB  pid 4400  agent CLI                                                                │  
+  │     node    300 MB  pid 4402                                                                           │  
+  │     python  150 MB  pid 4404                                                                           │  
+  │   claude-2  300 MB            █  ready                                                                 │  
+  │     claude  300 MB  pid 5500  agent CLI                                                                │  
+  │   sleepy         —               sleeping                                                              │  
+  │                                                                                                        │  
+  ╰──────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯  
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+                                                                                                              
+"
+`;

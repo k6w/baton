@@ -126,6 +126,8 @@ export function webClient(mdToHtml, lib) {
     sugg: null,
     menu: false,
     announced: 0,
+    /** The Memory panel's numbers (GET /api/memory, every 10 s while the run details show). */
+    mem: null,
   }
   const COLORS = {
     claude: "#e08a63",
@@ -171,6 +173,16 @@ export function webClient(mdToHtml, lib) {
   const stamp = (ts) => `<time data-ago="${ts}" title="${esc(new Date(ts).toLocaleString())}"></time>`
   const since = (ts, cls) => `<span${cls ? ` class="${cls}"` : ""} data-since="${ts}"></span>`
   const money = (n) => (n >= 100 ? `$${n.toFixed(0)}` : n >= 0.01 ? `$${n.toFixed(2)}` : n > 0 ? "<$0.01" : "$0")
+  const mb = (n) =>
+    n >= 10 * 1024 ** 3
+      ? `${(n / 1024 ** 3).toFixed(0)} GB`
+      : n >= 1024 ** 3
+        ? `${(n / 1024 ** 3).toFixed(1)} GB`
+        : `${Math.max(n > 0 ? 1 : 0, Math.round(n / 1024 ** 2))} MB`
+  const spark = (h) => {
+    const max = Math.max(0, ...h)
+    return h.map((v) => (max > 0 ? "▁▂▃▄▅▆▇█"[Math.min(7, Math.round((v / max) * 7))] : " ")).join("")
+  }
   const count = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n || 0))
   const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`
   /** "~12m" left: the forecast's ETA, counted from when the view was built. */
@@ -1260,9 +1272,66 @@ export function webClient(mdToHtml, lib) {
             )
             .join("") +
           "</div>"
-        : "")
+        : "") +
+      memorySection()
     )
   }
+  /** Memory: machine free / total, Baton's total, RAM per agent with its biggest processes; Sleep for idle workers. */
+  function memorySection() {
+    const m = S.mem
+    if (!m) return ""
+    const tone = m.pressure === "critical" ? "minus" : m.pressure === "low" ? "warn" : ""
+    return (
+      '<div class="insp-s mem"><h4>' +
+      icon("activity", "xs") +
+      ' Memory</h4><dl class="kv num"><dt>Free</dt><dd class="' +
+      tone +
+      '">' +
+      mb(m.free) +
+      " of " +
+      mb(m.total) +
+      "</dd><dt>Baton</dt><dd>" +
+      mb(m.baton) +
+      "</dd></dl>" +
+      (m.pressure !== "ok"
+        ? `<div class="dim" style="font-size:12px;margin-top:8px">${m.pressure === "critical" ? "Below resources.min_free_gib: new agents wait." : "Running low: sleep idle agents or stop some."}</div>`
+        : "") +
+      m.agents
+        .map(
+          (a) =>
+            '<div class="mem-a"><div class="mem-h"><span class="led ' +
+            esc(a.status) +
+            '"></span><b>' +
+            esc(a.name) +
+            '</b><span class="mem-sp" aria-hidden="true">' +
+            esc(spark(a.history)) +
+            '</span><span class="num">' +
+            (a.rss ? mb(a.rss) : "—") +
+            "</span>" +
+            (a.sleepable ? `<button class="btn sm ghost" type="button" data-sleep="${esc(a.id)}">Sleep</button>` : "") +
+            "</div>" +
+            (a.top.length ? `<small class="dim num">${a.top.map((p) => `${esc(p.name)} ${mb(p.rss)}`).join(" · ")}</small>` : "") +
+            "</div>",
+        )
+        .join("") +
+      "</div>"
+    )
+  }
+  function pollMemory() {
+    const r = S.route
+    if (doc.visibilityState !== "visible" || r.name === "agent" || r.name === "lead" || !S.view) return
+    const insp = $("insp")
+    if (!insp || insp.offsetParent === null) return
+    api("/api/memory").then(
+      (m) => {
+        S.mem = m
+        setHTML($("insp"), inspector())
+      },
+      () => {},
+    )
+  }
+  setInterval(pollMemory, 10_000)
+  setTimeout(pollMemory, 1500)
   function agentDetails(a) {
     const row = (k, v) => (v == null || v === "" ? "" : `<dt>${k}</dt><dd title="${esc(v)}">${esc(v)}</dd>`)
     return (
@@ -1897,6 +1966,10 @@ export function webClient(mdToHtml, lib) {
     if (d.qsend) return sendAnswers(d.qsend, d.qagent)
     if (d.qdecline) return postAnswer(d.qdecline, d.qagent, { decline: true }, "Question declined")
     if (d.kill) return stopAgent(d.kill)
+    if (d.sleep)
+      return act("/api/sleep", { agentId: d.sleep }, (r) => (r.ok ? "Asleep: wakes on the next message" : `Can't sleep: ${r.reason || "not now"}`)).then(
+        pollMemory,
+      )
     if (d.cmd !== undefined) {
       if (d.cmd) $("text").value = d.cmd
       S.menu = false

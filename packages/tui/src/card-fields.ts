@@ -4,10 +4,11 @@
  * `renderTemplate`. Pure functions: AgentCard only calls them.
  */
 import { formatCost, type RunState } from "@batonsh/kernel"
-import type { AgentView } from "@batonsh/protocol"
+import type { AgentView, ResourcesSnapshot } from "@batonsh/protocol"
 import type { ResolvedTheme } from "@batonsh/themes"
 import { renderTemplate } from "./components/StatusBar.tsx"
 import { type Line, type Seg, todoSubtitle } from "./lines.ts"
+import { fmtMem } from "./memory.ts"
 import { contextPct } from "./models.ts"
 import { ctxBar, formatElapsed } from "./status-line.ts"
 
@@ -26,13 +27,15 @@ export const CARD_FIELDS = [
   "branch",
   "elapsed",
   "files",
+  "mem",
 ] as const
 
 /** Fields the identity lines in lines.ts already draw; the rest come from `cardFieldLines`. */
 const BUILTIN_FIELDS = new Set(["adapter", "version", "model", "dir", "approval", "role", "session"])
 
 /** Values for the new card fields and the card templates, as plain text (undefined = nothing to show). */
-export function cardValues(a: AgentView, run: RunState, now: number): Record<string, string | undefined> {
+export function cardValues(a: AgentView, run: RunState, now: number, mem?: ResourcesSnapshot): Record<string, string | undefined> {
+  const m = mem?.agents.find((x) => x.agentId === a.agentId)
   const ws = run.workspaces.get(a.agentId)
   const ctx = contextPct(a)
   const todo = todoSubtitle(a.planEntries)
@@ -51,12 +54,13 @@ export function cardValues(a: AgentView, run: RunState, now: number): Record<str
     elapsed: a.startedAt ? formatElapsed(now - a.startedAt) : undefined,
     files: ws?.files.length ? `${ws.files.length} file${ws.files.length === 1 ? "" : "s"} +${ws.added} −${ws.removed}` : undefined,
     progress: a.progress !== undefined ? `${Math.round(a.progress * 100)}%` : undefined,
+    mem: m && !m.noProcess ? `${fmtMem(m.rss)}${m.count > 1 ? ` · ${m.count} procs` : ""}` : undefined,
   }
 }
 
-/** Lines for the card fields lines.ts doesn't know (context, cost, todo, branch, elapsed, files). */
-export function cardFieldLines(a: AgentView, run: RunState, now: number, fields: readonly string[], t: ResolvedTheme): Line[] {
-  const v = cardValues(a, run, now)
+/** Lines for the card fields lines.ts doesn't know (context, cost, todo, branch, elapsed, files, mem). */
+export function cardFieldLines(a: AgentView, run: RunState, now: number, fields: readonly string[], t: ResolvedTheme, mem?: ResourcesSnapshot): Line[] {
+  const v = cardValues(a, run, now, mem)
   const out: Line[] = []
   for (const f of fields) {
     if (BUILTIN_FIELDS.has(f)) continue
@@ -73,9 +77,16 @@ export function cardFieldLines(a: AgentView, run: RunState, now: number, fields:
 }
 
 /** A card template ("{name} · {model} · {ctx}") as segments; empty when every variable is empty. */
-export function cardTemplate(fmt: string, a: AgentView, run: RunState, now: number, t: ResolvedTheme, opts: { glyph?: string; bold?: string[] } = {}): Seg[] {
+export function cardTemplate(
+  fmt: string,
+  a: AgentView,
+  run: RunState,
+  now: number,
+  t: ResolvedTheme,
+  opts: { glyph?: string; bold?: string[]; mem?: ResourcesSnapshot } = {},
+): Seg[] {
   if (!fmt.trim()) return []
-  const v = cardValues(a, run, now)
+  const v = cardValues(a, run, now, opts.mem)
   const ctx = contextPct(a)
   const vars: Record<string, Seg | undefined> = {}
   for (const [k, val] of Object.entries(v)) if (val) vars[k] = { text: val, fg: t.textMuted }

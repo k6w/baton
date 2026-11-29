@@ -286,7 +286,7 @@ max_columns = 4
 show_bus = true
 show_thoughts = false
 markdown = true                   # render agents' Markdown (bold, lists, tables, code); false = raw text
-card_fields = ["adapter", "version", "model", "dir", "approval"]   # before output (+ role session context cost todo branch elapsed files)
+card_fields = ["adapter", "version", "model", "dir", "approval"]   # before output (+ role session context cost todo branch elapsed files mem)
 card_header = ""                  # card title as a format string, e.g. "{name} · {model}"; empty = name and role
 card_status = ""                  # an extra line at the bottom of each card, e.g. "{context} · {cost} · {elapsed}"
 status_left = "{trust} {focus} {dot} {running}/{total} {noun} running · {calls} calls · {msgs} msgs  {attention}"
@@ -323,6 +323,7 @@ mcp_port = 0                      # 0 = random free port on 127.0.0.1
 | `{vim}` | `NORMAL` / `INSERT` when vim mode is on |
 | `{queue}` | messages waiting for a busy agent, `◌ 2 queued` |
 | `{custom}` | the first line your `status_command` printed |
+| `{mem}` | RAM Baton uses: the daemon plus every agent's process tree, `mem 2.3 GB` (amber / red as free memory runs low) |
 
 Variables with no value are dropped, along with any separator left dangling. Context % is what the agent
 reports; when it reports nothing, `{ctx}` shows nothing.

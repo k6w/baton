@@ -381,6 +381,12 @@ kbd { font: 500 11px/1 var(--mono); color: var(--fg-muted); padding: 3px 5px; bo
 /* ── inspector ── */
 .insp-s { padding: 16px; box-shadow: inset 0 -1px 0 var(--border); }
 .insp-s h4 { margin: 0 0 12px; font-size: 12px; font-weight: 600; color: var(--fg-muted); display: flex; align-items: center; gap: 8px; }
+.mem-a { margin-top: 10px; font-size: 12.5px; }
+.mem-h { display: flex; align-items: center; gap: 8px; }
+.mem-h b { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mem-sp { color: var(--fg-muted); letter-spacing: -1px; font-size: 11px; }
+.mem-a small { display: block; margin: 3px 0 0 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kv dd.warn { color: var(--caution); } .kv dd.minus { color: var(--negative); }
 .kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px 14px; font-size: 12.5px; margin: 0; }
 .kv dt { color: var(--fg-muted); } .kv dd { margin: 0; text-align: right; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .insp .acts { display: flex; gap: 6px; margin-top: 14px; flex-wrap: wrap; }

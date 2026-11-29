@@ -256,6 +256,8 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
   }
 
   const base = baseOptions(cfg, binary)
+  /** The CLI's pid (the memory view walks its tree). */
+  let cliPid: number | undefined
   const q: Query = query({
     prompt: input,
     options: {
@@ -265,6 +267,9 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
       hooks: { ...(base.hooks ?? {}), PreToolUse: [...(base.hooks?.PreToolUse ?? []), { matcher: "Write|Edit|MultiEdit", hooks: [snapshotHook] }] },
       // kills the CLI's whole process tree (shells, dev servers, stdio MCP servers) on stop
       spawnClaudeCodeProcess: treeSpawner({
+        onSpawn: (pid) => {
+          cliPid = pid
+        },
         stderr: (data) => {
           // the SDK keeps no stderr tail for a custom spawner; keep one for start failures
           stderrTail = (stderrTail + data).slice(-STDERR_TAIL)
@@ -381,6 +386,9 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
     },
     resumeId() {
       return tr.sessionId ?? cfg.resumeId
+    },
+    pids() {
+      return cliPid && !dead ? [cliPid] : []
     },
     async close() {
       if (closing) return loop

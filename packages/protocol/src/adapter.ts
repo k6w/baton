@@ -119,6 +119,8 @@ export interface AgentSession {
   setApproval?(mode: ApprovalMode): Promise<void>
   /** Native id usable with SessionConfig.resumeId. */
   resumeId(): string | undefined
+  /** OS pids of the processes this session started (their descendants count too): the memory view. */
+  pids?(): number[]
   close(): Promise<void>
 }
 

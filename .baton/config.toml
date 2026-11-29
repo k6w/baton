@@ -1,0 +1,67 @@
+# Baton project config — https://github.com/k6w/baton
+# Layers: built-in defaults → ~/.config/baton/config.toml → this file → .baton/config.local.toml → env → flags.
+# Installed agents found at setup: claude 2.1.332, codex 0.172.0, opencode 1.18.32, opencode-acp 1.18.32, claude-cli 2.1.332, baton 0.1.0, a2a
+
+[project]
+name = "baton"
+
+[orchestrator]
+agent = "claude"        # any adapter or profile below
+# model = "sonnet"
+approval = "auto-edit"               # ask | auto-edit | auto | yolo
+mode = "orchestrator"                # playbook in .baton/playbooks/<mode>.md overrides the built-in one
+
+[defaults]
+worker = "codex"
+approval = "ask"
+
+[budget]
+# run_usd = 10
+# per_agent_usd = 3
+max_agents = 16
+
+[policy]
+preset = "balanced"                  # strict | balanced | yolo
+# [[policy.rules]]
+# kinds = ["execute"]
+# match = "^Bash\\((bun|npm) test"
+# action = "allow"
+
+# Team features: switch any of them off and the agents never hear of it (baton features, /features).
+[features]
+roles = true                         # tester, reviewer, debugger, … and .baton/roles (baton roles)
+skills = true                        # SKILL.md know-how workers load (.baton/skills, .claude/skills)
+acceptance = true                    # a worker's check (e.g. bun test) must pass before its work counts
+notes = true                         # agents keep facts about the project in .baton/notes.md
+
+[ui]
+theme = "baton"                      # ctrl+t to browse; "system" uses your terminal's colors
+layout = "grid"                      # grid | focus | swarm | wide
+icons = "auto"                       # auto (logos when the terminal supports images) | unicode | nerd | ascii
+border = "rounded"
+
+# House rules: Baton enforces these before a worker's result counts (and refuses merges that break the
+# commit / path rules). Commands run in the worker's worktree; the formatter's changes are kept.
+background = "terminal"
+[rules]
+format = "bunx biome check --write ."
+checks = ["bunx biome check .","bunx tsc --noEmit"]
+# commit_forbid = ["^Co-Authored-By:"]     # regexes no commit message may match
+# commit_require = []                       # regexes every worker commit must match
+# max_diff_lines = 2000
+# forbid_paths = ["bun.lock"]
+
+# Agent profiles: spawn with /spawn reviewer, or let the orchestrator use them.
+# [agents.reviewer]
+# adapter = "codex"
+# role = "reviewer"
+# approval = "auto-edit"
+
+# [roles.reviewer]
+# prompt = "Review diffs from other agents. Be specific; run the tests."
+
+# Verification commands detected for this project:
+#   test = "bun test"
+#   lint = "bun lint"
+#   build = "bun build"
+#   typecheck = "bun typecheck"

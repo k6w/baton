@@ -1,0 +1,6 @@
+run/
+state.db*
+worktrees/
+shots/
+attachments/
+config.local.toml

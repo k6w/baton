@@ -36,6 +36,39 @@ your project (working tree, your index untouched)
 6. **Cleanup.** When an agent is removed, its worktree and branch are deleted. Exception: if it still has unmerged work,
    it's kept and Baton tells you where it is (`workspace.cleanup = "merged"`).
 
+## House rules
+
+Rules that live only in a prompt get skipped: a worker forgets the full lint run, or adds a
+`Co-Authored-By:` trailer you don't want. `[rules]` in `.baton/config.toml` makes Baton enforce them itself:
+
+```toml
+[rules]
+format = "bunx biome check --write ."               # run in the worker's worktree first; its changes are kept
+checks = ["bunx biome check .", "bunx tsc --noEmit"] # must pass, on top of the task's acceptance check
+commit_forbid = ["^Co-Authored-By:"]                 # no commit message may match (any line)
+commit_require = []                                  # every commit the worker made must match
+max_diff_lines = 2000                                # optional cap on the change size
+forbid_paths = ["bun.lock"]                          # globs the worker must not change
+```
+
+- **When a worker finishes**, Baton runs `format` and then every check in its workspace (each shows as a
+  `House rules: …` tool call), and looks at the commits the worker created, the files it changed and the
+  size of its change. This happens before the acceptance check, so the check sees the formatted code.
+- **A failure sends the worker back** with the exact output, the offending commit (`commit 1a2b3c4d "feat: x":
+  matches forbidden /^Co-Authored-By:/`) or the forbidden file. It shares the acceptance check's budget: two
+  more tries. After that the lead gets a failed result saying `house rules failed: …`.
+- **Merges check again.** A worktree whose commits, paths or size break the rules, or whose task label would
+  put a forbidden pattern into Baton's own merge commit message, is refused with the reason. The lead's
+  `merge(force: true)` doesn't skip this: it asks you in the inbox, and only your yes lands it (for exactly the
+  state you were shown). A merge you start yourself (`/merge`, `m`) asks you the same way.
+- The worker's playbook gets a short **House rules** block listing them. Results carry `house rules ✓ …`,
+  shown as a `rules ✓` / `rules ✗` badge on the result in the TUI bus and the web view.
+- `format` and `checks` are shell commands, so a repository's values only apply after `baton trust`. The
+  commit and path rules only restrict, so they apply right away.
+- `baton init` proposes rules from what the project uses (Biome, Prettier, ESLint, `tsc`, `cargo fmt` /
+  clippy, Ruff, `go vet`) and trusts the commands it wrote itself.
+- The lead and read-only workers (reviewers, researchers) aren't checked: they don't change the project.
+
 ## In the TUI
 
 | | |

@@ -12,6 +12,7 @@ import {
   overlayBg,
   type RenderCtx,
   renderFeed,
+  rulesBadge,
   statusLine,
   todoSubtitle,
 } from "./lines.ts"
@@ -312,4 +313,17 @@ test("FeedRenderer.renderTail renders only as many of the newest items as the ro
   items.push({ kind: "note", id: "n50", text: "note 50", ts: 50 })
   r.renderTail(items, c, "k", 3)
   expect(r.rendered).toBe(1)
+})
+
+test("a result's house-rules line shows as a rules ✓/✗ badge on its bus row", () => {
+  expect(rulesBadge("result ok\ndone\nhouse rules ✓ format")).toBe("ok")
+  expect(rulesBadge("result failed\ndone\nhouse rules failed: check `x` exited 1")).toBe("failed")
+  expect(rulesBadge("result ok\nhouse rules are great")).toBeUndefined()
+  const req = { messageId: "1", from: "lead", to: "c1", kind: "chat", body: "fix it", ts: 0 }
+  const res = { messageId: "2", from: "c1", to: "lead", kind: "result", body: "result failed\nhouse rules failed: lint", ts: 1000 }
+  const row = busThreads([req, res])[0] as Extract<BusRow, { kind: "thread" }>
+  const line = busThreadLine(row, { theme: t, width: 80, who: (n: string) => ({ name: n, color: t.text }), clock: "relative", now: 2000, frame: "◐" })
+    .segs.map((x) => x.text)
+    .join("")
+  expect(line).toMatch(/c1→lead ✗ result failed rules ✗ \(1s\)$/)
 })

@@ -1,6 +1,6 @@
 /**
  * Project trust (like direnv). A repository's .baton/config.toml can carry settings that run
- * commands or widen permissions — plugins, agent commands/env, workspace setup/verify hooks,
+ * commands or widen permissions — plugins, agent commands/env, workspace setup/verify hooks, house-rule commands,
  * `cmd:` secrets, notification commands, yolo approvals, allow rules, provider endpoints.
  * Cloning a repo must not be enough to execute any of that: such entries only apply once the
  * user ran `baton trust` for their exact values (plugin files are pinned by content hash).
@@ -102,6 +102,8 @@ export function trustSurface(root: string, data: Record<string, unknown>): Trust
   }
   // a role's acceptance check is a shell command Baton runs on every finished task
   if (isObj(data.roles)) for (const [name, r] of Object.entries(data.roles)) if (isObj(r)) push(`roles.${name}.acceptance`, r.acceptance)
+  // house rules: the formatter and the checks are shell commands run on every finished task
+  if (isObj(data.rules)) for (const k of ["format", "checks"]) push(`rules.${k}`, data.rules[k])
   // skill folders outside the repo would feed your private files to agents as instructions
   if (isObj(data.skills) && data.skills.dirs !== undefined) {
     const dirs = data.skills.dirs

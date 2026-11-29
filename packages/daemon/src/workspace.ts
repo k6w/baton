@@ -110,7 +110,12 @@ export interface MergeOptions {
   /** Task label for the commit message ("baton: <agent> — <label>"). */
   label?: string
   /** Called inside the merge queue right after the refresh; a returned string blocks the merge with that detail. */
-  gate?: (ws: Workspace) => string | undefined
+  gate?: (ws: Workspace) => string | undefined | Promise<string | undefined>
+}
+
+/** The commit message a merge lands with. */
+export function mergeMessage(agentName: string, label?: string): string {
+  return `baton: ${agentName}${label ? ` — ${label}` : ""}`
 }
 
 export class WorkspaceManager {
@@ -378,7 +383,7 @@ export class WorkspaceManager {
       if (ws.mode !== "worktree" || !ws.base || !ws.snapshot || !ws.tree)
         return { status: "failed", files: [], detail: "agent works directly in the project (shared workspace) — nothing to merge" }
       if (ws.files.length === 0) return { status: "empty", files: [] }
-      const blocked = opts.gate?.(ws)
+      const blocked = await opts.gate?.(ws)
       if (blocked) return { status: "failed", files: ws.files, detail: blocked }
       // exactly this tree is what gets verified and merged
       const tree = ws.tree
@@ -391,7 +396,7 @@ export class WorkspaceManager {
       }
       const wtRoot = ws.root ?? ws.path
       const { top } = await this.location()
-      const message = `baton: ${ws.agentName}${opts.label ? ` — ${opts.label}` : ""}`
+      const message = mergeMessage(ws.agentName, opts.label)
       // the agent's full tree (its base included) — what gets merged three-way into the project
       const work = await commitTree(ws.path, tree, [ws.base], `baton snapshot ${ws.agentName}`)
       // the branch gets only the files the agent changed (the uncommitted files it started with stay off

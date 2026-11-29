@@ -168,6 +168,12 @@ export const EventSchemas = {
   "agent.attention": z.object({ reason: z.enum(["stalled", "looping", "scope", "clear"]), detail: z.string().optional() }),
   "agent.exited": z.object({ code: z.number().nullable().optional(), reason: z.string().optional() }),
   "agent.session": z.object({ sessionId: z.string() }), // native resume id
+  /**
+   * "Where I am" saved for a respawn or a fresh session: written by the agent (checkpoint tool)
+   * or, `auto`, by Baton from what it saw (todo list, last message, files). The full text lives in
+   * the run state dir (.baton/run/checkpoints); this carries what the screen shows.
+   */
+  "agent.checkpoint": z.object({ note: z.string(), auto: z.boolean().optional(), reason: z.string().optional() }),
 
   // turns
   "turn.started": z.object({ turnId: z.string(), prompt: z.string().optional() }),

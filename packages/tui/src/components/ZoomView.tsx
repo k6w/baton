@@ -10,7 +10,7 @@ import { agentLook, whoFn } from "../agent-style.ts"
 import { copyText } from "../clipboard.ts"
 import { useUi } from "../context.ts"
 import { enableTreeSitter, highlightVersion } from "../highlight.ts"
-import { contextGauge, FeedRenderer, identityLines, type Line, type Seg, statusLine } from "../lines.ts"
+import { checkpointSegs, contextGauge, FeedRenderer, identityLines, type Line, type Seg, statusLine } from "../lines.ts"
 import { contextPct } from "../models.ts"
 import { Frame, innerSize } from "../ui/Frame.tsx"
 import { segs, toStyled } from "../ui/styled.ts"
@@ -154,6 +154,7 @@ export function ZoomView(props: { agentId: string; width: number; height: number
       ...(a.usage.contextTokens !== undefined || a.usage.contextPct !== undefined
         ? [{ text: " · ", fg: t.textSubtle }, ...contextGauge(contextPct(a), t)]
         : []),
+      ...(a.checkpoint ? [{ text: " · ", fg: t.textSubtle }, ...checkpointSegs(a.checkpoint, ui.now(), t)] : []),
       { text: "  esc to close", fg: t.textSubtle },
     ]
   }

@@ -101,6 +101,8 @@ export interface AgentView extends AgentInfo {
   /** Watchdog flag (stalled / looping). */
   attention?: { reason: "stalled" | "looping" | "scope"; detail?: string; ts: number }
   lastActivity?: string
+  /** Its latest checkpoint ("where I am"): when, whether Baton wrote it (auto), its first lines. */
+  checkpoint?: { at: number; auto?: boolean; note: string }
 }
 
 export interface PendingApproval {

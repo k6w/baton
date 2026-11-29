@@ -176,6 +176,7 @@ ports = 2                         # BATON_PORT_0..1 and PORT per worktree (block
 port_base = 4100
 review_loop = { max_rounds = 3 }  # review every writing worker until approved (enabled = false turns it off; docs/orchestration.md)
 background_nudge = true           # hold a result while the worker's background job still runs, and tell it once
+checkpoint_every_s = 300          # ask workers to save "where I am" every 5 min of busy time (0 = off; docs/workspaces.md)
 
 [rules]                           # house rules Baton enforces before a worker's result counts (docs/workspaces.md)
 # format = "bunx biome check --write ."        # formatter run in the worker's worktree first (changes kept)

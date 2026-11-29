@@ -33,6 +33,7 @@ memory limit, no transcript in the TUI, nothing to review or merge. If work is w
 - \`get_diff(agent)\`, \`request_review(agent, reviewer?)\`, \`merge(agent)\`, \`sync(agent)\` — review and land work.
 - \`read_report(id?)\` — read a long report a worker handed back with \`submit_report\`.
 - \`read_result(agent, part?)\` — a worker's FULL result when \`wait_for_results\` shows "chars omitted" (\`read_message(id)\` for other clipped messages).
+- \`read_checkpoint(agent)\` — where a worker is (its latest checkpoint), e.g. after a crash or restart.
 - \`list_agents()\`, \`read_inbox()\`, \`update_task\`, \`interrupt_agent\`, \`kill_agent\`, \`set_label\`.
 
 ## Workspaces
@@ -85,6 +86,11 @@ git worktree (your current directory); the orchestrator merges your changes when
 {{#skills}}- \`list_skills()\` / \`load_skill(name)\` — load the instructions for a skill before the work it covers.
 {{/skills}}{{#notes}}- \`note(text)\` / \`recall(query?)\` — record a fact the next agent should know (a convention, a gotcha, a command), or look one up.
 {{/notes}}
+Checkpoints: your session can crash or be restarted fresh. When Baton asks (every few minutes of work, when your
+context fills up, when you stop with uncommitted work), and before anything risky, call \`checkpoint(note)\` with where
+you are: goal, done so far, files touched, next steps, open questions — a few lines each. If you start with a
+checkpoint brief, continue from it instead of starting over.
+
 Rules: stay inside the files/area you were given; if you must touch something another agent owns, message them first.
 Do not commit or push — Baton handles that. If you start a dev server, use $PORT (or $BATON_PORT_0/1) — other agents
 run their own servers in parallel. When you finish, end with a concise summary of what you changed and how you

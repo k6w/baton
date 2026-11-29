@@ -11,6 +11,13 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
   view, Review diff in Changes, tap a line, Comment, Send to the agent. The message quotes each file:line with
   its lines. Sent comments stay as threads (`sent → claude-3`) and show **addressed?** once the worker changes
   those lines.
+**Worker checkpoints**
+- Workers save "where I am" with the `checkpoint(note)` bus tool; Baton asks every `workspace.checkpoint_every_s`
+  of busy time (default 300, 0 = off), when a turn ends with uncommitted work and when the context is nearly full,
+  and writes automatic ones (todo list, last message, files) for agents without MCP. A worker that comes back in a
+  fresh session (resume unsupported or failed) gets its checkpoint, worktree state and original task with its
+  first prompt. Cards show `ckpt 4m`; the lead has `read_checkpoint(agent)`.
+
 **Agent self-test**
 - `baton selftest [agent…]` shows which agent integrations still work after a CLI update: detect, a free
   session start, and with `--real` a small real task under a cost cap. It remembers the last good version

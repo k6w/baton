@@ -329,6 +329,8 @@ export async function resumeRun(rt: Runtime, runId: string): Promise<string[]> {
         role: info.role,
         approval: info.approval as never,
         resumeId: agent.session,
+        // a session that can't be resumed starts fresh with its checkpoint, worktree state and task
+        restore: { runId, agentId: oldId },
         adoptWorkspace: adopt ? { path: adopt.path, branch: adopt.branch, base: adopt.base } : undefined,
       })
       ids.set(oldId, a.agentId)

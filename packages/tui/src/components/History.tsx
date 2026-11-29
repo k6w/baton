@@ -127,6 +127,7 @@ export function HistoryOverlay(props: { onClose: () => void }) {
         segs: [
           { text: `${new Date(r.startedAt).toLocaleString()}`, fg: t.textMuted },
           { text: r.endedAt ? ` · ${formatDuration(r.endedAt - r.startedAt)}` : r.current ? " · running now" : "", fg: t.textMuted },
+          ...(r.unfinished ? [{ text: " · ◐ left with its lead up (enter resumes the conversation)", fg: t.accent }] : []),
           {
             text: ` · ${r.agents} agent${r.agents === 1 ? "" : "s"} (${clip((r.agentNames?.length ? r.agentNames : r.adapters).join(", "), 40)})`,
             fg: t.textMuted,
@@ -238,7 +239,7 @@ export function HistoryOverlay(props: { onClose: () => void }) {
         <ListView
           items={runs().map((r) => ({
             label: [
-              { text: r.current ? "● " : r.pinned ? "◆ " : "  ", fg: r.current ? ui.theme().success : ui.theme().accent },
+              { text: r.current ? "● " : r.pinned ? "◆ " : r.unfinished ? "◐ " : "  ", fg: r.current ? ui.theme().success : ui.theme().accent },
               { text: ago(r.startedAt, ui.now()).padEnd(12), fg: ui.theme().textMuted },
               { text: clip(r.name ?? r.title, 52), fg: ui.theme().text },
             ],

@@ -92,6 +92,7 @@ svg.i.sm { width: 14px; height: 14px; } svg.i.xs { width: 12px; height: 12px; st
 .conn { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--fg-faint); white-space: nowrap; }
 .project { margin: 0 12px 12px; padding: 10px 12px; border-radius: var(--r); background: var(--bg-raised); box-shadow: var(--shadow-1); }
 .project .pn { font-weight: 600; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.project .pt { color: var(--fg-muted); font-size: 12px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .project .pb { display: flex; align-items: center; gap: 6px; color: var(--fg-muted); font-size: 12px; margin-top: 2px; min-width: 0; }
 .project .pb span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .side-label { padding: 0 18px 6px; color: var(--fg-faint); font-size: 11.5px; font-weight: 550; }

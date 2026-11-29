@@ -15,7 +15,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { formatDuration, projectPaths } from "@batonsh/kernel"
+import { formatDuration, projectPaths, RunState } from "@batonsh/kernel"
 import { type BatonEvent, newId, runCapture } from "@batonsh/protocol"
 import type { AgentRuntime, Runtime } from "./runtime.ts"
 
@@ -273,6 +273,7 @@ export class Checkpoints {
    * checkpoint(s), its worktree's state and its original task.
    */
   async brief(a: AgentRuntime, from: { runId: string; agentId: string }): Promise<string> {
+    if (a.info.isOrchestrator) return conversationBrief(this.rt, from)
     const cps = this.latestFor(a, from)
     const task =
       originalTask(this.rt, from.runId, from.agentId) ?? (a.restoredFrom ? originalTask(this.rt, a.restoredFrom.runId, a.restoredFrom.agentId) : undefined)
@@ -287,6 +288,39 @@ export class Checkpoints {
     if (git) out.push(`## Your worktree now (${cwd})\n${git}`)
     return out.join("\n\n")
   }
+}
+
+/** How much of the earlier conversation a lead starting fresh gets (its latest part). */
+const BRIEF_CHARS = 12_000
+const BRIEF_MESSAGE_CHARS = 1500
+
+/**
+ * What a lead starting a fresh session (its own could not be resumed) gets ahead of its first
+ * prompt: the latest part of the conversation it had, as the screen showed it (including what
+ * that run had itself resumed).
+ */
+export function conversationBrief(rt: Runtime, from: { runId: string; agentId: string }): string {
+  const st = new RunState()
+  const spawned = rt.store.query({ runId: from.runId, agentId: from.agentId, types: ["agent.spawned"], limit: 1 })[0]
+  if (spawned) st.apply(spawned)
+  for (const e of rt.store.query({ runId: from.runId, agentId: from.agentId, last: 4000 })) st.apply(e)
+  const lines: string[] = []
+  let size = 0
+  const items = st.feed(from.agentId).items
+  for (let i = items.length - 1; i >= 0 && size < BRIEF_CHARS; i--) {
+    const it = items[i]!
+    let line: string | undefined
+    if (it.kind === "user" && it.text.trim()) line = `**${it.from && it.from !== "user" ? it.from : "User"}:** ${it.text.trim()}`
+    else if (it.kind === "message" && it.role === "assistant" && it.text.trim()) line = `**You:** ${it.text.trim()}`
+    if (!line) continue
+    if (line.length > BRIEF_MESSAGE_CHARS) line = `${line.slice(0, BRIEF_MESSAGE_CHARS)}… [cut]`
+    lines.unshift(line)
+    size += line.length
+  }
+  return [
+    "[baton] Your previous session ended and could not be resumed: this is a fresh session with no memory of it. Below is the latest part of the conversation you had with the user (and your team). Continue from where it stopped (don't start over): re-check the project state where it matters, then carry on.",
+    `## The conversation so far\n${lines.length ? lines.join("\n\n") : "(nothing recorded)"}`,
+  ].join("\n\n")
 }
 
 /** The first prompt an agent got in a run (its task). */

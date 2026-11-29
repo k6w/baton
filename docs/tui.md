@@ -114,6 +114,19 @@ History (<kbd>ctrl</kbd>+<kbd>r</kbd> from the grid, or `/resume`) lists the pro
 - `n` names a run, `P` pins it to the top;
 - Enter resumes it, `p` replays it, `e` / `h` / `E` export it.
 
+Every run has a **title**: the first sentence of its first task (slash commands and @mentions left out, about
+60 characters), which the lead can refine with `set_title` once it understands the task. A name you give
+with `n` wins over both. The title is shown in the history list, in the lead pane's frame, in the terminal
+tab (`baton · project · title`, with `ui.tab_title`), in the web view and in exports. A resumed run keeps the
+title of the run it continues, so typing "continue" doesn't rename it.
+
+Resuming a run brings the lead back with **its own conversation** (the agent's native session), not just the
+transcript on screen. If a lead is already up, it makes way for the resumed one (unless it is mid-turn: then it
+keeps going and gets a brief of the resumed conversation with its next message). If the lead's session can't
+be resumed (the agent CLI no longer has it), the lead pane says so, and the lead's next message carries a brief
+of the earlier conversation so it carries on instead of starting over. Runs marked ◐ were left with their lead
+up: plain `baton` continues the latest one.
+
 ## Built-in helpers
 
 - `/doctor` runs the `baton doctor` checks in a modal. Enter on a problem copies or runs its fix.

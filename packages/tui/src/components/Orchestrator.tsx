@@ -112,6 +112,11 @@ export function Orchestrator(props: OrchestratorProps) {
     const id = ui.run.orchestratorId
     return `${id}|${id ? (ui.run.agentVersions.get(id) ?? 0) : 0}`
   })
+  /** What this conversation is about (run.title). */
+  const runTitle = createMemo(() => {
+    ui.version()
+    return ui.run.title
+  })
   const orch = createMemo(() => {
     orchVer()
     const id = ui.run.orchestratorId
@@ -911,6 +916,8 @@ export function Orchestrator(props: OrchestratorProps) {
         logo={orch() ? agentLook(ui, orch()!).logo : undefined}
         title={[
           { text: "orchestrator", fg: ui.theme().text, bold: true },
+          // what this conversation is about (run.title)
+          ...(runTitle() && props.width > 40 ? [{ text: `  ${clip(runTitle(), Math.max(10, props.width - 44))}`, fg: ui.theme().textMuted }] : []),
           ...(props.selected ? [{ text: "  selected · z zoom · esc type", fg: ui.theme().textMuted }] : []),
         ]}
         right={headerRight()}

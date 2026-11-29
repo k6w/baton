@@ -19,6 +19,14 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
   for the rest; approvals show the full command (redacted, clipped with "…+N lines") and its folder, and the confirm
   page shows agent, reason, command and folder before Allow. One-tap links expire after 15 minutes, work once, and
   say "Already answered" when the request was answered elsewhere. See "Answer from a notification" in docs/remote.md.
+**Resume continues the conversation; run titles**
+- Reopening Baton in a project whose last run was left with its lead up continues that run (`baton --new` for a
+  fresh one), and resuming a run now always brings the lead back with that run's own session: before, a lead
+  that was already up (a second resume, or one you had typed to) kept its conversation while the old transcript
+  was only shown above it, so "continue" landed in a new chat. A lead whose session can't be resumed says so in
+  its pane and gets a brief of the earlier conversation. Every run gets a title from its first task (the lead can
+  refine it with `set_title`), shown in the history list, the lead pane, the terminal tab, the web view,
+  `baton history` and exports.
 **Diff comments to the worker**
 - Comment on lines of a worker's diff and send them all as one steering message: in the TUI diff view
   `c` on a line or a `shift+↑/↓` range, `C` sends (with an optional overall note), `r` resolves; in the web

@@ -81,7 +81,29 @@ default), `needs-you-or-finished`, or `off`. How you are notified (desktop, soun
 
 <kbd>ctrl</kbd>+<kbd>d</kbd> lists every worker's branch. In a diff, <kbd>[</kbd> / <kbd>]</kbd> move
 between hunks, <kbd>a</kbd> accepts a hunk and <kbd>x</kbd> rejects it: it is reverted in the worker's
-worktree and the worker is told. <kbd>c</kbd> comments on a line and <kbd>C</kbd> sends the comments.
+worktree and the worker is told.
+
+**Comments.** <kbd>j</kbd> / <kbd>k</kbd> (or ↑ / ↓) move the line cursor; <kbd>shift</kbd>+↑ / ↓ select a
+range in the same file. <kbd>c</kbd> writes a comment on the line or range; it shows under the line as
+*pending*. <kbd>C</kbd> asks for an optional overall note, then sends every pending comment to the worker as
+**one** message: steered into its current turn if it's working, otherwise its next prompt. The message is a
+compact review block:
+
+```
+Review of your changes (2 comments) — address each one, then reply with what you changed:
+
+src/app.ts:11-12
+  > + const b = 3
+  > + const c = 4
+  why two constants?
+
+Overall: then run the tests
+```
+
+Sent comments stay as threads on their line (`sent → claude-3`) until you resolve them with <kbd>r</kbd> (on a
+pending one, <kbd>r</kbd> removes it). The diff reloads when the worker's worktree changes or its turn ends;
+a thread whose lines it changed is marked **addressed?**, and one whose lines are gone moves to *earlier
+comments* at the end. Comments are kept per worker while the TUI runs, so closing the diff doesn't lose them.
 More in [workspaces & reviews](workspaces.md).
 
 ## Past runs

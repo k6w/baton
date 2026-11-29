@@ -4,6 +4,8 @@
  * The parts live in ./web: the look (styles.ts), the icons (icons.ts) and the behaviour
  * (client.ts, embedded with toString() like the Markdown renderer).
  */
+
+import { formatReviewBlock, reviewAddressed, reviewDiffLines, reviewHash, reviewLocation, reviewSelect } from "@batonsh/protocol"
 import { mdToHtml } from "./md-html.ts"
 import { webClient } from "./web/client.ts"
 import { expandPastes, fuzzyMatch, highlight, isLongPaste, pasteLabel } from "./web/compose.ts"
@@ -58,6 +60,6 @@ ${ICON_SPRITE}
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 <div class="sr" id="announce" role="status" aria-live="polite"></div>
 <div id="layer"></div>
-<script>(${webClient.toString()})(${mdToHtml.toString()}, { fuzzyMatch: ${fuzzyMatch.toString()}, highlight: ${highlight.toString()}, isLongPaste: ${isLongPaste.toString()}, pasteLabel: ${pasteLabel.toString()}, expandPastes: ${expandPastes.toString()} })</script>
+<script>(${webClient.toString()})(${mdToHtml.toString()}, { fuzzyMatch: ${fuzzyMatch.toString()}, highlight: ${highlight.toString()}, isLongPaste: ${isLongPaste.toString()}, pasteLabel: ${pasteLabel.toString()}, expandPastes: ${expandPastes.toString()}, reviewDiffLines: ${reviewDiffLines.toString()}, formatReviewBlock: ${formatReviewBlock.toString()}, reviewAddressed: ${reviewAddressed.toString()}, reviewLocation: ${reviewLocation.toString()}, reviewSelect: ${reviewSelect.toString()}, reviewHash: ${reviewHash.toString()} })</script>
 </body>
 </html>`

@@ -378,6 +378,18 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
         }
         // memory per agent (the page asks every 10 s while its Memory panel shows; that keeps sampling on)
         if (req.method === "GET" && path === "/api/memory") return json(memoryPanel(await rt.resources.snapshot(true), rt.orchestrator()?.info.agentId))
+        // one worker's unmerged diff, for commenting on its lines (read-only; capped for phones)
+        if (req.method === "GET" && path === "/api/diff") {
+          // like /diff: off when "diff" is taken out of [remote] commands
+          if (!rt.config.remote.commands.includes("diff")) return json({ error: 'showing diffs here is off ("diff" in [remote] commands)', refused: true }, 403)
+          const agentId = url.searchParams.get("agentId") ?? ""
+          if (!rt.agents.has(agentId) && !rt.state.workspaces.has(agentId)) return json({ error: "no such agent" }, 404)
+          const patch = await rt.collab.diff(agentId, [])
+          const MAX = 512 * 1024
+          if (patch.length <= MAX) return json({ patch })
+          const cut = patch.lastIndexOf("\ndiff --git ", MAX)
+          return json({ patch: patch.slice(0, cut > 0 ? cut + 1 : MAX), truncated: true })
+        }
         if (req.method !== "POST") return json({ error: "method not allowed" }, 405)
         const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
         switch (path) {

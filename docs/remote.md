@@ -27,7 +27,12 @@ and on a big screen:
   ETA; sleeping agents have their own status light; filter by working / needs you /
   idle / stopped. An agent's page has Message, Interrupt, Merge and Stop.
 - **Activity:** the plan with its progress, and what agents tell each other, newest first.
-- **Changes:** every worktree with unmerged work, its files and a Merge button.
+- **Changes:** every worktree with unmerged work, its files and a Merge button. **Review diff** opens the
+  worker's diff: tap a line (tap another in the same file for a range), **Comment**, and the comment shows
+  under the line as pending. **Send to <agent>** sends every pending comment, with an optional overall note,
+  as one message: steered into its current turn if it's working, else its next prompt (the same review block
+  as the TUI's `C`). Sent comments stay on their line as threads, are marked **addressed?** once the worker
+  changes those lines, and are kept on the device until you resolve them. Needs `diff` in `[remote] commands`.
 - **The autonomy switch** (normal · auto · YOLO · ask) and an input for tasks, `@agent` messages and `/commands`,
   with fuzzy suggestions as you type (`@` for agents and project files, `/` for commands). ↑ goes through earlier
   messages; the history and your unsent draft are kept per device. A long paste becomes a chip. While the agent

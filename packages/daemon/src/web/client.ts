@@ -109,6 +109,8 @@ export function webClient(mdToHtml, lib) {
         }
       })(),
     sent: store.get("sent") || [],
+    /** Diff review per agent (see rvState). */
+    rv: {},
     hist: -1,
     /** What you were typing before ↑ went into the history: ↓ past the newest brings it back. */
     draft: "",
@@ -1245,6 +1247,7 @@ export function webClient(mdToHtml, lib) {
           '">' +
           icon("merge", "sm") +
           " Merge changes</button>" +
+          `<button class="btn" type="button" data-rvopen="${esc(a.id)}">${icon("edit", "sm")} Review diff${rvCount(a.id)}</button>` +
           (title ? `<button class="btn" type="button" data-agent="${esc(a.id)}">Open ${esc(a.name)}</button>` : "") +
           '<button class="btn ghost" type="button" data-cmd="/review ' +
           esc(a.name) +
@@ -1252,6 +1255,197 @@ export function webClient(mdToHtml, lib) {
         : "")
     )
   }
+
+  // ── diff review: comment on a worker's lines, send them as one message ──
+  /** Per agent: its diff, the selected lines, and comments (pending until sent; kept on this device). */
+  function rvState(id) {
+    if (!S.rv[id]) S.rv[id] = { patch: null, lines: [], hash: "", key: "", loading: false, err: "", sel: null, comments: store.get("review")?.[id] || [] }
+    return S.rv[id]
+  }
+  /** " · 2 comments" on the Review button when there are comments for this agent. */
+  function rvCount(id) {
+    const n = (S.rv[id] ? S.rv[id].comments : store.get("review")?.[id] || []).length
+    return n ? ` · ${n}` : ""
+  }
+  function rvSave() {
+    const all = store.get("review") || {}
+    for (const id in S.rv) {
+      if (S.rv[id].comments.length) all[id] = S.rv[id].comments
+      else delete all[id]
+    }
+    store.set("review", all)
+  }
+  function rvLoad(id) {
+    const st = rvState(id)
+    if (st.loading) return
+    st.loading = true
+    api(`/api/diff?agentId=${encodeURIComponent(id)}`)
+      .then(
+        (r) => {
+          st.patch = r.patch || ""
+          st.truncated = !!r.truncated
+          st.lines = lib.reviewDiffLines(st.patch)
+          st.hash = lib.reviewHash(st.patch)
+          st.err = ""
+        },
+        (e) => {
+          st.err = e.message
+        },
+      )
+      .then(() => {
+        st.loading = false
+        render()
+      })
+  }
+  const rvAddressed = (st, c) => !!c.sentTo && !!c.base && st.patch != null && c.base !== st.hash && lib.reviewAddressed(c, st.lines)
+  function rvThread(id, st, c) {
+    const state = c.sentTo
+      ? `<span class="rv-to">Sent → ${esc(c.sentTo)}</span>${rvAddressed(st, c) ? '<span class="chip ok">addressed?</span>' : ""}`
+      : '<span class="dim">Pending</span>'
+    return (
+      `<div class="rv-c${c.sentTo ? " sent" : ""}">` +
+      (c.lines.length > 1 ? `<div class="rv-at">${esc(lib.reviewLocation(c))}</div>` : "") +
+      `<div class="rv-t">${esc(c.text)}</div><div class="rv-s">${state}<button class="btn sm ghost" type="button" data-rvr="${esc(c.id)}" data-rvid="${esc(id)}">${c.sentTo ? "Resolve" : "Remove"}</button></div></div>`
+    )
+  }
+  function diffView(id) {
+    const a = agentById(id)
+    if (!a)
+      return EMPTY(
+        "changes",
+        "No such agent",
+        "It may have finished and been cleaned up.",
+        `<button class="btn" type="button" data-go="changes">${icon("changes", "sm")} Changes</button>`,
+      )
+    const st = rvState(id)
+    const ws = a.workspace || { files: [], added: 0, removed: 0 }
+    // reload when the worker's worktree changes or its turn ends
+    const key = `${a.status}|${ws.added}/${ws.removed}/${(ws.files || []).map((f) => `${f.path}:${f.added}:${f.removed}`).join(",")}`
+    if (st.key !== key && !st.loading) {
+      st.key = key
+      rvLoad(id)
+    }
+    const pending = st.comments.filter((c) => !c.sentTo).length
+    const sent = st.comments.length - pending
+    const out = [
+      {
+        k: "rv-h",
+        h:
+          `<div class="rv-bar"><button class="btn sm ghost" type="button" data-go="changes" aria-label="Back to changes">${icon("changes", "xs")} Changes</button>` +
+          `<b>${esc(a.name)}</b><span class="dim num">${[pending ? plural(pending, "pending comment") : "", sent ? `${sent} sent` : ""].filter(Boolean).join(" · ")}</span>` +
+          `<button class="btn sm pri" type="button" data-rvsend="${esc(id)}"${pending ? "" : " disabled"}>Send to ${esc(a.name)}</button></div>`,
+      },
+    ]
+    if (st.err) out.push({ k: "rv-e", h: `<div class="alert err">${icon("alert", "sm")}<div>${esc(st.err)}</div></div>` })
+    if (st.patch == null) return out.concat([{ k: "rv-l", h: '<div class="dim">Loading the diff…</div>' }])
+    if (!st.lines.length && !st.comments.length) return out.concat([{ k: "rv-0", h: `<div class="dim">${esc(a.name)} has no unmerged changes.</div>` }])
+    if (st.truncated) out.push({ k: "rv-tr", h: '<div class="dim">The diff is long: showing its first part.</div>' })
+    const placed = new Set()
+    const sel = st.sel
+    const files = []
+    st.lines.forEach((l, i) => {
+      if (!files.length || files[files.length - 1].path !== l.path) files.push({ path: l.path, rows: [] })
+      files[files.length - 1].rows.push(i)
+    })
+    for (const f of files) {
+      const added = f.rows.filter((i) => st.lines[i].kind === "add").length
+      const removed = f.rows.filter((i) => st.lines[i].kind === "del").length
+      let h = `<div class="card rv-file"><div class="diff-h">${icon("edit", "xs")}<span class="path">${esc(f.path)}</span><span class="plus num">+${added}</span><span class="minus num">−${removed}</span></div><div class="rv-lines">`
+      for (const i of f.rows) {
+        const l = st.lines[i]
+        const on = sel && i >= sel.a && i <= sel.b
+        const cls = l.kind === "add" ? "a" : l.kind === "del" ? "d" : "c"
+        h += `<div class="rv-l ${cls}${on ? " sel" : ""}" data-rl="${i}" data-rvid="${esc(id)}" role="button" tabindex="0" aria-pressed="${on ? "true" : "false"}"><span class="n num">${l.n}</span><span class="s">${cls === "a" ? "+" : cls === "d" ? "−" : ""}</span><span class="t">${esc(l.text) || " "}</span></div>`
+        for (const c of st.comments) {
+          const q = c.lines[c.lines.length - 1]
+          if (placed.has(c.id) || c.path !== l.path || !q || q.kind !== l.kind || q.n !== l.n || q.text !== l.text) continue
+          placed.add(c.id)
+          h += rvThread(id, st, c)
+        }
+        if (sel && i === sel.b) {
+          const loc = lib.reviewLocation({ path: l.path, lines: st.lines.slice(sel.a, sel.b + 1) })
+          h += `<div class="rv-act"><button class="btn sm pri" type="button" data-rvc="${esc(id)}">${icon("edit", "xs")} Comment on ${esc(loc.split("/").pop())}</button><button class="btn sm ghost" type="button" data-rvx="${esc(id)}">Clear</button><span class="dim">tap another line for a range</span></div>`
+        }
+      }
+      out.push({ k: `rv-f:${f.path}`, h: `${h}</div></div>` })
+    }
+    const loose = st.comments.filter((c) => !placed.has(c.id))
+    if (loose.length)
+      out.push({
+        k: "rv-loose",
+        h: `<div class="card rv-file"><div class="diff-h"><span class="path">Earlier comments (their lines changed)</span></div>${loose.map((c) => `<div class="rv-at">${esc(lib.reviewLocation(c))}</div>${rvThread(id, st, c)}`).join("")}</div>`,
+      })
+    return out
+  }
+  function rvComment(id) {
+    const st = rvState(id)
+    const sel = st.sel
+    if (!sel) return
+    const lines = st.lines.slice(sel.a, sel.b + 1).map((l) => ({ kind: l.kind, n: l.n, text: l.text }))
+    const path = st.lines[sel.a].path
+    const loc = lib.reviewLocation({ path, lines })
+    dialog({
+      title: `Comment on ${esc(loc)}`,
+      body: `<pre class="rv-q">${esc(lines.map((l) => (l.kind === "add" ? "+ " : l.kind === "del" ? "− " : "  ") + l.text).join("\n"))}</pre>`,
+      input: "",
+      placeholder: "What should change here?",
+      ok: "Add comment",
+      done: (text) => {
+        if (!text) return
+        st.comments.push({ id: `rc${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, path, lines, text })
+        st.sel = null
+        rvSave()
+        render()
+      },
+    })
+  }
+  function rvSend(id) {
+    const st = rvState(id)
+    const a = agentById(id)
+    const pending = st.comments.filter((c) => !c.sentTo)
+    if (!a || !pending.length) return
+    dialog({
+      title: `Send ${plural(pending.length, "comment")} to ${esc(a.name)}`,
+      body: "They go as one message: into its current turn if it’s working, otherwise as its next task.",
+      label: "Overall note (optional)",
+      input: "",
+      placeholder: "e.g. then run the tests",
+      ok: `Send to ${a.name}`,
+      done: (note) => {
+        const text = `@${a.name}\n${lib.formatReviewBlock(pending, note)}`
+        act("/api/submit", { text, delivery: "steer" }, `Sent ${plural(pending.length, "comment")} to ${a.name}`).then((r) => {
+          if (!r) return
+          const ids = new Set(pending.map((c) => c.id))
+          const at = Date.now()
+          for (const c of st.comments)
+            if (ids.has(c.id)) {
+              c.sentTo = a.name
+              c.sentAt = at
+              c.base = st.hash
+            }
+          rvSave()
+          render()
+        })
+      },
+    })
+  }
+  function rvTap(el) {
+    const id = el.dataset.rvid
+    const st = rvState(id)
+    st.sel = lib.reviewSelect(st.lines, st.sel, Number(el.dataset.rl))
+    render()
+  }
+  doc.addEventListener("click", (e) => {
+    const el = e.target.closest("[data-rl]")
+    if (el) rvTap(el)
+  })
+  doc.addEventListener("keydown", (e) => {
+    const el = e.target?.closest?.("[data-rl]")
+    if (el && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault()
+      rvTap(el)
+    }
+  })
 
   // ── inspector ──
   function inspector() {
@@ -1570,6 +1764,7 @@ export function webClient(mdToHtml, lib) {
       agents: ["Agents", plural(v.agents.length, "agent")],
       activity: ["Activity", "The plan and what agents tell each other"],
       changes: ["Changes", "Work waiting in worktrees"],
+      diff: ["Review", "Tap a line to comment on it"],
     }
     const t = T[r.name] || ["", ""]
     return `${menu}<div class="titles"><h1><span>${t[0]}</span></h1><span class="sub">${esc(t[1])}</span></div><div class="acts">${mode}<button class="btn sm ghost" data-palette type="button" aria-label="Open command menu" aria-keyshortcuts="Control+K">${icon("cmd", "xs")} <kbd>Ctrl K</kbd></button></div>`
@@ -1586,7 +1781,7 @@ export function webClient(mdToHtml, lib) {
       ["changes", "changes", "Changes", c, " quiet"],
     ]
       .map((x) => {
-        const on = r === x[0] || (x[0] === "agents" && r === "agent")
+        const on = r === x[0] || (x[0] === "agents" && r === "agent") || (x[0] === "changes" && r === "diff")
         const label = x[3] ? `${x[2]}, ${x[3]} ${x[0] === "inbox" ? "waiting" : "to merge"}` : x[2]
         return `<button type="button" data-go="${x[0]}" class="${on ? "on" : ""}"${on ? ' aria-current="page"' : ""} aria-label="${label}">${icon(x[1])}<span>${x[2]}</span>${x[3] ? `<span class="dot num${x[4]}" aria-hidden="true">${x[3]}</span>` : ""}</button>`
       })
@@ -1633,6 +1828,7 @@ export function webClient(mdToHtml, lib) {
     else if (r.name === "agents") items = agentsView()
     else if (r.name === "activity") items = activityView()
     else if (r.name === "changes") items = changesView()
+    else if (r.name === "diff") items = diffView(r.id)
     else items = inboxView()
     const content = $("content")
     if (content.getAttribute("data-route") !== r.name + r.id) {
@@ -2009,6 +2205,19 @@ export function webClient(mdToHtml, lib) {
       return render()
     }
     if (d.merge) return merge(d.merge)
+    if (d.rvopen) return go("diff", d.rvopen)
+    if (d.rvc) return rvComment(d.rvc)
+    if (d.rvsend) return rvSend(d.rvsend)
+    if (d.rvx) {
+      rvState(d.rvx).sel = null
+      return render()
+    }
+    if (d.rvr) {
+      const st = rvState(d.rvid)
+      st.comments = st.comments.filter((c) => c.id !== d.rvr)
+      rvSave()
+      return render()
+    }
     if (d.int) return act("/api/interrupt", { agentId: d.int }, "Interrupted")
     if (d.cancel) {
       t.disabled = true

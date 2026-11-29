@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { EventStore, RunState } from "@batonsh/kernel"
+import { formatReviewBlock, reviewAddressed, reviewDiffLines, reviewHash, reviewLocation, reviewSelect } from "@batonsh/protocol"
+import { REMOTE_PAGE } from "./remote-page.ts"
 import { buildView, contextOf, describeTool, memoryPanel, parseRelay, planEntriesOf, shortenPaths, stripAnsi, webItem } from "./web-view.ts"
 
 // shapes taken from a real project's event log
@@ -259,4 +261,44 @@ test("memoryPanel: pressure, helpers without the agent's CLI, sleepable only for
   expect(p.agents.map((a) => a.sleepable)).toEqual([true, false, false])
   expect(memoryPanel({ at: 1, free: 1 * GIB, total: 14 * GIB, minFreeGib: 1.5, daemon: 0, baton: 0, agents: [] }).pressure).toBe("critical")
   expect(memoryPanel({ at: 1, free: 0, total: 14 * GIB, minFreeGib: 0, daemon: 0, baton: 0, agents: [] }).pressure).toBe("ok")
+})
+
+describe("diff review in the web view", () => {
+  const embed = <T>(fn: T): T => new Function(`return (${String(fn)})`)() as T
+  const PATCH =
+    "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,3 @@\n keep\n-old\n+new\n+more\ndiff --git a/b.ts b/b.ts\n--- /dev/null\n+++ b/b.ts\n@@ -0,0 +1 @@\n+b\n"
+
+  test("the review helpers run on their own in the page (no outside references)", () => {
+    const lines = embed(reviewDiffLines)(PATCH)
+    expect(lines).toEqual(reviewDiffLines(PATCH))
+    expect(lines.map((l) => `${l.path}:${l.kind}:${l.n}`)).toEqual(["a.ts:ctx:1", "a.ts:del:2", "a.ts:add:2", "a.ts:add:3", "b.ts:add:1"])
+    const c = { path: "a.ts", lines: lines.slice(2, 4), text: "one constant" }
+    expect(embed(formatReviewBlock)([c], "and a test")).toBe(formatReviewBlock([c], "and a test"))
+    expect(embed(reviewLocation)(c)).toBe("a.ts:2-3")
+    expect(embed(reviewAddressed)(c, lines)).toBe(false)
+    expect(embed(reviewHash)(PATCH)).toBe(reviewHash(PATCH))
+    expect(reviewHash(PATCH)).not.toBe(reviewHash(`${PATCH} `))
+    expect(embed(reviewSelect)(lines, null, 1)).toEqual({ a: 1, b: 1 })
+  })
+
+  test("tapping lines: select, extend within the file, start over in another, tap again to clear", () => {
+    const lines = reviewDiffLines(PATCH)
+    let sel = reviewSelect(lines, null, 3)
+    expect(sel).toEqual({ a: 3, b: 3 })
+    sel = reviewSelect(lines, sel, 1)
+    expect(sel).toEqual({ a: 1, b: 3 })
+    expect(reviewSelect(lines, sel, 4)).toEqual({ a: 4, b: 4 })
+    expect(reviewSelect(lines, { a: 2, b: 2 }, 2)).toBeNull()
+    expect(reviewSelect(lines, { a: 2, b: 2 }, 99)).toEqual({ a: 2, b: 2 })
+  })
+
+  test("the page wires it: the diff API, the review route, one steered message", () => {
+    expect(REMOTE_PAGE).toContain("/api/diff?agentId=")
+    expect(REMOTE_PAGE).toContain("data-rvopen")
+    expect(REMOTE_PAGE).toContain("data-rvsend")
+    expect(REMOTE_PAGE).toMatch(/delivery: "steer"/)
+    expect(REMOTE_PAGE).toContain(".rv-l.sel")
+    // fits a 360px phone: lines wrap instead of scrolling sideways
+    expect(REMOTE_PAGE).toMatch(/\.rv-l \.t \{[^}]*overflow-wrap: anywhere/)
+  })
 })

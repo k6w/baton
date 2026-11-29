@@ -1,10 +1,19 @@
 /** Workspace overlays: Changes (per-worker branches), Diff viewer, Task plan. */
 
 import type { WorkspaceView } from "@batonsh/kernel"
-import { type PatchHunk, splitPatch } from "@batonsh/protocol"
+import {
+  formatReviewBlock,
+  type PatchHunk,
+  type ReviewComment,
+  type ReviewQuote,
+  reviewAddressed,
+  reviewDiffLines,
+  reviewLocation,
+  splitPatch,
+} from "@batonsh/protocol"
 import type { InputRenderable, ScrollBoxRenderable } from "@opentui/core"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
-import { createEffect, createMemo, createResource, createSignal, Show } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, on, Show } from "solid-js"
 import { agentLook, whoFn } from "../agent-style.ts"
 import { useUi } from "../context.ts"
 import { keyString } from "../keymap.ts"
@@ -129,9 +138,11 @@ export function ChangesOverlay(props: { onClose: () => void }) {
 interface DiffRow {
   line: Line
   /** Commentable target (diff lines only). */
-  target?: { path: string; line: number; text: string }
+  target?: { path: string; kind: "add" | "del" | "ctx"; n: number; text: string }
   /** The hunk this row belongs to (for accept / reject). */
   hunk?: { path: string; index: number; lines: string[]; key: string }
+  /** Comment ids shown on this row (thread rows), for resolving. */
+  comments?: string[]
 }
 
 /** Display rows of one hunk: kind, text and line number (new side; old side for removals). */
@@ -168,10 +179,25 @@ function wordSegs(spans: WordSpan[], max: number, fg: string, bg: string | undef
   return out
 }
 
+/** Rows (indexes) of a selection from `anchor` to `cursor`: diff lines of the anchor's file only. */
+export function selectedRows(rows: readonly { target?: { path: string } }[], anchor: number | null, cursor: number): number[] {
+  const at = rows[cursor]?.target
+  if (anchor === null || anchor === cursor) return at ? [cursor] : []
+  const path = rows[anchor]?.target?.path ?? at?.path
+  const out: number[] = []
+  for (let i = Math.min(anchor, cursor); i <= Math.max(anchor, cursor); i++) if (rows[i]?.target && rows[i]?.target?.path === path) out.push(i)
+  return out
+}
+
+let commentSeq = 0
+
 /**
- * Diff review: cursor over the diff (j/k, [ ] by hunk), `c` comments on a line, `C` sends every
- * comment to the author agent as one request, `a` accepts the hunk under the cursor, `x` rejects
- * it (reverse-applied in the worker's worktree), `m` merges. Comments render inline under their line.
+ * Diff review: cursor over the diff (j/k, [ ] by hunk; shift+↑/↓ selects a range), `c` comments
+ * on the line or range, `C` sends every pending comment (plus an optional overall note) to the
+ * worker as one steering message, `r` resolves the comments on a line, `a` accepts the hunk
+ * under the cursor, `x` rejects it (reverse-applied in the worker's worktree), `m` merges.
+ * Comments render inline under their line and stay (per worker) until resolved: sent ones show
+ * who they went to, and "addressed?" once the worker's diff changes those lines.
  */
 export function DiffOverlay(props: { onClose: () => void }) {
   const ui = useUi()
@@ -180,26 +206,75 @@ export function DiffOverlay(props: { onClose: () => void }) {
   const name = agentId ? (ui.run.agents.get(agentId)?.name ?? "agent") : "agent"
   const [patch, { refetch }] = createResource(async () => (agentId && ui.client ? (await ui.client.call("workspace.diff", { agentId })).patch : ""))
   const [cursor, setCursor] = createSignal(0)
-  const [comments, setComments] = createSignal<{ path: string; line: number; snippet: string; text: string }[]>([])
+  const [anchor, setAnchor] = createSignal<number | null>(null)
+  const comments = () => (agentId ? (ui.reviewComments().get(agentId) ?? []) : [])
+  const setComments = (f: (cs: readonly ReviewComment[]) => readonly ReviewComment[]) => agentId && ui.setReviewComments(agentId, f)
+  const pending = () => comments().filter((c) => !c.sentTo)
   const [accepted, setAccepted] = createSignal<ReadonlySet<string>>(new Set())
-  const [editing, setEditing] = createSignal(false)
+  /** What the input line edits: a comment on these lines, or the overall note before sending. */
+  const [editing, setEditing] = createSignal<{ kind: "comment"; path: string; lines: ReviewQuote[] } | { kind: "note" } | null>(null)
   let busy = false
   let scroll: ScrollBoxRenderable | undefined
   let inputRef: InputRenderable | undefined
   const w = () => Math.max(40, dims().width - 4)
   const viewH = () => dims().height - 2 - 4
 
+  // the worker keeps working: reload the diff when its worktree's stats change or its turn ends
+  // (an edit that keeps the line counts only shows in the stats once the worker is done)
+  const wsKey = createMemo(() => {
+    ui.version()
+    const ws = agentId ? ui.run.workspaces.get(agentId) : undefined
+    const status = agentId ? (ui.run.agents.get(agentId)?.status ?? "") : ""
+    return ws ? `${status}|${ws.added}/${ws.removed}/${ws.files.map((f) => `${f.path}:${f.added}:${f.removed}`).join(",")}` : ""
+  })
+  createEffect(on(wsKey, () => void refetch(), { defer: true }))
+
+  /** The current diff's lines, for telling which sent comments the worker has since changed. */
+  const nowLines = createMemo(() => reviewDiffLines(patch.latest ?? ""))
+  const addressed = (c: ReviewComment) => !!c.sentTo && c.base !== undefined && c.base !== (patch.latest ?? "") && reviewAddressed(c, nowLines())
+
+  const threadRows = (cs: readonly ReviewComment[], indent: number, room: number, hunk?: DiffRow["hunk"]): DiffRow[] => {
+    const t = ui.theme()
+    const out: DiffRow[] = []
+    for (const c of cs) {
+      const range = c.lines.length > 1 ? `${reviewLocation(c).split(":").pop()} ` : ""
+      const state: Seg[] = !c.sentTo
+        ? [{ text: "  pending", fg: t.textMuted }]
+        : [{ text: `  sent → ${c.sentTo}`, fg: t.info }, ...(addressed(c) ? [{ text: " · addressed? r resolves", fg: t.success, bold: true }] : [])]
+      const head = `${" ".repeat(indent)}┃ ✎ ${range}`
+      const lines = c.text.split("\n")
+      lines.forEach((l, i) => {
+        out.push({
+          hunk,
+          comments: [c.id],
+          line: {
+            segs: [
+              { text: i === 0 ? head : `${" ".repeat(indent)}┃   `, fg: c.sentTo ? t.info : t.accent },
+              { text: clip(l, Math.max(8, room - width(head) - 40)), fg: t.text, bold: !c.sentTo },
+              ...(i === lines.length - 1 ? state : []),
+            ],
+          },
+        })
+      })
+    }
+    return out
+  }
+
   const rows = createMemo<DiffRow[]>((prev) => {
     const t = ui.theme()
-    // a reload after a reject keeps the old rows on screen until the new patch arrives
+    // a reload keeps the old rows on screen until the new patch arrives
     if (patch.loading) return prev?.some((r) => r.target) ? prev : [{ line: { segs: [{ text: "loading diff…", fg: t.textMuted }] } }]
     const p = patch()
-    if (!p?.trim()) return [{ line: { segs: [{ text: `${name} has no unmerged changes.`, fg: t.textMuted }] } }]
+    const all = comments()
+    if (!p?.trim() && !all.length) return [{ line: { segs: [{ text: `${name} has no unmerged changes.`, fg: t.textMuted }] } }]
     const out: DiffRow[] = []
     const width = w() - 4
     const strongAdd = mixHex(t.diffAddedBg, t.diffAdded, 0.3)
     const strongDel = mixHex(t.diffRemovedBg, t.diffRemoved, 0.3)
-    for (const f of splitPatch(p)) {
+    // each comment hangs under the last line it quotes, where that line still is
+    const last = (c: ReviewComment) => c.lines[c.lines.length - 1]
+    const placed = new Set<string>()
+    for (const f of splitPatch(p ?? "")) {
       const path = f.path ?? "?"
       const body = f.hunks.flatMap((h) => h.lines)
       const added = body.filter((l) => l[0] === "+").length
@@ -251,40 +326,56 @@ export function DiffOverlay(props: { onClose: () => void }) {
           out.push({
             hunk,
             line: { bg, segs: [{ text: `${ln} ${sign} `, fg: l.kind === "ctx" ? t.diffLineNumber : fg, bg }, ...text] },
-            target: { path, line: l.n, text: l.text },
+            target: { path, kind: l.kind, n: l.n, text: l.text },
           })
-          for (const c of comments().filter((x) => x.path === path && x.line === l.n && x.snippet === l.text))
-            out.push({
-              hunk,
-              line: {
-                segs: [
-                  { text: `${" ".repeat(numW)}   ✎ `, fg: t.accent },
-                  { text: clip(c.text, width - numW - 8), fg: t.text, bold: true },
-                ],
-              },
-            })
+          const here = all.filter((c) => {
+            const q = last(c)
+            return !placed.has(c.id) && c.path === path && q?.kind === l.kind && q.n === l.n && q.text === l.text
+          })
+          for (const c of here) placed.add(c.id)
+          out.push(...threadRows(here, numW, width, hunk))
         })
       })
       out.push({ line: { segs: [] } })
     }
+    // threads whose lines the worker has since changed or moved: still there to resolve
+    const loose = all.filter((c) => !placed.has(c.id))
+    if (loose.length) {
+      out.push({ line: { segs: [{ text: "▸ earlier comments (their lines changed)", fg: t.textMuted, bold: true }] } })
+      for (const c of loose) {
+        out.push({ comments: [c.id], line: { segs: [{ text: `  ${reviewLocation(c)}`, fg: t.textSubtle }] } })
+        out.push(...threadRows([c], 2, width))
+      }
+    }
     return out
   })
 
+  const selection = createMemo(() => new Set(selectedRows(rows(), anchor(), cursor())))
   const view = createMemo<Line[]>(() => {
     const t = ui.theme()
+    const sel = selection()
     return rows().map((r, i) =>
-      i === cursor() && r.target
-        ? { ...r.line, segs: [{ text: "▎", fg: t.primary, bg: r.line.bg }, ...r.line.segs.map((s, k) => (k === 0 ? { ...s, text: s.text.slice(1) } : s))] }
+      (i === cursor() && (r.target || r.comments)) || sel.has(i)
+        ? {
+            ...r.line,
+            segs: [
+              { text: i === cursor() ? "▎" : "┃", fg: i === cursor() ? t.primary : t.accent, bg: r.line.bg },
+              ...r.line.segs.map((s, k) => (k === 0 ? { ...s, text: s.text.slice(1) } : s)),
+            ],
+          }
         : r.line,
     )
   })
 
-  const move = (d: number) => {
+  const move = (d: number, extend = false) => {
+    if (extend && anchor() === null) setAnchor(cursor())
+    else if (!extend) setAnchor(null)
     const list = rows()
     let i = cursor()
     for (let step = 0; step < list.length; step++) {
       i = Math.max(0, Math.min(list.length - 1, i + d))
-      if (list[i]?.target || i === 0 || i === list.length - 1) break
+      // thread rows are stops too (to resolve them); a range only spans diff lines
+      if (list[i]?.target || (!extend && list[i]?.comments) || i === 0 || i === list.length - 1) break
     }
     setCursor(i)
     if (scroll) {
@@ -343,34 +434,71 @@ export function DiffOverlay(props: { onClose: () => void }) {
     }
   }
 
-  const send = async () => {
-    const list = comments()
-    if (!list.length || !agentId || !ui.client) return ui.toast("no comments yet — c on a line adds one", "warn")
-    const body = `Review comments on your changes — please address each, then report:\n${list.map((c) => `- ${c.path}:${c.line} (\`${c.snippet.trim().slice(0, 60)}\`): ${c.text}`).join("\n")}`
+  /** Every pending comment, plus the note, as one message: steered into a running turn, else a prompt. */
+  const send = async (note: string) => {
+    const list = pending()
+    if (!list.length || !agentId || !ui.client) return
+    const who = ui.run.agents.get(agentId)?.name ?? name
+    const block = formatReviewBlock(list, note)
     try {
-      await ui.client.call("bus.send", { to: agentId, body, kind: "request", delivery: "queue" })
-      ui.toast(`sent ${list.length} comment${list.length === 1 ? "" : "s"} to ${name}`)
-      setComments([])
+      await ui.client.submit(`@${who}\n${block}`, "steer")
+      const base = patch.latest ?? ""
+      const ids = new Set(list.map((c) => c.id))
+      const at = Date.now()
+      setComments((cs) => cs.map((c) => (ids.has(c.id) ? { ...c, sentTo: who, sentAt: at, base } : c)))
+      ui.toast(`sent ${list.length} comment${list.length === 1 ? "" : "s"} to ${who}`)
     } catch (e) {
       ui.toast(e instanceof Error ? e.message : String(e), "error")
     }
   }
 
+  /** Resolve (or drop, when still pending) the comments on the cursor's line or selection. */
+  const resolve = () => {
+    const list = rows()
+    const at = [...selection(), cursor()]
+    const ids = new Set<string>()
+    for (const i of at) for (const id of list[i]?.comments ?? []) ids.add(id)
+    // on a diff line: the comments hanging under it
+    for (const i of at) {
+      if (!list[i]?.target) continue
+      for (let k = i + 1; k < list.length && list[k]?.comments && !list[k]?.target; k++) for (const id of list[k]?.comments ?? []) ids.add(id)
+    }
+    if (!ids.size) return ui.toast("no comment here — c adds one", "warn")
+    setComments((cs) => cs.filter((c) => !ids.has(c.id)))
+    setAnchor(null)
+    ui.toast(`resolved ${ids.size} comment${ids.size === 1 ? "" : "s"}`)
+    setCursor((c) => Math.min(c, Math.max(0, rows().length - 1)))
+  }
+
   useKeyboard((k) => {
     if (editing()) {
-      if (k.name === "escape") setEditing(false)
+      if (k.name === "escape") setEditing(null)
       return
     }
     const ks = keyString(k)
-    if (k.name === "escape" || ks === "q") props.onClose()
+    if (k.name === "escape" || ks === "q") {
+      if (anchor() !== null) setAnchor(null)
+      else props.onClose()
+    } else if (ks === "shift+down" || ks === "shift+j") move(1, true)
+    else if (ks === "shift+up" || ks === "shift+k") move(-1, true)
     else if (k.name === "down" || ks === "j") move(1)
     else if (k.name === "up" || ks === "k") move(-1)
     else if (k.name === "pagedown" || ks === "ctrl+d") move(viewH() - 2)
     else if (k.name === "pageup" || ks === "ctrl+u") move(-(viewH() - 2))
     else if (ks === "c") {
-      if (rows()[cursor()]?.target) setTimeout(() => setEditing(true), 0)
-      else ui.toast("move to a diff line first (j/k)", "warn")
-    } else if (ks === "shift+c") void send()
+      const list = rows()
+      const sel = selectedRows(list, anchor(), cursor())
+      const first = list[sel[0] ?? -1]?.target
+      if (!first) return ui.toast("move to a diff line first (j/k)", "warn")
+      const lines = sel.flatMap((i) => {
+        const tg = list[i]?.target
+        return tg ? [{ kind: tg.kind, n: tg.n, text: tg.text }] : []
+      })
+      setTimeout(() => setEditing({ kind: "comment", path: first.path, lines }), 0)
+    } else if (ks === "shift+c") {
+      if (!pending().length) return ui.toast("no pending comments — c on a line adds one", "warn")
+      setTimeout(() => setEditing({ kind: "note" }), 0)
+    } else if (ks === "r") resolve()
     else if (ks === "a") {
       const h = rows()[cursor()]?.hunk
       if (!h) return ui.toast("move to a hunk first (j/k)", "warn")
@@ -392,12 +520,30 @@ export function DiffOverlay(props: { onClose: () => void }) {
     }
   })
 
+  const title = () => {
+    const p = pending().length
+    const s = comments().length - p
+    return `Diff · ${name}${p ? ` · ${p} pending comment${p === 1 ? "" : "s"}` : ""}${s ? ` · ${s} sent` : ""}`
+  }
+  const prompt = () => {
+    const e = editing()
+    if (!e) return ""
+    if (e.kind === "note") return `send ${pending().length} → ${name} · overall note (optional): `
+    return `✎ ${reviewLocation({ path: e.path, lines: e.lines })} `
+  }
+
   return (
     <Modal
-      title={`Diff · ${name}${comments().length ? ` · ${comments().length} comment${comments().length === 1 ? "" : "s"}` : ""}`}
+      title={title()}
       width={w()}
       height={dims().height - 2}
-      hint={editing() ? "enter save comment · esc cancel" : "j/k move · [ ] hunk · a accept · x reject · c comment · C send · m merge · esc"}
+      hint={
+        editing()?.kind === "note"
+          ? "enter send · esc cancel"
+          : editing()
+            ? "enter save comment · esc cancel"
+            : "j/k move · shift+↑↓ range · c comment · C send review · r resolve · a accept · x reject · m merge · esc"
+      }
     >
       <scrollbox
         ref={(r: ScrollBoxRenderable) => {
@@ -410,7 +556,7 @@ export function DiffOverlay(props: { onClose: () => void }) {
       </scrollbox>
       <Show when={editing()}>
         <box height={1} flexDirection="row">
-          <Txt value={segs({ text: `✎ ${rows()[cursor()]?.target?.path}:${rows()[cursor()]?.target?.line} `, fg: ui.theme().accent })} />
+          <Txt value={segs({ text: prompt(), fg: ui.theme().accent })} />
           <input
             ref={(r: InputRenderable) => {
               inputRef = r
@@ -421,13 +567,18 @@ export function DiffOverlay(props: { onClose: () => void }) {
             focusedBackgroundColor="transparent"
             textColor={ui.theme().text}
             focusedTextColor={ui.theme().text}
-            placeholder="what should change here?"
+            placeholder={editing()?.kind === "note" ? "e.g. then run the tests" : "what should change here?"}
             onSubmit={
               ((v: unknown) => {
                 const text = (typeof v === "string" ? v : (inputRef?.value ?? "")).trim()
-                const tgt = rows()[cursor()]?.target
-                setEditing(false)
-                if (text && tgt) setComments((cs) => [...cs, { path: tgt.path, line: tgt.line, snippet: tgt.text, text }])
+                const e = editing()
+                setEditing(null)
+                if (e?.kind === "note") void send(text)
+                else if (e && text) {
+                  const id = `rc${++commentSeq}-${Date.now().toString(36)}`
+                  setComments((cs) => [...cs, { id, path: e.path, lines: e.lines, text }])
+                  setAnchor(null)
+                }
               }) as never
             }
           />

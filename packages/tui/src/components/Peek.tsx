@@ -150,6 +150,7 @@ export function PeekOverlay(props: { agentId: string; onClose: () => void; onZoo
   return (
     <Modal
       title={title()}
+      icon="peek"
       width={W()}
       height={H()}
       hint={replying() ? "enter send · shift+enter newline · esc back" : "r reply · z zoom · v diff · x interrupt · esc close"}

@@ -127,7 +127,7 @@ test("inbox card: e edits the rule, n saves it as a team note; x dismisses for g
     await a.frame()
   }
   a.ui.setOverlay("learned")
-  for (let i = 0; i < 50 && !f.includes("Learned from your corrections (1)"); i++) f = await a.frame()
+  for (let i = 0; i < 50 && !f.includes("Learned from your corrections  1"); i++) f = await a.frame()
   expect(f).toContain("Don't use tabs in this repo: indent with two spaces.")
   expect(f).toContain(".baton/notes.md")
   a.t.mockInput.pressKey("u")

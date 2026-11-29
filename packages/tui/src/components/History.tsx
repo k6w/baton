@@ -168,6 +168,7 @@ export function HistoryOverlay(props: { onClose: () => void }) {
   return (
     <Modal
       title="History"
+      icon="history"
       width={96}
       height={25}
       hint={

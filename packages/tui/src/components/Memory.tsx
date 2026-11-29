@@ -141,6 +141,7 @@ export function MemoryView(props: { onClose: () => void }) {
   return (
     <Modal
       title="Memory"
+      icon="memory"
       width={W()}
       height={Math.min(H(), lines().length + 3)}
       hint={ui.client ? "↑/↓ select · s sleep agent · k end process · x stop agent · r refresh · esc close" : "esc close"}

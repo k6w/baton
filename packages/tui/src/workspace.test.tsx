@@ -90,7 +90,7 @@ test("worktree badge, changes overlay, diff viewer, merge from the UI, task plan
   // the patch loads asynchronously: wait for it instead of a fixed sleep
   for (let i = 0; i < 100 && !f.includes("+ export const greeting"); i++) f = await frame()
   if (process.env.BATON_PRINT) console.log(f)
-  expect(f).toContain("Diff · fixer")
+  expect(f).toContain("Diff  fixer")
   expect(f).toContain("+ export const greeting = 'hello'")
   expect(f.split("+ export const greeting = 'hello'").length - 1).toBe(1) // rendered once (no stale chunks)
   // line comment → sent to the author as one request
@@ -164,7 +164,7 @@ test("compare: two candidates side by side, picking one merges it and stops the 
   }
   ui.setOverlay("compare")
   let f = await frame()
-  expect(f).toContain("Compare (2)")
+  expect(f).toContain("Compare  2 candidates")
   expect(f).toContain("cand-a")
   expect(f).toContain("cand-b")
   t.mockInput.pressArrow("right")
@@ -212,7 +212,7 @@ test("diff review: accept a hunk, reject one (reverted in the worktree)", async 
   for (let i = 0; i < 100 && !f.includes("row twentyfive changed"); i++) f = await frame()
   if (process.env.BATON_PRINT) console.log(f)
   expect(f).toContain("+ row one changed")
-  expect(f).toContain("a accept · x reject")
+  expect(f).toContain("a accept  x reject")
   expect(f.match(/@@ -\d+,\d+ \+\d+,\d+ @@/g)?.length).toBe(2)
   // accept the first hunk: marked, cursor moves on to the second
   t.mockInput.pressKey("a")

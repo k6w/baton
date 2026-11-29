@@ -5,6 +5,7 @@
  */
 import { mix, type ResolvedTheme } from "@batonsh/themes"
 import { type Line, type Seg, width as sw, wrap } from "../lines.ts"
+import { logoLines, pickLogo } from "./logo.ts"
 
 const solid = (t: ResolvedTheme, c: string) => (c === "transparent" ? (t.appearance === "dark" ? "#1a1a1a" : "#f0f0f0") : c)
 
@@ -80,25 +81,15 @@ export function progress(t: ResolvedTheme, done: number, total: number, width = 
   ]
 }
 
-const BIG = [
-  "██████   █████  ████████  ██████  ███    ██",
-  "██   ██ ██   ██    ██    ██    ██ ████   ██",
-  "██████  ███████    ██    ██    ██ ██ ██  ██",
-  "██   ██ ██   ██    ██    ██    ██ ██  ██ ██",
-  "██████  ██   ██    ██     ██████  ██   ████",
-]
-const SMALL = ["█▄▄ ▄▀█ ▀█▀ █▀█ █▄ █", "█▄█ █▀█  █  █▄█ █ ▀█"]
-
-/** The wordmark, with a left→right gradient from the theme's primary to its accent color. */
+/**
+ * The wordmark (ui/logo.ts) in the brand color, shaded a touch lighter toward the top so the
+ * blocks read as a solid object rather than flat text.
+ */
 export function logo(t: ResolvedTheme, width: number, small = false): Line[] {
-  const rows = small || width < BIG[0]!.length + 2 ? SMALL : BIG
-  const w = rows[0]!.length
-  const from = solid(t, t.primary)
-  const to = solid(t, t.accent)
-  const pad = Math.max(0, Math.floor((width - w) / 2))
-  return rows.map((row) => ({
-    segs: [{ text: " ".repeat(pad) }, ...[...row].map((ch, i) => ({ text: ch, fg: mix(from, to, w > 1 ? i / (w - 1) : 0), bold: true }))],
-  }))
+  const size = pickLogo(width, small ? 3 : 6, small ? "md" : "lg") ?? "sm"
+  const ember = solid(t, t.primary)
+  const light = mix(ember, solid(t, t.text), 0.35)
+  return logoLines(size, width, (r, n) => mix(light, ember, n > 1 ? r / (n - 1) : 1), t.primary)
 }
 
 /** Center a line of segments in `width` columns. */

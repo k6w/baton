@@ -133,7 +133,7 @@ export function CostsOverlay(props: { onClose: () => void }) {
     return out
   })
   return (
-    <Modal title="Costs" width={W} height={Math.min(34, lines().length + 3)} hint="esc close">
+    <Modal title="Costs" icon="costs" width={W} height={Math.min(34, lines().length + 3)} hint="esc close">
       <Txt value={toStyled(lines(), W - 4)} />
     </Modal>
   )

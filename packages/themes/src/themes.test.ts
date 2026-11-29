@@ -63,6 +63,38 @@ describe("themes", () => {
     expect(failures).toEqual([])
   })
 
+  test("semantic tokens: focus and attention stand out, selected text reads, the faint tone stays decorative", () => {
+    const failures: string[] = []
+    for (const name of Object.keys(BUILTIN_THEMES)) {
+      const t = loadTheme(name, { appearance: BUILTIN_THEMES[name]!.appearance, dirs: { opencode: false } })
+      if (t.background === "transparent") continue
+      if (contrastRatio(t.focus, t.background) < 3) failures.push(`${name}: focus ${t.focus}`)
+      if (contrastRatio(t.attention, t.background) < 3) failures.push(`${name}: attention ${t.attention}`)
+      if (contrastRatio(t.selectionText, t.selection) < 4.5) failures.push(`${name}: selectionText ${t.selectionText} on ${t.selection}`)
+      // the watermark sits behind content: visible, but quieter than any text
+      if (contrastRatio(t.textFaint, t.background) >= contrastRatio(t.textSubtle, t.background)) failures.push(`${name}: textFaint not below textSubtle`)
+      if (t.textFaint === t.background) failures.push(`${name}: textFaint invisible`)
+    }
+    expect(failures).toEqual([])
+  })
+
+  test("a theme file without the semantic tokens gets them derived from its own colors", () => {
+    const t = resolveTheme(
+      {
+        name: "old",
+        source: "global",
+        file: { theme: { background: "#000000", text: "#ffffff", warning: "#ffaa00", borderActive: "#00ff00", textMuted: "#aaaaaa" } },
+      },
+      "dark",
+    )
+    expect(t.attention).toBe("#ffaa00")
+    expect(t.focus).toBe("#00ff00")
+    expect(t.scrim).toBe("#000000")
+    // and an explicit value wins
+    const u = resolveTheme({ name: "new", source: "global", file: { theme: { background: "#000000", focus: "#123456" } } }, "dark")
+    expect(u.focus).toBe("#123456")
+  })
+
   test("accessibility themes keep their intent", () => {
     // colorblind themes never signal added/removed with green vs red
     for (const name of ["colorblind", "colorblind-light"]) {

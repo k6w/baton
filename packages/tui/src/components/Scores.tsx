@@ -89,7 +89,7 @@ export function ScoresOverlay(props: { onClose: () => void }) {
     return out
   })
   return (
-    <Modal title="Track record — who delivers what in this project" width={W()} height={H()} hint="←→ task kind · esc close">
+    <Modal title="Track record" icon="scores" context="who delivers what in this project" width={W()} height={H()} hint="←→ task kind · esc close">
       <Txt value={toStyled(lines(), W() - 4, H() - 3)} height={H() - 3} />
     </Modal>
   )

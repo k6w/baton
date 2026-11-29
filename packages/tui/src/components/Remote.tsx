@@ -333,7 +333,13 @@ export function RemoteOverlay(props: { onClose: () => void }) {
   // wide enough for the whole link when the terminal is
   const W = () => Math.min(Math.max(96, (info()?.qr[0]?.length ?? 40) + 8, (info()?.pairUrl ?? info()?.openUrl ?? "").length + 4), dims().width - 4)
   return (
-    <Modal title="Phone & web" width={W()} height={Math.min(lines().length + 3, dims().height - 2)} hint="pair a phone · follow, approve and send tasks">
+    <Modal
+      title="Phone & web"
+      icon="web"
+      width={W()}
+      height={Math.min(lines().length + 3, dims().height - 2)}
+      hint="esc close · pair a phone to follow, approve and send tasks"
+    >
       <Txt value={toStyled(lines(), inner())} />
     </Modal>
   )

@@ -107,7 +107,14 @@ export function CompareOverlay(props: { onClose: () => void; onDiff: (agentId: s
     ]
   })
   return (
-    <Modal title={`Compare (${candidates().length})`} width={W} height={Math.min(20, lines().length + 3)} hint="request reviews first: r in ctrl+d">
+    <Modal
+      title="Compare"
+      icon="compare"
+      context={`${candidates().length} candidates`}
+      width={W}
+      height={Math.min(20, lines().length + 3)}
+      hint="esc close · ctrl+d changes, then r to request reviews"
+    >
       <Txt value={toStyled(lines(), W - 4)} />
     </Modal>
   )

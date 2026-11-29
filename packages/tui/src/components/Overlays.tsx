@@ -3,7 +3,7 @@
 import { type AttentionItem, type AttentionKind, attentionItems, guardApprove, mechanicalRule, resolveSelection } from "@batonsh/kernel"
 import type { InputRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
-import { createMemo, createSignal, For, type JSX, Show } from "solid-js"
+import { createMemo, createSignal, For, Show } from "solid-js"
 import { agentLook } from "../agent-style.ts"
 import { useUi } from "../context.ts"
 import { editInEditor } from "../editor.ts"
@@ -13,6 +13,7 @@ import { type LeftoverForm, leftoverCard, leftoverKey, newLeftoverForm } from ".
 import { clip, type Line, type Seg, width as sw, wrap } from "../lines.ts"
 import { draftAnswer, formKey, isPicked, newForm, type QuestionForm } from "../question-form.ts"
 import { SPEC_KEYS, specCard } from "../spec-card.ts"
+import { EmptyState, Modal, selectRow } from "../ui/Modal.tsx"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
 import { keycap } from "../ui/widgets.ts"
@@ -25,35 +26,7 @@ export interface PaletteItem {
   run: () => void
 }
 
-export function Modal(props: { title: string; width: number; height: number; children: JSX.Element; hint?: string }) {
-  const ui = useUi()
-  const dims = useTerminalDimensions()
-  const w = () => Math.min(props.width, dims().width - 4)
-  const h = () => Math.min(props.height, dims().height - 2)
-  return (
-    <box
-      position="absolute"
-      left={Math.max(0, Math.floor((dims().width - w()) / 2))}
-      top={Math.max(0, Math.floor((dims().height - h()) / 3))}
-      width={w()}
-      height={h()}
-      zIndex={100}
-      border
-      borderStyle={ui.prefs.border === "none" || ui.prefs.border === "ascii" ? "single" : ui.prefs.border}
-      borderColor={ui.theme().borderActive}
-      backgroundColor={ui.theme().backgroundOverlay}
-      title={` ${props.title} `}
-      titleColor={ui.theme().text}
-      bottomTitle={props.hint ? ` ${props.hint} ` : undefined}
-      bottomTitleAlignment="right"
-      paddingLeft={1}
-      paddingRight={1}
-      flexDirection="column"
-    >
-      {props.children}
-    </box>
-  )
-}
+export { EmptyState, emptyState, Modal, selectRow } from "../ui/Modal.tsx"
 
 function fuzzy(q: string, s: string): number {
   if (!q) return 1
@@ -78,24 +51,9 @@ export function ListView(props: { items: { label: Seg[]; detail?: string; right?
   const lines = (): Line[] => {
     const t = ui.theme()
     const start = Math.max(0, Math.min(props.selected - Math.floor(props.height / 2), props.items.length - props.height))
-    return props.items.slice(start, start + props.height).map((it, i) => {
-      const active = start + i === props.selected
-      const bg = active ? t.selection : undefined
-      const right = it.right ?? ""
-      const labelW = it.label.reduce((n, s) => n + sw(s.text), 0)
-      const detail = it.detail ? clip(` ${it.detail}`, Math.max(0, props.width - labelW - sw(right) - 6)) : ""
-      const gap = Math.max(1, props.width - 2 - labelW - sw(detail) - sw(right))
-      return {
-        bg,
-        segs: [
-          { text: active ? "› " : "  ", fg: t.primary, bg },
-          ...it.label.map((s) => ({ ...s, bg, bold: active || s.bold })),
-          { text: detail, fg: t.textMuted, bg },
-          { text: " ".repeat(gap), bg },
-          { text: right, fg: t.textSubtle, bg },
-        ],
-      }
-    })
+    return props.items
+      .slice(start, start + props.height)
+      .map((it, i) => selectRow(t, { ...it, active: start + i === props.selected, width: props.width, ascii: ui.prefs.icons === "ascii" }))
   }
   return <Txt height={props.height} wrapMode="none" value={toStyled(lines(), props.width, props.height)} />
 }
@@ -119,7 +77,7 @@ export function CommandPalette(props: { items: PaletteItem[]; onClose: () => voi
   })
   const width = 72
   return (
-    <Modal title="Commands" width={width} height={22} hint="↑↓ select · enter run · esc close">
+    <Modal title="Commands" icon="commands" context={`${filtered().length}`} width={width} height={22} hint="↑↓ select · enter run · esc close">
       <box height={1} flexDirection="row">
         <Txt wrapMode="none" value={segs({ text: "› ", fg: ui.theme().primary, bold: true })} />
         <input
@@ -143,12 +101,14 @@ export function CommandPalette(props: { items: PaletteItem[]; onClose: () => voi
         />
       </box>
       <Txt wrapMode="none" value={segs({ text: "─".repeat(width - 4), fg: ui.theme().borderSubtle })} />
-      <ListView
-        items={filtered().map((it) => ({ label: [{ text: it.label, fg: ui.theme().text }], detail: it.detail, right: it.keys }))}
-        selected={sel()}
-        width={width - 4}
-        height={17}
-      />
+      <Show when={filtered().length > 0} fallback={<EmptyState title="No command matches" body="Try fewer letters, or a theme, agent or setting name." />}>
+        <ListView
+          items={filtered().map((it) => ({ label: [{ text: it.label, fg: ui.theme().text }], detail: it.detail, right: it.keys }))}
+          selected={sel()}
+          width={width - 4}
+          height={16}
+        />
+      </Show>
     </Modal>
   )
 }
@@ -168,6 +128,22 @@ const KIND_STYLE: Record<AttentionKind, { glyph: string; token: "warning" | "err
   scope: { glyph: "↗", token: "warning" },
   learn: { glyph: "✎", token: "info" },
   ready: { glyph: "✓", token: "success" },
+}
+
+const KIND_LABEL: Record<AttentionKind, string> = {
+  question: "question",
+  approval: "approval",
+  spec: "spec to approve",
+  plan: "plan",
+  failed: "failed",
+  conflict: "conflict",
+  merge: "merge failed",
+  budget: "budget",
+  stalled: "stuck?",
+  looping: "looping?",
+  scope: "out of scope",
+  ready: "ready to merge",
+  learn: "learned",
 }
 
 export function attentionGlyph(kind: AttentionKind): { glyph: string; token: "warning" | "error" | "info" | "success" | "accent" } {
@@ -618,9 +594,12 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
   })
   return (
     <Modal
-      title={`Inbox (${items().length})`}
+      title="Inbox"
+      icon="inbox"
+      context={items().length ? `${items().length} waiting on you` : "all clear"}
+      tone={items().some((i) => i.kind === "approval" || i.kind === "question") ? "attention" : "default"}
       width={88}
-      height={Math.max(24, Math.min(12, items().length) + detail().length + 4)}
+      height={items().length ? Math.max(24, Math.min(12, items().length) + detail().length + 4) : 9}
       hint={
         typing()
           ? "type · enter save · esc back"
@@ -631,7 +610,16 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
               : "↑↓ select · enter open · esc close"
       }
     >
-      <Show when={items().length > 0} fallback={<Txt value={segs({ text: "All clear — nothing needs you right now.", fg: ui.theme().textMuted })} />}>
+      <Show
+        when={items().length > 0}
+        fallback={
+          <EmptyState
+            title="All clear — nothing needs you right now."
+            body="Approvals, questions, plans, failures and finished work land here, oldest first."
+            action={["esc", "back to work"]}
+          />
+        }
+      >
         <ListView
           items={items().map((it) => {
             const st = KIND_STYLE[it.kind]
@@ -643,7 +631,7 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
                 { text: look ? `${look.glyph} ` : "  ", fg: look?.color ?? ui.theme().text },
                 { text: clip(it.title, 62), fg: ui.theme().text },
               ],
-              right: it.kind,
+              right: KIND_LABEL[it.kind],
             }
           })}
           selected={selIndex()}
@@ -820,7 +808,7 @@ export function HelpOverlay(props: { onClose: () => void }) {
   const rows = () => Math.max(...columns().map((c) => c.length))
   const H = () => Math.min(dims().height - 2, rows() + 3)
   return (
-    <Modal title="Keyboard shortcuts" width={W()} height={H()} hint="esc close · rebind keys in Settings › Keys">
+    <Modal title="Keyboard shortcuts" icon="keys" width={W()} height={H()} hint="esc close · f2 rebind in Settings › Keys">
       <box flexDirection="row" height={H() - 3}>
         <For each={columns()}>
           {(col, i) => (
@@ -849,10 +837,43 @@ export function Toasts(props: { width: number }) {
         <For each={ui.toasts()}>
           {(t) => {
             const th = ui.theme()
-            const color = t.level === "error" ? th.error : t.level === "warn" ? th.warning : th.info
+            const color = t.level === "error" ? th.error : t.level === "warn" ? th.attention : th.focus
+            const icon =
+              ui.prefs.icons === "ascii"
+                ? t.level === "error"
+                  ? "x"
+                  : t.level === "warn"
+                    ? "!"
+                    : "i"
+                : t.level === "error"
+                  ? "✗"
+                  : t.level === "warn"
+                    ? "!"
+                    : "●"
+            const stripe = ui.prefs.icons === "ascii" ? "|" : "▎"
             return (
-              <box border borderStyle="rounded" borderColor={color} backgroundColor={th.backgroundOverlay} paddingLeft={1} paddingRight={1}>
-                <Txt wrapMode="word" value={segs({ text: t.text, fg: th.text })} />
+              <box
+                border={["left"]}
+                borderColor={color}
+                customBorderChars={{
+                  topLeft: stripe,
+                  topRight: " ",
+                  bottomLeft: stripe,
+                  bottomRight: " ",
+                  horizontal: " ",
+                  vertical: stripe,
+                  topT: stripe,
+                  bottomT: stripe,
+                  leftT: stripe,
+                  rightT: " ",
+                  cross: " ",
+                }}
+                backgroundColor={th.backgroundOverlay}
+                paddingLeft={1}
+                paddingRight={1}
+                marginTop={1}
+              >
+                <Txt wrapMode="word" value={segs({ text: `${icon} `, fg: color, bold: true }, { text: t.text, fg: th.text })} />
               </box>
             )
           }}
@@ -912,12 +933,23 @@ export function TodosOverlay(props: { onClose: () => void }) {
       if (out.length) out.push([])
       out.push(...todoLines(a.name, entries, t, W() - 4))
     }
-    if (!out.length) out.push([{ text: "No agent has shared a todo list yet.", fg: t.textMuted }])
+    if (!out.length)
+      out.push(
+        [{ text: "No todo lists yet.", fg: t.text, bold: true }],
+        [{ text: "When an agent plans its work, its checklist shows up here, live.", fg: t.textMuted }],
+      )
     return out
   })
   const H = () => Math.min(dims().height - 2, lines().length + 3)
   return (
-    <Modal title="Todos" width={W()} height={H()} hint="↑↓ scroll · esc close">
+    <Modal
+      title="Todos"
+      icon="todos"
+      width={W()}
+      height={H()}
+      hint="↑↓ scroll · esc close"
+      scroll={{ top: Math.min(scroll(), Math.max(0, lines().length - (H() - 3))), visible: H() - 3, total: lines().length }}
+    >
       <Txt
         wrapMode="none"
         value={toStyled(

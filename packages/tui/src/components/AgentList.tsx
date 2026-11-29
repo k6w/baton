@@ -38,13 +38,16 @@ export function AgentList(props: { width: number; height: number; agentIds: stri
       const it = attn.find((x) => x.agentId === id && x.kind !== "ready")
       const sel = id === focused
       const bg = sel ? t.selection : undefined
-      const state: Seg = it
-        ? { text: `${attentionGlyph(it.kind).glyph} ${it.kind}`, fg: t[attentionGlyph(it.kind).token], bold: true }
-        : a.status === "busy"
-          ? { text: `${frames[ui.frame() % frames.length]} ${a.turnStartedAt ? formatDuration(ui.now() - a.turnStartedAt) : "working"}`, fg: t.stateBusy }
-          : a.status === "ready"
-            ? { text: "◌ idle", fg: t.stateIdle }
-            : { text: a.status, fg: t.textMuted }
+      const waitOn = a.waitingOn && a.status !== "exited" && (!it || it.kind === "conflict" || it.kind === "stalled") ? a.waitingOn : undefined
+      const state: Seg = waitOn
+        ? { text: `‖ waiting on ${ui.run.agents.get(waitOn.agentId)?.name ?? "?"}`, fg: t.stateWaiting, bold: true }
+        : it
+          ? { text: `${attentionGlyph(it.kind).glyph} ${it.kind}`, fg: t[attentionGlyph(it.kind).token], bold: true }
+          : a.status === "busy"
+            ? { text: `${frames[ui.frame() % frames.length]} ${a.turnStartedAt ? formatDuration(ui.now() - a.turnStartedAt) : "working"}`, fg: t.stateBusy }
+            : a.status === "ready"
+              ? { text: "◌ idle", fg: t.stateIdle }
+              : { text: a.status, fg: t.textMuted }
       const changes =
         ws?.mode === "worktree" && ws.files.length ? `⎇${ws.files.length} +${ws.added} −${ws.removed}` : ws?.merge?.status === "merged" ? "✓ merged" : ""
       const segs: Seg[] = [

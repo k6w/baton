@@ -209,6 +209,10 @@ class ExecSession implements AgentSession {
     return undefined
   }
 
+  pids(): number[] {
+    return this.proc?.pid ? [this.proc.pid] : []
+  }
+
   async prompt(input: PromptInput): Promise<void> {
     if (this.closed) throw new Error(`${this.preset.displayName} session is closed`)
     if (this.running) {

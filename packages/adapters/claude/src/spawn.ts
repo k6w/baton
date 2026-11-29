@@ -24,6 +24,8 @@ export interface TreeSpawnerOptions {
   killGraceMs?: number
   /** Overridable for tests: signal semantics (POSIX) rather than taskkill's (Windows). */
   posix?: boolean
+  /** The CLI's pid once it started. */
+  onSpawn?: (pid: number) => void
 }
 
 export function treeSpawner(opts: TreeSpawnerOptions = {}): (options: SpawnOptions) => SpawnedProcess {
@@ -59,6 +61,7 @@ export function treeSpawner(opts: TreeSpawnerOptions = {}): (options: SpawnOptio
         escalation.unref?.()
       }
     }
+    if (child.pid) opts.onSpawn?.(child.pid)
     child.once("exit", () => clearTimeout(escalation))
     child.stderr.setEncoding("utf8")
     child.stderr.on("data", (chunk: string) => opts.stderr?.(chunk))

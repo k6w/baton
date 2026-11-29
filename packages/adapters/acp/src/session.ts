@@ -416,6 +416,10 @@ export class AcpSession implements AgentSession {
     return this.sessionId
   }
 
+  pids(): number[] {
+    return this.proc?.pid ? [this.proc.pid] : []
+  }
+
   // ───────────────────────────── turns ─────────────────────────────
 
   async prompt(input: PromptInput): Promise<void> {

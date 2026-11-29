@@ -277,10 +277,10 @@ export const SETTINGS: SettingDef[] = [
     key: "ui.card_fields",
     section: "Layout",
     label: "Card fields",
-    help: "What a card shows before its agent has output: adapter version model dir approval role session context cost todo branch elapsed files.",
+    help: "What a card shows before its agent has output: adapter version model dir approval role session context cost todo branch elapsed files mem.",
     type: {
       kind: "list",
-      options: ["adapter", "version", "model", "dir", "approval", "role", "session", "context", "cost", "todo", "branch", "elapsed", "files"],
+      options: ["adapter", "version", "model", "dir", "approval", "role", "session", "context", "cost", "todo", "branch", "elapsed", "files", "mem"],
     },
     ui: true,
   },

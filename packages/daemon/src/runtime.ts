@@ -33,6 +33,8 @@ import {
   deferred,
   newId,
   type PermissionOption,
+  type ProcRow,
+  readProcessTable,
   runCapture,
   type SessionConfig,
   type SpawnParams,
@@ -49,6 +51,7 @@ import { identityBlock, loadPlaybook } from "./playbooks.ts"
 import { type Autonomy, PolicyEngine, pickOption } from "./policy.ts"
 import { AdapterRegistry } from "./registry.ts"
 import { readReport, reportLines, type StoredReport } from "./reports.ts"
+import { ResourceMonitor } from "./resources.ts"
 import { ReviewLoops } from "./review-loop.ts"
 import { houseRulesBlock, type Rules, rulesActive, staticRulesActive, staticViolations } from "./rules.ts"
 import { noticeStaleHolds } from "./takeover.ts"
@@ -283,6 +286,8 @@ export interface RuntimeOptions {
   /** Free / total system memory in bytes (tests inject these). */
   freemem?: () => number
   totalmem?: () => number
+  /** The OS process table (tests inject fixtures). */
+  readProcessTable?: () => Promise<ProcRow[]>
 }
 
 const GIB = 1024 ** 3
@@ -337,10 +342,29 @@ export class Runtime {
   readonly reviewLoops: ReviewLoops
   private freemem: () => number
   private totalmem: () => number
+  /** Memory per agent process tree (the memory view, low-memory warnings). */
+  readonly resources: ResourceMonitor
 
   constructor(opts: RuntimeOptions) {
     this.freemem = opts.freemem ?? availableMemory
     this.totalmem = opts.totalmem ?? osTotalmem
+    this.resources = new ResourceMonitor({
+      agents: () =>
+        [...this.agents.values()]
+          .filter((a) => !a.closing)
+          .map((a) => ({
+            agentId: a.info.agentId,
+            name: a.info.name,
+            status: this.state.agents.get(a.info.agentId)?.status ?? "starting",
+            pids: a.session?.pids?.() ?? [],
+          })),
+      readTable: opts.readProcessTable ?? (() => readProcessTable()),
+      free: () => this.freemem(),
+      total: () => this.totalmem(),
+      minFreeGib: () => this.config.resources.min_free_gib,
+      daemonRss: () => process.memoryUsage.rss(),
+      note: (text) => this.emit({ type: "orch.note", data: { level: "warn", text } }, this.orchestrator()?.info.agentId),
+    })
     this.projectRoot = opts.projectRoot
     this.config = opts.config
     this.mcpBaseUrl = opts.mcpBaseUrl
@@ -365,6 +389,7 @@ export class Runtime {
       this.watchdog()
       noticeStaleHolds(this)
       void this.sleepIdle()
+      void this.resources.checkLow().catch(() => {})
     }, 30_000)
     this.watchdogTimer.unref?.()
     if (opts.config.bus.heartbeat_s > 0) {
@@ -2252,6 +2277,7 @@ export class Runtime {
     if (this.closed) return
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
     if (this.watchdogTimer) clearInterval(this.watchdogTimer)
+    this.resources.close()
     // what was still running is what resuming this run brings back (agents killed earlier stay gone)
     const agents = [...this.agents.values()].filter((a) => !a.closing).map((a) => a.info.agentId)
     await Promise.all([...this.agents.keys()].map((id) => this.kill(id)))

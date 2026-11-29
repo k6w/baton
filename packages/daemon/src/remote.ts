@@ -23,8 +23,9 @@ import { remoteAutonomyRefusal, remoteInputRefusal } from "./remote-allow.ts"
 import { type Caller, type DeviceInfo, deviceName, deviceStore } from "./remote-devices.ts"
 import { projectFiles } from "./remote-files.ts"
 import { REMOTE_PAGE } from "./remote-page.ts"
+import { sleepNow } from "./resources.ts"
 import type { Runtime } from "./runtime.ts"
-import { buildView, type WebView } from "./web-view.ts"
+import { buildView, memoryPanel, type WebView } from "./web-view.ts"
 
 export interface RemoteServer {
   url: string
@@ -364,6 +365,8 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
           if (!Number.isFinite(since) || since <= 0) return json({ error: "since (ms) required" }, 400)
           return json(remoteDigest(rt, since))
         }
+        // memory per agent (the page asks every 10 s while its Memory panel shows; that keeps sampling on)
+        if (req.method === "GET" && path === "/api/memory") return json(memoryPanel(await rt.resources.snapshot(true), rt.orchestrator()?.info.agentId))
         if (req.method !== "POST") return json({ error: "method not allowed" }, 405)
         const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
         switch (path) {
@@ -417,6 +420,8 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
                 legacy: body.legacy === true,
               }),
             )
+          case "/api/sleep":
+            return json(await sleepNow(rt, String(body.agentId)))
           case "/api/interrupt":
             await rt.interrupt(String(body.agentId))
             return json({ ok: true })

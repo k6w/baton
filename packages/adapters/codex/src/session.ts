@@ -364,6 +364,10 @@ export class CodexSession implements AgentSession {
     return this.threadId
   }
 
+  pids(): number[] {
+    return this.proc?.pid ? [this.proc.pid] : []
+  }
+
   // ───────────────────────────── shutdown ─────────────────────────────
 
   async close(): Promise<void> {

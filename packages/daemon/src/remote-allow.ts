@@ -1,6 +1,6 @@
 /**
- * What a phone (anything talking to the web view) may do. The HTTP API is a fixed allowlist (read the run,
- * answer approvals and questions, send tasks and messages, interrupt / stop agents, merge with a confirm);
+ * What a phone (anything talking to the web view) may do. The HTTP API is a fixed allowlist (read the run
+ * and its memory, put an idle agent to sleep, answer approvals and questions, send tasks and messages, interrupt / stop agents, merge with a confirm);
  * slash commands typed there are limited to `[remote] commands`.
  */
 import type { Runtime } from "./runtime.ts"

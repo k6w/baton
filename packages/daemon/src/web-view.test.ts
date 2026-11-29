@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { EventStore, RunState } from "@batonsh/kernel"
-import { buildView, contextOf, describeTool, parseRelay, planEntriesOf, shortenPaths, stripAnsi, webItem } from "./web-view.ts"
+import { buildView, contextOf, describeTool, memoryPanel, parseRelay, planEntriesOf, shortenPaths, stripAnsi, webItem } from "./web-view.ts"
 
 // shapes taken from a real project's event log
 const WT = "C:\\Users\\me\\.local\\state\\baton\\worktrees\\trading-bot-b285159c\\codex-6"
@@ -218,4 +218,45 @@ describe("agent cards: to-dos and context, read defensively", () => {
     expect(card?.context).toBe(0.25)
     expect(card?.startedAt).toBeDefined()
   })
+})
+
+test("memoryPanel: pressure, helpers without the agent's CLI, sleepable only for idle workers with a process", () => {
+  const MB = 1024 ** 2
+  const GIB = 1024 ** 3
+  const p = memoryPanel(
+    {
+      at: 1,
+      free: 2 * GIB,
+      total: 14 * GIB,
+      minFreeGib: 1.5,
+      daemon: 100 * MB,
+      baton: 900 * MB,
+      agents: [
+        {
+          agentId: "w",
+          name: "w",
+          status: "ready",
+          rss: 800 * MB,
+          count: 3,
+          top: [
+            { pid: 1, name: "claude", rss: 400 * MB, root: true },
+            { pid: 2, name: "node", rss: 300 * MB },
+            { pid: 3, name: "uv", rss: 100 * MB },
+          ],
+          history: [800 * MB],
+        },
+        { agentId: "lead", name: "lead", status: "ready", rss: 0, count: 1, top: [], history: [] },
+        { agentId: "s", name: "s", status: "sleeping", rss: 0, count: 0, top: [], history: [], noProcess: true },
+      ],
+    },
+    "lead",
+  )
+  expect(p.pressure).toBe("low")
+  expect(p.agents[0]?.top).toEqual([
+    { name: "node", rss: 300 * MB },
+    { name: "uv", rss: 100 * MB },
+  ])
+  expect(p.agents.map((a) => a.sleepable)).toEqual([true, false, false])
+  expect(memoryPanel({ at: 1, free: 1 * GIB, total: 14 * GIB, minFreeGib: 1.5, daemon: 0, baton: 0, agents: [] }).pressure).toBe("critical")
+  expect(memoryPanel({ at: 1, free: 0, total: 14 * GIB, minFreeGib: 0, daemon: 0, baton: 0, agents: [] }).pressure).toBe("ok")
 })

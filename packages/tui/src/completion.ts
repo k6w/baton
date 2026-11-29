@@ -41,6 +41,7 @@ export const LOCAL_COMMANDS: Record<string, string> = {
   timeline: "/timeline — the team on a timeline: turns, tools, approvals, messages, merges (alt+l)",
   talk: "/talk [agent] — conversations between agents, unanswered requests first (alt+c)",
   radar: "/radar — conflict radar: files by agent, red where worktrees collide (alt+r)",
+  mem: "/mem — memory per agent: RAM, biggest processes, sleep / end / stop (alt+m)",
   takeover: "/takeover <agent> — drive a worker in its own CLI; ctrl+] hands it back (T on a card)",
   handback: "/handback [agent|all] — give a taken-over worker back to Baton (when its take-over window is gone)",
   fork: "/fork <event#> [agents…] — branch the team from an event of this run (f in a replay)",

@@ -3,7 +3,7 @@
  * of four styles (`ui.status_style`): plain bar · blocks (chips) · powerline · minimal.
  * Variables: {trust} {autonomy} {attention} {dot} {running} {total} {noun} {calls} {msgs} {cost} {tokens} {added}
  *            {removed} {unmerged} {repo} {branch} {mode} {approvals} {spark} {theme} {layout} {style} {viewers}
- *            {model} {ctx} {ctx_bar} {elapsed} {burn} {budget} {vim} {queue} {custom}
+ *            {model} {ctx} {ctx_bar} {elapsed} {burn} {budget} {vim} {queue} {custom} {mem}
  */
 
 import { attentionItems, displayStatus, formatCost, formatCount, formatTokens, urgentCount } from "@batonsh/kernel"
@@ -13,6 +13,7 @@ import { agentLook } from "../agent-style.ts"
 import { AUTONOMY_INFO, anyYoloAgent, currentAutonomy } from "../autonomy.ts"
 import { useUi } from "../context.ts"
 import { type Line, type Seg, width as sw } from "../lines.ts"
+import { fmtMem, memPressure } from "../memory.ts"
 import { contextPct } from "../models.ts"
 import { burnRate, ctxBar, formatElapsed, parseAnsi, StatusCommand, statusPayload } from "../status-line.ts"
 import { onColor } from "../ui/Frame.tsx"
@@ -286,6 +287,14 @@ export function StatusBar(props: { width: number }) {
         ? { text: vimMode === "normal" ? "NORMAL" : "INSERT", fg: vimMode === "normal" ? t.accent : t.statusText, bold: vimMode === "normal" }
         : undefined,
       queue: queued ? { text: `◌ ${queued} queued`, fg: t.accent } : undefined,
+      // Baton's total RAM (daemon + every agent's process tree); amber / red as the machine runs low
+      mem: (() => {
+        const m = ui.memory()
+        if (!m?.at) return undefined
+        const p = memPressure(m)
+        const fg = p === "critical" ? t.error : p === "low" ? t.warning : t.statusText
+        return { text: `mem ${fmtMem(m.baton)}`, fg, ...(p === "ok" ? {} : { bold: true, tone: fg }) }
+      })(),
       custom: (() => {
         const c = custom()
         if (!c) return undefined

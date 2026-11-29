@@ -36,6 +36,8 @@ export const REQUIRED_PARAMS: Partial<Record<string, string[]>> = {
   "agent.interrupt": ["agentId"],
   "agent.kill": ["agentId"],
   "agent.rename": ["agentId"],
+  "agent.sleep": ["agentId"],
+  "process.kill": ["agentId", "pid"],
   "agent.takeover": ["agentId"],
   "agent.handback": ["agentId"],
   "run.fork": ["seq"],
@@ -469,6 +471,55 @@ export interface ControlMethods {
     params: { update?: { version: string; drainMs?: number; interrupt?: boolean } } | undefined
     result: { ok: true; runId?: string; busy?: string[] }
   }
+  /** Memory per agent (its process tree), sampled every 10 s while some client keeps asking (`watch`). */
+  "resources.snapshot": { params: { watch?: boolean } | undefined; result: ResourcesSnapshot }
+  /** Put an idle worker to sleep now (the idle-sleep path: session closed, wakes on the next message). */
+  "agent.sleep": { params: { agentId: string }; result: { ok: boolean; reason?: string } }
+  /** End one helper process (and its children) in an agent's tree; never the agent's own CLI (use agent.kill). */
+  "process.kill": { params: { agentId: string; pid: number }; result: { ok: true; name: string } }
+}
+
+/** One process in an agent's tree. */
+export interface ProcInfo {
+  pid: number
+  name: string
+  /** Resident memory, bytes. */
+  rss: number
+  /** The agent's own CLI (a root of its tree). */
+  root?: boolean
+}
+
+export interface AgentMemory {
+  agentId: string
+  name: string
+  status: AgentStatus
+  /** Sum over the tree, bytes (0 while sleeping or for in-process agents). */
+  rss: number
+  /** Processes in the tree. */
+  count: number
+  /** Biggest processes first (at most 8). */
+  top: ProcInfo[]
+  /** Recent totals, oldest first (one per sample). */
+  history: number[]
+  /** No OS process of its own (in-process adapter) or not running. */
+  noProcess?: boolean
+}
+
+export interface ResourcesSnapshot {
+  /** When the process table was read (0 = never yet). */
+  at: number
+  /** Available / total machine memory, bytes. */
+  free: number
+  total: number
+  /** resources.min_free_gib (new agents wait below it). */
+  minFreeGib: number
+  /** The daemon's own resident memory, bytes. */
+  daemon: number
+  /** Daemon + every agent tree, bytes. */
+  baton: number
+  agents: AgentMemory[]
+  /** Why the table couldn't be read, if it couldn't. */
+  error?: string
 }
 
 export type ControlMethod = keyof ControlMethods

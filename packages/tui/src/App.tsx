@@ -31,6 +31,7 @@ import { ZoomView } from "./components/ZoomView.tsx"
 import { useUi } from "./context.ts"
 import type { DigestJump } from "./digest.ts"
 import { CHORD_PENDING, type KeyContext } from "./keymap.ts"
+import { MemoryPoller, memoryInUse } from "./memory.ts"
 import { loadOnboarding, saveOnboarding } from "./onboarding.ts"
 import type { Prefs } from "./state.ts"
 import { buildSystemTheme } from "./system-theme.ts"
@@ -149,6 +150,18 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
     try {
       renderer.setBackgroundColor(bg)
     } catch {}
+  })
+
+  // memory numbers: polled only while the memory view or a {mem} variable / card field shows them
+  createEffect(() => {
+    const client = ui.client
+    if (!client || ui.replay || !(ui.overlay() === "mem" || memoryInUse(ui.config.ui))) return
+    const poller = new MemoryPoller(
+      () => client.call("resources.snapshot", { watch: true }),
+      (s) => ui.setMemory(s),
+    )
+    poller.start()
+    onCleanup(() => poller.stop())
   })
 
   // ───────────────────────────── layout ─────────────────────────────
@@ -387,6 +400,9 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         break
       case "radar.open":
         ui.setOverlay("radar")
+        break
+      case "mem.open":
+        ui.setOverlay("mem")
         break
       case "digest.open":
         void openDigest(ui, Date.now() - 30 * 60_000)
@@ -681,6 +697,9 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         break
       case "radar":
         ui.setOverlay("radar")
+        break
+      case "mem":
+        ui.setOverlay("mem")
         break
       case "away":
         void openDigest(ui, Date.now() - (Number(arg) > 0 ? Number(arg) : 30) * 60_000)

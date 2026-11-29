@@ -6,7 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { type BatonConfig, defaultUser, type FeedItem, projectBatonDir, projectUiOverrides, type RunState, stateDir, type UiConfig } from "@batonsh/kernel"
-import type { BatonEvent } from "@batonsh/protocol"
+import type { BatonEvent, ResourcesSnapshot } from "@batonsh/protocol"
 import type { BatonClient } from "@batonsh/sdk"
 import { DEFAULT_VERBS, type ResolvedTheme, SPINNERS, STYLES, type StylePrefs } from "@batonsh/themes"
 import { type Accessor, createSignal, type Setter } from "solid-js"
@@ -172,6 +172,7 @@ export type Overlay =
   | "radar"
   | "takeover"
   | "digest"
+  | "mem"
 export type Focus = { kind: "input" } | { kind: "agent"; agentId: string }
 
 export interface Toast {
@@ -237,6 +238,9 @@ export interface UiState {
   /** Agent shown in the peek overlay. */
   peekAgent: Accessor<string | null>
   setPeekAgent: Setter<string | null>
+  /** The daemon's last memory sample (polled while /mem is open or `{mem}` / card field `mem` is used). */
+  memory: Accessor<ResourcesSnapshot | undefined>
+  setMemory: Setter<ResourcesSnapshot | undefined>
   /** Agent whose diff the diff overlay shows. */
   diffAgent: Accessor<string | null>
   setDiffAgent: Setter<string | null>
@@ -367,6 +371,7 @@ export function createUiState(opts: {
   const [page, setPage] = createSignal(0)
   const [diffAgent, setDiffAgent] = createSignal<string | null>(null)
   const [peekAgent, setPeekAgent] = createSignal<string | null>(null)
+  const [memory, setMemory] = createSignal<ResourcesSnapshot | undefined>(undefined)
   const [capturing, setCapturing] = createSignal(false)
   const [zoomAction, setZoomActionSig] = createSignal<((id: string) => void) | undefined>(undefined)
   const [composerAction, setComposerActionSig] = createSignal<ComposerAction | undefined>(undefined)
@@ -502,6 +507,8 @@ export function createUiState(opts: {
     setDiffAgent,
     peekAgent,
     setPeekAgent,
+    memory,
+    setMemory,
     capturing,
     setCapturing,
     zoomAction,

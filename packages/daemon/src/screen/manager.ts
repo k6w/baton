@@ -3,7 +3,11 @@
  * closed when the agent exits or sleeps (and when the run closes).
  */
 import { BrowserPage, type BrowserSandbox } from "./browser.ts"
+import { within } from "./cdp.ts"
 import type { TermSession } from "./term.ts"
+
+/** The most an agent's exit (or the run's close) waits for its screens; each close is bounded well below it anyway. */
+const CLOSE_LIMIT_MS = 15_000
 
 export interface AgentScreens {
   browser?: BrowserPage
@@ -62,7 +66,7 @@ export class ScreenManager {
   /** Close everything the agent had open (exit, sleep). */
   async closeAgent(agentId: string): Promise<void> {
     if (!this.byAgent.has(agentId)) return
-    await Promise.all([this.closeBrowser(agentId), this.closeTerm(agentId)])
+    await within(Promise.all([this.closeBrowser(agentId), this.closeTerm(agentId)]), CLOSE_LIMIT_MS)
     this.byAgent.delete(agentId)
   }
 

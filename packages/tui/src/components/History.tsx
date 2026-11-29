@@ -240,9 +240,12 @@ export function HistoryOverlay(props: { onClose: () => void }) {
         <ListView
           items={runs().map((r) => ({
             label: [
-              { text: r.current ? "● " : r.pinned ? "◆ " : r.unfinished ? "◐ " : "  ", fg: r.current ? ui.theme().success : ui.theme().accent },
+              {
+                text: r.current ? "● " : r.pinned ? "◆ " : r.unfinished ? "◐ " : r.continued ? "→ " : "  ",
+                fg: r.current ? ui.theme().success : ui.theme().accent,
+              },
               { text: ago(r.startedAt, ui.now()).padEnd(12), fg: ui.theme().textMuted },
-              { text: clip(r.name ?? r.title, 52), fg: ui.theme().text },
+              { text: clip(r.name ?? r.title, r.continued ? 50 : 52), fg: ui.theme().text },
             ],
             right: `${r.agents}⚇ ${formatCost(r.costUsd)}`,
           }))}

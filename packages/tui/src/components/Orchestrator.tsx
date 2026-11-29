@@ -14,7 +14,7 @@ import type { KeyEvent, ScrollBoxRenderable, TextareaRenderable } from "@opentui
 import { useRenderer } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js"
 import { agentLook, whoFn } from "../agent-style.ts"
-import { AUTONOMY_INFO, currentAutonomy } from "../autonomy.ts"
+import { currentAutonomy } from "../autonomy.ts"
 import { type Completion, completions, fileMentions, quoteLeadingFiles } from "../completion.ts"
 import { useUi } from "../context.ts"
 import { editInEditor } from "../editor.ts"
@@ -202,42 +202,6 @@ export function Orchestrator(props: OrchestratorProps) {
     if (!props.focused || search()) return []
     return completions(ui.input(), ui.run, ui.config, ui.client)
   })
-
-  const infoLines = (): Line[] => {
-    const t = ui.theme()
-    const ws = workers()
-    const counts = new Map<string, number>()
-    for (const w of ws) {
-      const k = agentLook(ui, w).icon.id
-      counts.set(k, (counts.get(k) ?? 0) + 1)
-    }
-    const desc =
-      ws.length === 0
-        ? "no subagents yet"
-        : [...counts].map(([k, n]) => `${n} ${k}`).join(", ") +
-          ` subagent${ws.length === 1 ? "" : "s"} ${ws.some((w) => w.status === "busy") ? "working" : "ready"}`
-    return [
-      {
-        segs: [
-          { text: "/agents", fg: t.text },
-          { text: ` · ${desc}`, fg: t.textMuted },
-        ],
-      },
-      {
-        segs: [
-          { text: "mode: ", fg: t.textMuted },
-          { text: ui.run.mode, fg: t.text },
-          { text: "  ·  autonomy: ", fg: t.textMuted },
-          {
-            text: `${AUTONOMY_INFO[autonomy()].glyph} ${AUTONOMY_INFO[autonomy()].label}`,
-            fg: autonomy() === "normal" ? t.text : t[AUTONOMY_INFO[autonomy()].token],
-            bold: autonomy() !== "normal",
-          },
-          { text: "  shift+tab", fg: t.textSubtle },
-        ],
-      },
-    ]
-  }
 
   /** Lead thread + agent↔agent chatter + what I said to other agents directly, ordered by time. */
   const threadKey = createMemo(() => {

@@ -316,6 +316,8 @@ export interface RuntimeOptions {
   projectRoot: string
   config: BatonConfig
   storePath?: string
+  /** Continue an existing run instead of creating a new one. */
+  continueRunId?: string
   /** Base URL of the MCP server (set by the daemon once it's listening). */
   mcpBaseUrl?: string
   /** Free / total system memory in bytes (tests inject these). */
@@ -443,7 +445,7 @@ export class Runtime {
     this.mcpBaseUrl = opts.mcpBaseUrl
     this.store = new EventStore(opts.storePath ?? ":memory:")
     this.policy = new PolicyEngine(opts.config.policy.preset, opts.config.policy.rules)
-    this.runId = this.store.createRun(opts.projectRoot)
+    this.runId = opts.continueRunId ?? this.store.createRun(opts.projectRoot)
     this.collab = new Collaboration(this)
     this.reviewLoops = new ReviewLoops(this)
     this.checkpoints = new Checkpoints(this)
@@ -457,7 +459,13 @@ export class Runtime {
     this.learning = new Learning(this)
     this.store.subscribe((e) => this.learning.observe(e))
     watchForecast(this)
-    this.emit({ type: "run.started", data: { cwd: opts.projectRoot, mode: opts.config.orchestrator.mode } })
+    if (opts.continueRunId) {
+      // replay existing events to restore state
+      for (const e of this.store.query({ runId: this.runId })) this.state.apply(e)
+      this.emit({ type: "run.resumed", data: { cwd: opts.projectRoot } })
+    } else {
+      this.emit({ type: "run.started", data: { cwd: opts.projectRoot, mode: opts.config.orchestrator.mode } })
+    }
     if (opts.config.policy.autonomy !== "normal") {
       this.autonomy = opts.config.policy.autonomy
       this.policy.setAutonomy(this.autonomy)

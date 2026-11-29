@@ -31,6 +31,8 @@ export interface RunSummary {
   pinned?: boolean
   /** Its lead was still up when it ended, with a conversation to resume (plain `baton` continues it). */
   unfinished?: boolean
+  /** This run continued an earlier run (plain `baton` auto-resumed it). */
+  continued?: boolean
 }
 
 /** What the user set on a run: a name and/or a pin (kept in the store's kv table). */
@@ -116,6 +118,12 @@ export function runTitle(events: BatonEvent[]): string {
   return title ?? (titleFromTask(firstPrompt(events) ?? "") || "(no task)")
 }
 
+/** Whether this run continued an earlier run (its title was set by "resume"). */
+function isContinued(events: BatonEvent[]): boolean {
+  for (const e of events) if (e.type === "run.title" && e.data.by === "resume") return true
+  return false
+}
+
 export function summarize(rt: Runtime, runId: string): RunSummary | undefined {
   const first = rt.store.query({ runId, limit: 1 })[0]
   if (!first) return undefined
@@ -138,6 +146,7 @@ export function summarize(rt: Runtime, runId: string): RunSummary | undefined {
     current: runId === rt.runId,
     agentNames: [...new Set([...st.agents.values()].map((a) => a.name))],
     ...(runId !== rt.runId && resumableAgents(events).some((r) => r.agent.info.isOrchestrator && r.agent.session) ? { unfinished: true } : {}),
+    ...(isContinued(events) ? { continued: true } : {}),
   }
 }
 
@@ -331,8 +340,11 @@ export async function resumeRun(rt: Runtime, runId: string): Promise<string[]> {
   const started: string[] = []
   const ids = new Map<string, string>()
   // the run it continues names this one (a "continue" typed next is no title)
-  const past = runMeta(rt, runId).name ?? runTitle(rt.store.query({ runId, types: ["run.title", "turn.started"] }))
-  if (past !== "(no task)") rt.setTitle(past, "resume")
+  // skip title update when continuing the same run (daemon restart)
+  if (runId !== rt.runId) {
+    const past = runMeta(rt, runId).name ?? runTitle(rt.store.query({ runId, types: ["run.title", "turn.started"] }))
+    if (past !== "(no task)") rt.setTitle(past, "resume")
+  }
   // the team's PLAN carries over to the run that continues it
   try {
     rt.planDoc.adopt(runId)

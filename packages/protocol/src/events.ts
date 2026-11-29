@@ -159,6 +159,8 @@ export const EventSchemas = {
     /** Agents still running when the run ended (by id): what resuming the run brings back. */
     agents: z.array(z.string()).optional(),
   }),
+  /** The daemon continued this run from a previous session. */
+  "run.resumed": z.object({ cwd: z.string() }),
 
   // agent lifecycle
   "agent.spawned": AgentInfo,

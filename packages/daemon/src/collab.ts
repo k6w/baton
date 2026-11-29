@@ -161,8 +161,8 @@ export class Collaboration {
     this.refreshTimers.set(agentId, t)
   }
 
-  async refresh(agentId: string): Promise<Workspace | undefined> {
-    const before = signature(this.workspaces.byAgent.get(agentId))
+  /** `before`: the workspace's signature from before a change made outside this refresh (e.g. a hunk revert that refreshed it already). */
+  async refresh(agentId: string, before = signature(this.workspaces.byAgent.get(agentId))): Promise<Workspace | undefined> {
     let ws: Workspace | undefined
     try {
       ws = await this.workspaces.refresh(agentId)
@@ -400,9 +400,11 @@ export class Collaboration {
   async revertHunk(agentId: string, file: string, hunkIndex: number, expect?: string[]): Promise<{ file: string; removed: number; added: number }> {
     const agent = this.rt.agents.get(agentId)
     if (!agent) throw new Error("no such agent")
+    // the revert refreshes the workspace itself: compare against the stats from before it, or no change is announced
+    const before = signature(this.workspaces.byAgent.get(agentId))
     const r = await this.workspaces.revertHunk(agentId, file, hunkIndex, expect)
     this.rt.emit({ type: "workspace.reverted", data: { file, lines: (expect ?? []).filter((l) => l[0] === "+" || l[0] === "-").slice(0, 40) } }, agentId)
-    await this.refresh(agentId)
+    await this.refresh(agentId, before)
     const sample = (expect ?? [])
       .filter((l) => l[0] === "+" || l[0] === "-")
       .slice(0, 6)

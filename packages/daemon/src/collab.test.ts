@@ -191,6 +191,30 @@ describe("collaboration", () => {
     await client.kill(w.agentId)
   })
 
+  test("rejecting a hunk announces the worktree's new stats (workspace.changed)", async () => {
+    // the file is in the project before the worker starts, so its worktree base has it
+    const lines = Array.from({ length: 30 }, (_, i) => `line ${i}`)
+    writeFileSync(join(root, "long.txt"), `${lines.join("\n")}\n`)
+    await git(root, ["add", "long.txt"])
+    await git(root, ["commit", "-q", "-m", "base for the revert test"])
+    const w = await client.spawn({ adapter: "mock", name: "reverter", options: { speed: 0 } })
+    const p = d.runtime.state.workspaces.get(w.agentId)!.path
+    // two separate edits far apart → two hunks
+    lines[2] = "changed early"
+    lines[27] = "changed late"
+    writeFileSync(join(p, "long.txt"), `${lines.join("\n")}\n`)
+    await d.runtime.collab.refresh(w.agentId)
+    const total = () => d.runtime.state.workspaces.get(w.agentId)?.files.find((f) => f.path === "long.txt")
+    const before = total()
+    expect(before?.added).toBeGreaterThanOrEqual(2)
+    const seq = d.runtime.store.query({ runId: d.runtime.runId, types: ["workspace.changed"] }).length
+    await d.runtime.collab.revertHunk(w.agentId, "long.txt", 0)
+    const changed = d.runtime.store.query({ runId: d.runtime.runId, types: ["workspace.changed"] })
+    expect(changed.length).toBeGreaterThan(seq) // was: none, so cards kept the old stats
+    expect(total()?.added).toBe((before?.added ?? 0) - 1)
+    await client.kill(w.agentId)
+  })
+
   test("killing an agent removes clean worktrees and keeps unmerged ones", async () => {
     const w3 = await client.spawn({ adapter: "mock", name: "w3", options: { speed: 0 } })
     const p3 = d.runtime.state.workspaces.get(w3.agentId)!.path

@@ -494,7 +494,16 @@ function scanLines(code: string, classify: (line: string) => Token[]): Token[] {
   const out: Token[] = []
   let off = 0
   for (const line of code.split("\n")) {
-    for (const t of classify(line)) out.push({ start: t.start + off, end: t.end + off, kind: t.kind })
+    // the text between the classified spans stays, as plain text
+    let at = 0
+    for (const t of classify(line)) {
+      if (t.start > at) out.push({ start: at + off, end: t.start + off, kind: "plain" })
+      out.push({ start: t.start + off, end: t.end + off, kind: t.kind })
+      at = Math.max(at, t.end)
+    }
+    // …and so does the line break (it starts the next line of segments)
+    const end = off + line.length < code.length ? line.length + 1 : line.length
+    if (end > at) out.push({ start: at + off, end: end + off, kind: "plain" })
     off += line.length + 1
   }
   return out

@@ -23,3 +23,47 @@ test("close stops the running turn: no events after agent.exited, exited exactly
   expect(events.filter((e) => e.type === "agent.exited")).toHaveLength(1)
   expect(events.filter((e) => e.type === "turn.started")).toHaveLength(1)
 })
+
+test("showcase: named todos, a context reading and a code block in the closing reply", async () => {
+  const events: AgentEvent[] = []
+  const done = Promise.withResolvers<void>()
+  const showcase = { ...cfg, options: { steps: ["read", "edit", "exec"], speed: 0, showcase: true } } as unknown as SessionConfig
+  const s = await mockAdapter.start(showcase, {
+    emit: (e: AgentEvent) => {
+      events.push(e)
+      if (e.type === "turn.completed") done.resolve()
+    },
+    log: () => {},
+    signal: new AbortController().signal,
+  } as never)
+  await s.prompt({ text: "fix the login redirect" })
+  await done.promise
+  const plans = events.flatMap((e) => (e.type === "plan.updated" ? [e.data.entries.map((x) => x.content)] : []))
+  expect(plans[0]).toHaveLength(3)
+  expect(plans[0]?.some((c) => /^step \d/.test(c))).toBe(false)
+  const usage = events.findLast((e) => e.type === "usage.updated")
+  expect(usage?.type === "usage.updated" && usage.data.contextLimit).toBe(200_000)
+  const last = events.findLast((e) => e.type === "message.completed")
+  expect(last?.type === "message.completed" && last.data.text).toContain("```")
+  await s.close()
+})
+
+test("without showcase the todo list keeps its plain step names", async () => {
+  const events: AgentEvent[] = []
+  const done = Promise.withResolvers<void>()
+  const plain = { ...cfg, options: { steps: ["read"], speed: 0 } } as unknown as SessionConfig
+  const s = await mockAdapter.start(plain, {
+    emit: (e: AgentEvent) => {
+      events.push(e)
+      if (e.type === "turn.completed") done.resolve()
+    },
+    log: () => {},
+    signal: new AbortController().signal,
+  } as never)
+  await s.prompt({ text: "go" })
+  await done.promise
+  const plan = events.find((e) => e.type === "plan.updated")
+  expect(plan?.type === "plan.updated" && plan.data.entries[0]?.content).toBe("step 1")
+  expect(events.some((e) => e.type === "usage.updated" && e.data.contextLimit !== undefined)).toBe(false)
+  await s.close()
+})

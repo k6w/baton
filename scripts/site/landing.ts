@@ -204,8 +204,8 @@ ${installBox("top")}
 </div>
 </div>
 <figure class="shot">
-<div class="win" data-video="assets/media/demo.mp4"><img src="assets/screenshot.png" alt="Baton in Windows Terminal: the lead has split a task across Claude, Codex, Gemini and OpenCode workers; their cards show edits, diffs and tests, and the bus shows their messages" width="1400" height="788" fetchpriority="high"></div>
-<figcaption><a class="play" href="assets/media/demo.mp4" data-play><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z"/></svg>Play the recording <span>34 s</span></a><span>A real <code>baton demo</code> run in Windows Terminal: simulated agents, so no account and no tokens.</span></figcaption>
+<div class="win" data-video="assets/media/demo.mp4"><img src="assets/screenshot.png" alt="The Baton terminal app mid-run: the lead has split a task across Claude, Codex, Gemini and OpenCode workers; their cards show todo checklists, a highlighted diff, code blocks and context gauges, and the bus shows their messages" width="1600" height="1091" fetchpriority="high"></div>
+<figcaption><a class="play" href="assets/media/demo.mp4" data-play><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z"/></svg>Play the recording <span>34 s</span></a><span>A real <code>baton demo</code> run: a question answered in the inbox, then review and merge. Simulated agents, so no account and no tokens.</span></figcaption>
 </figure>
 </section>
 
@@ -213,17 +213,19 @@ ${installBox("top")}
 <div class="sec-head"><h2 id="run-h">How a run goes</h2><p>Every task goes through the same four steps. The lead decides who plays when; you can step in at any point.</p></div>
 ${score()}
 <ol class="measures">${MEASURES.map(([n, t, x, href]) => `<li><h3><span>${n}</span>${t}</h3><p>${x}</p><a href="${href}">Read more<span class="sr"> about ${t.toLowerCase()}</span></a></li>`).join("")}</ol>
+<figure class="still"><img src="assets/media/tui-timeline.png" alt="The team timeline over the running team: one lane per agent with its tool calls, approvals, messages and merges over time" width="1600" height="1091" loading="lazy"><figcaption><kbd>alt</kbd>+<kbd>l</kbd> shows the run as a timeline, one lane per agent. Enter opens the replay at that moment.</figcaption></figure>
 </section>
 
 <section class="charge" aria-labelledby="charge-h">
 <div class="sec-head"><h2 id="charge-h">You stay in charge</h2><p>Agents ask before they do anything you haven’t allowed, and one switch sets how much that is.</p></div>
 <div class="charge-grid">${dial}${rows(CONTROL)}</div>
-<figure class="still"><img src="assets/media/tui-inbox.png" alt="The inbox open over the running team: codex-1 asks to run git diff --stat, with keys to allow once, always allow, deny or always deny" width="1400" height="788" loading="lazy"><figcaption><kbd>ctrl</kbd>+<kbd>a</kbd> opens the inbox over the running team. <kbd>a</kbd> allows this request once.</figcaption></figure>
+<figure class="still"><img src="assets/media/tui-inbox.png" alt="The inbox open over the running team: claude-1 asks which approach to take for the theme tokens, with three numbered options and an Other field; codex-1 waits for approval below it" width="1600" height="1091" loading="lazy"><figcaption><kbd>ctrl</kbd>+<kbd>a</kbd> opens the inbox over the running team. A number key picks an answer, <kbd>a</kbd> allows a request.</figcaption></figure>
 </section>
 
 <section class="team" aria-labelledby="team-h">
 <div class="sec-head"><h2 id="team-h">Workers get a real brief</h2><p>A worker only knows what it’s told. These decide what it’s told.</p></div>
 ${rows(TEAM)}
+<figure class="still"><img src="assets/media/tui-zoom.png" alt="A zoomed worker: its todo list, tool calls folded to one line, a syntax-highlighted code block in its reply, and the review and merge notes" width="1600" height="1091" loading="lazy"><figcaption><kbd>z</kbd> zooms into one agent: its todo list, folded tool calls, highlighted code, and the review that let it merge.</figcaption></figure>
 </section>
 
 <section class="agents" aria-labelledby="agents-h">
@@ -236,8 +238,8 @@ ${rows(TEAM)}
 <section class="reach" aria-labelledby="reach-h">
 <div class="sec-head"><h2 id="reach-h">Outside the terminal</h2><p>The same team, from other places.</p></div>
 <div class="web-shots">
-<figure><img src="assets/media/web-desktop.png" alt="The web view on a desktop browser: the activity feed with results and messages between agents, the agent list on the left, run totals on the right" width="1440" height="900" loading="lazy"><figcaption>The web view: what agents tell each other, newest first.</figcaption></figure>
-<figure><img src="assets/media/web-phone.png" alt="The web view on a phone: an approval card for codex-1 with Allow once, Allow always and Deny buttons" width="780" height="1688" loading="lazy"><figcaption>On a phone: one tap to allow.</figcaption></figure>
+<figure><img src="assets/media/web-desktop.png" alt="The web view in a desktop browser: the inbox with claude-1's question card, its options to pick, the agent list on the left and run totals on the right" width="1440" height="900" loading="lazy"><figcaption>The web view: answer an agent’s question from the browser.</figcaption></figure>
+<figure><img src="assets/media/web-phone.png" alt="The web view on a phone: a working agent's conversation with its to-do list, a message typed to it, and the Auto, Steer and Queue delivery toggle" width="824" height="1830" loading="lazy"><figcaption>On a phone: steer a working agent, or queue for its next turn.</figcaption></figure>
 </div>
 ${rows(REACH)}
 </section>

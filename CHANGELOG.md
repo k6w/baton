@@ -5,6 +5,8 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+## 0.5.0 — 2026-11-29
+
 **Programs agents leave running**
 - When an agent stops (kill, finish and stop, sleep, run end, Baton exit), Baton ends its process tree as before, then
   looks for programs that detached from it (`start` / Start-Process, `nohup &`, `setsid`, a Blender it opened, a dev

@@ -2223,10 +2223,11 @@ export class Runtime {
   }
 
   // ── presence (shared runs) ──
-  private viewers = new Map<string, { name: string; via: string }>()
+  private viewers = new Map<string, { name: string; via: string; readOnly?: boolean }>()
 
-  joinViewer(id: string, name: string, via: string) {
-    this.viewers.set(id, { name, via })
+  /** `readOnly`: watching through a share link (can't act on the run). */
+  joinViewer(id: string, name: string, via: string, readOnly?: boolean) {
+    this.viewers.set(id, readOnly ? { name, via, readOnly: true } : { name, via })
     this.emitPresence()
   }
 

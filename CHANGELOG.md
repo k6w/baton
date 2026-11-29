@@ -24,6 +24,11 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
   fresh session (resume unsupported or failed) gets its checkpoint, worktree state and original task with its
   first prompt. Cards show `ckpt 4m`; the lead has `read_checkpoint(agent)`.
 
+**Read-only share links**
+- `baton web --share [--expires 2h] [--name "Sam"]` or `/share` makes a link someone can watch the run live
+  through without acting on it: every action route refuses it, everything it receives is redacted, it expires
+  (`[remote] share_ttl`, default 2h), caps concurrent viewers and is revocable from the devices list; viewers
+  show up as `2 watching: Sam (read-only), iPhone` (docs/remote.md, "Sharing a read-only view").
 **Agent self-test**
 - `baton selftest [agent…]` shows which agent integrations still work after a CLI update: detect, a free
   session start, and with `--real` a small real task under a cost cap. It remembers the last good version

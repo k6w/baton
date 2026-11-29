@@ -9,12 +9,17 @@
  * still works until revoked ("legacy link"). Whatever the token, the API is a fixed allowlist and slash
  * commands are limited to `[remote] commands` (remote-allow.ts). One-tap approve/deny links in
  * notifications use per-request HMAC signatures instead, so no token leaves the machine.
+ *
+ * Read-only share links (`baton web --share`, `/share`; remote-shares.ts) carry their own `v_` token: such a
+ * viewer may only use the routes marked `viewer` below (reading the run), gets everything with secrets
+ * redacted, and shows up in presence as read-only. Every other route — and any route added later
+ * without the mark — refuses it with 403.
  */
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { hostname, networkInterfaces } from "node:os"
+import { hostname, networkInterfaces, userInfo } from "node:os"
 import { join } from "node:path"
-import { digest, digestText, redactSecrets, stateDir } from "@batonsh/kernel"
+import { digest, digestText, redactDeep, redactSecrets, stateDir } from "@batonsh/kernel"
 import type { WrongProjectView } from "@batonsh/protocol"
 import qrcode from "qrcode-generator"
 import { hostAllowed, hostOf, misdirected } from "./host-guard.ts"
@@ -25,6 +30,7 @@ import { remoteAutonomyRefusal, remoteInputRefusal } from "./remote-allow.ts"
 import { type Caller, type DeviceInfo, deviceName, deviceStore } from "./remote-devices.ts"
 import { projectFiles } from "./remote-files.ts"
 import { REMOTE_PAGE } from "./remote-page.ts"
+import { formatSpan, parseDuration, SHARE_DEFAULT_TTL_MS, type ShareInfo, shareStore } from "./remote-shares.ts"
 import { sleepNow } from "./resources.ts"
 import type { Runtime } from "./runtime.ts"
 import { buildView, memoryPanel, type WebView } from "./web-view.ts"
@@ -94,22 +100,44 @@ export interface DeviceList {
   devices: DeviceInfo[]
   /** Whether the shared link token still works. */
   legacy: boolean
+  /** Read-only share links that still work, with how many browsers watch through each now. */
+  shares: (ShareInfo & { watching: number })[]
 }
 
 export function remoteDevices(projectRoot: string): DeviceList {
-  return { devices: deviceStore(projectRoot).list(), legacy: !remoteSecrets(projectRoot).legacyRevoked }
+  return {
+    devices: deviceStore(projectRoot).list(),
+    legacy: !remoteSecrets(projectRoot).legacyRevoked,
+    shares: shareStore(projectRoot)
+      .list()
+      .map((s) => ({ ...s, watching: streams.get(`${projectRoot}|${s.id}`)?.size ?? 0 })),
+  }
 }
 
-/** Sign a device out (`legacy`: the shared link; `all`: every device and the shared link). */
-export function revokeRemote(projectRoot: string, what: { deviceId?: string; all?: boolean; legacy?: boolean }): { ok: boolean; revoked: number } {
+/** Sign a device out (`legacy`: the shared link; `shareId`: one share link; `all`: every device, share link and the shared link). */
+export function revokeRemote(
+  projectRoot: string,
+  what: { deviceId?: string; shareId?: string; all?: boolean; legacy?: boolean },
+): { ok: boolean; revoked: number } {
   const store = deviceStore(projectRoot)
+  const shares = shareStore(projectRoot)
   let revoked = 0
   if (what.all) {
     for (const d of store.list()) closeStreams(projectRoot, d.id)
     revoked += store.revokeAll()
-  } else if (what.deviceId && store.revoke(what.deviceId)) {
-    closeStreams(projectRoot, what.deviceId)
-    revoked++
+    for (const s of shares.list()) closeStreams(projectRoot, s.id)
+    revoked += shares.revokeAll()
+  } else {
+    if (what.deviceId && store.revoke(what.deviceId)) {
+      closeStreams(projectRoot, what.deviceId)
+      revoked++
+    }
+    // a share id given as a device id (the lists show both) still works
+    const sid = what.shareId ?? what.deviceId
+    if (sid && shares.revoke(sid)) {
+      closeStreams(projectRoot, sid)
+      revoked++
+    }
   }
   if ((what.all || what.legacy) && !remoteSecrets(projectRoot).legacyRevoked) {
     revokeLegacy(projectRoot)
@@ -127,7 +155,7 @@ const streams = new Map<string, Set<() => void>>()
 function closeStreams(projectRoot: string, caller: string): void {
   for (const close of [...(streams.get(`${projectRoot}|${caller}`) ?? [])]) close()
 }
-const callerId = (c: Caller) => (c.kind === "device" ? c.device.id : "legacy")
+const callerId = (c: Caller) => (c.kind === "device" ? c.device.id : c.kind === "viewer" ? c.share.id : "legacy")
 
 function same(a: string, b: string): boolean {
   const x = Buffer.from(a)
@@ -176,6 +204,27 @@ export function remoteView(
 ): WebView & { wrongProject?: WrongProjectView } {
   const wrongProject = projectWarning(rt)
   return { ...buildView(rt.state, { projectRoot: rt.projectRoot, ...opts }), ...(wrongProject ? { wrongProject } : {}) }
+}
+
+/** What a share-link viewer is told about its access (the page's "watching (read-only)" badge). */
+export interface ViewAccess {
+  readOnly: true
+  name: string
+  sharedBy: string
+  expiresAt: number
+}
+
+/**
+ * The view as `caller` gets it: a read-only viewer's copy says so (`access`) and has every string
+ * redacted — feeds, diffs, tool output, names — since it may be on someone else's screen.
+ */
+export function viewFor(rt: Runtime, caller: Caller, opts: { sent?: Map<string, number>; versions?: Map<string, number> } = {}) {
+  const v = remoteView(rt, opts)
+  if (caller.kind !== "viewer") return v
+  const access: ViewAccess = { readOnly: true, name: caller.share.name, sharedBy: caller.share.sharedBy, expiresAt: caller.share.expiresAt }
+  // a viewer can't act: the project-move banner (it offers a Move button) is not theirs to see
+  const { wrongProject: _, ...rest } = v
+  return { ...redactDeep(rest), access }
 }
 
 /** The run's digest since `since` for the web view: every text redacted (it can quote agents' results). */
@@ -276,14 +325,199 @@ export function tailscaleUnserve(): void {
   if (Bun.which("tailscale")) Bun.spawnSync(["tailscale", "serve", "--https=443", "off"], { windowsHide: true, stdout: "ignore", stderr: "ignore" })
 }
 
+// ───────────────────────────── routes ─────────────────────────────
+
+interface RouteCtx {
+  rt: Runtime
+  req: Request
+  url: URL
+  body: Record<string, unknown>
+  /** The person on the other end, as they introduced themselves. */
+  who?: string
+  caller: Caller
+  respond: (agentId: string, requestId: string, decision: string, who?: string) => Promise<boolean>
+}
+
+interface Route {
+  /** A read-only share-link viewer may use it. Only reading routes are marked; anything unmarked refuses viewers. */
+  viewer?: true
+  run(c: RouteCtx): Response | Promise<Response>
+}
+
+/** GET routes: reading the run. */
+const GET_ROUTES: Record<string, Route> = {
+  "/api/view": { viewer: true, run: ({ rt, caller }) => json(viewFor(rt, caller)) },
+  "/api/stream": { viewer: true, run: ({ rt, req, who, caller }) => stream(rt, req.signal, who, caller) },
+  "/api/devices": { run: ({ rt, caller }) => json({ ...remoteDevices(rt.projectRoot), current: callerId(caller) }) },
+  // names of the project's files for @path completion: read-only, git ls-files only (viewers have no composer)
+  "/api/files": { run: async ({ rt, url }) => json(await projectFiles(rt.projectRoot, url.searchParams.get("q") ?? "")) },
+  // the whole text of a result / message the bus clipped ("Open full result"); not for read-only viewers
+  "/api/full": {
+    run: ({ rt, url }) => {
+      const r = rt.fullText({ messageId: url.searchParams.get("msg") ?? undefined, resultId: url.searchParams.get("result") ?? undefined })
+      return r ? json(r) : json({ error: "no stored text for that message" }, 404)
+    },
+  },
+  // a worker's diff for the review screen; like /diff: off when "diff" is taken out of [remote] commands
+  "/api/diff": {
+    run: async ({ rt, url }) => {
+      if (!rt.config.remote.commands.includes("diff")) return json({ error: 'showing diffs here is off ("diff" in [remote] commands)', refused: true }, 403)
+      const agentId = url.searchParams.get("agentId") ?? ""
+      if (!rt.agents.has(agentId) && !rt.state.workspaces.has(agentId)) return json({ error: "no such agent" }, 404)
+      const patch = await rt.collab.diff(agentId, [])
+      const MAX = 512 * 1024
+      if (patch.length <= MAX) return json({ patch })
+      const cut = patch.lastIndexOf("\ndiff --git ", MAX)
+      return json({ patch: patch.slice(0, cut > 0 ? cut + 1 : MAX), truncated: true })
+    },
+  },
+  // "while you were away": what happened since a moment (ms epoch), secrets redacted like notifications
+  "/api/digest": {
+    viewer: true,
+    run: ({ rt, url }) => {
+      const since = Number(url.searchParams.get("since"))
+      if (!Number.isFinite(since) || since <= 0) return json({ error: "since (ms) required" }, 400)
+      return json(remoteDigest(rt, since))
+    },
+  },
+  // memory per agent (the page asks every 10 s while its Memory panel shows; that keeps sampling on)
+  "/api/memory": {
+    viewer: true,
+    run: async ({ rt, caller }) => {
+      const m = memoryPanel(await rt.resources.snapshot(true), rt.orchestrator()?.info.agentId)
+      return json(caller.kind === "viewer" ? redactDeep(m) : m)
+    },
+  },
+}
+
+/** POST routes: everything that acts on the run. None is open to viewers. */
+const POST_ROUTES: Record<string, Route> = {
+  "/api/submit": {
+    run: async ({ rt, body, who }) => {
+      const text = String(body.text ?? "").trim()
+      if (!text) return json({ error: "empty" }, 400)
+      const refused = remoteInputRefusal(rt, text)
+      if (refused) return json({ error: refused, refused: true }, 403)
+      const delivery = body.delivery === "steer" || body.delivery === "queue" ? body.delivery : undefined
+      return json(await handleInput(rt, text, { who, delivery, origin: "remote" }))
+    },
+  },
+  "/api/cancel": {
+    run: ({ rt, body }) => {
+      rt.cancelInput(String(body.inputId))
+      return json({ ok: true })
+    },
+  },
+  "/api/edit": {
+    run: ({ rt, body }) => {
+      rt.editInput(String(body.inputId), String(body.text ?? ""))
+      return json({ ok: true })
+    },
+  },
+  "/api/respond": {
+    run: async ({ body, who, respond }) =>
+      json({ ok: await respond(String(body.agentId), String(body.requestId), String(body.decision ?? body.optionId), who) }),
+  },
+  "/api/answer": {
+    run: async ({ rt, body, who }) => {
+      // answers: { [question]: "label" | "a, b" | own text }; null / decline: true declines it
+      const a = body.answers
+      const answers =
+        body.decline === true || a === null
+          ? null
+          : a && typeof a === "object" && !Array.isArray(a)
+            ? Object.fromEntries(Object.entries(a).map(([k, v]) => [k, String(v)]))
+            : undefined
+      if (answers === undefined) return json({ error: "answers required" }, 400)
+      await rt.answerQuestion(String(body.agentId), String(body.requestId), answers, who)
+      return json({ ok: true })
+    },
+  },
+  "/api/autonomy": {
+    run: async ({ rt, body }) => {
+      const mode = String(body.mode)
+      if (!["normal", "ask", "auto", "yolo"].includes(mode)) return json({ error: "bad mode" }, 400)
+      const refused = remoteAutonomyRefusal(rt, mode)
+      if (refused) return json({ error: refused, refused: true }, 403)
+      return json(await rt.setAutonomy(mode as "normal"))
+    },
+  },
+  "/api/merge": {
+    run: async ({ rt, body }) => {
+      // landing work in the project is never a stray tap: the page asks first and says so
+      if (body.confirm !== true) return json({ error: "confirm the merge (send confirm: true)" }, 400)
+      return json(await rt.collab.merge(String(body.agentId)))
+    },
+  },
+  "/api/devices/rename": { run: ({ rt, body }) => json(renameDevice(rt.projectRoot, String(body.deviceId), String(body.name ?? ""))) },
+  "/api/devices/revoke": {
+    run: ({ rt, body }) =>
+      json(
+        revokeRemote(rt.projectRoot, {
+          deviceId: typeof body.deviceId === "string" ? body.deviceId : undefined,
+          shareId: typeof body.shareId === "string" ? body.shareId : undefined,
+          all: body.all === true,
+          legacy: body.legacy === true,
+        }),
+      ),
+  },
+  "/api/sleep": { run: async ({ rt, body }) => json(await sleepNow(rt, String(body.agentId))) },
+  "/api/interrupt": {
+    run: async ({ rt, body }) => {
+      await rt.interrupt(String(body.agentId))
+      return json({ ok: true })
+    },
+  },
+  "/api/plan": {
+    run: ({ rt, body }) => json({ ok: rt.collab.decidePlan(body.approve === true, typeof body.notes === "string" ? body.notes : undefined) }),
+  },
+  "/api/project/ignore": {
+    run: ({ rt }) => {
+      ignoreProjectWarning(rt)
+      return json({ ok: true })
+    },
+  },
+  "/api/project/move": {
+    run: async ({ rt, body }) => {
+      // the wrong-project banner's Move: only to the folder Baton suggested, never a path from the phone
+      // (typing /move <folder> there needs "move" in [remote] commands)
+      if (body.confirm !== true) return json({ error: "confirm the move (send confirm: true)" }, 400)
+      const guess = projectWarning(rt)?.guess
+      if (!guess) return json({ error: "Baton has no folder to suggest here — use /move <folder> in the terminal" }, 400)
+      const workers = body.workers === "merge" || body.workers === "stop" ? body.workers : undefined
+      return json(await moveSession(rt, { to: guess, ...(workers ? { workers } : {}) }))
+    },
+  },
+}
+
+/**
+ * Every token-authenticated API route and whether a read-only viewer may use it. Besides these the
+ * server has /api/pair (no token: trades a pairing code) and /act/… (per-request HMAC signature).
+ */
+export function remoteRoutes(): { method: "GET" | "POST"; path: string; viewer: boolean }[] {
+  return [
+    ...Object.entries(GET_ROUTES).map(([path, r]) => ({ method: "GET" as const, path, viewer: !!r.viewer })),
+    ...Object.entries(POST_ROUTES).map(([path, r]) => ({ method: "POST" as const, path, viewer: !!r.viewer })),
+  ]
+}
+
+export const READ_ONLY_REFUSAL = "This is a read-only link: you can watch the run, not act on it."
+
 export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: number; tls?: boolean } = {}): RemoteServer {
   const certificate = opts.tls ? remoteCertificate(rt.projectRoot) : undefined
   const { secret } = remoteSecrets(rt.projectRoot)
   const devices = deviceStore(rt.projectRoot)
-  const authed = (req: Request, url: URL): Caller | undefined => {
+  const shares = shareStore(rt.projectRoot)
+  const authed = (req: Request, url: URL, from: string): Caller | "blocked" | undefined => {
     const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1]
     const t = bearer ?? url.searchParams.get("t") ?? ""
     if (!t) return undefined
+    // share tokens: wrong ones count against the address, like pairing codes
+    if (t.startsWith("v_")) {
+      if (shares.blocked(from)) return "blocked"
+      const share = shares.check(t, from)
+      return share ? { kind: "viewer", share } : undefined
+    }
     const device = devices.check(t)
     if (device) return { kind: "device", device }
     // read each time: revoking or rotating the link applies to a running server
@@ -349,7 +583,8 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
         rt.emit({ type: "log", data: { level: "info", message: `web view: paired ${paired.device.name}` } })
         return json(paired)
       }
-      const caller = authed(req, url)
+      const caller = authed(req, url, srv.requestIP(req)?.address ?? "")
+      if (caller === "blocked") return json({ error: "Too many wrong links from this device. Try again later." }, 429)
       if (!caller) return json({ error: "unauthorized" }, 401)
       // the person on the other end, as they introduced themselves (shared runs)
       // URL-encoded by the page (headers can't carry most scripts); older pages send it plain
@@ -359,111 +594,13 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
         name = decodeURIComponent(raw)
       } catch {}
       const who = name.trim().slice(0, 40) || undefined
+      const route = req.method === "GET" ? GET_ROUTES[path] : req.method === "POST" ? POST_ROUTES[path] : undefined
+      // read-only links: only the routes marked for viewers, whatever the method or path
+      if (caller.kind === "viewer" && !route?.viewer) return json({ error: READ_ONLY_REFUSAL, readOnly: true }, 403)
+      if (!route) return json({ error: req.method === "POST" ? "not found" : "method not allowed" }, req.method === "POST" ? 404 : 405)
       try {
-        if (req.method === "GET" && path === "/api/view") return json(remoteView(rt))
-        if (req.method === "GET" && path === "/api/stream") return stream(rt, req.signal, who, callerId(caller))
-        if (req.method === "GET" && path === "/api/devices") return json({ ...remoteDevices(rt.projectRoot), current: callerId(caller) })
-        // names of the project's files for @path completion: read-only, git ls-files only
-        // the whole text of a result / message the bus clipped ("Open full result")
-        if (req.method === "GET" && path === "/api/full") {
-          const r = rt.fullText({ messageId: url.searchParams.get("msg") ?? undefined, resultId: url.searchParams.get("result") ?? undefined })
-          return r ? json(r) : json({ error: "no stored text for that message" }, 404)
-        }
-        if (req.method === "GET" && path === "/api/files") return json(await projectFiles(rt.projectRoot, url.searchParams.get("q") ?? ""))
-        // "while you were away": what happened since a moment (ms epoch), secrets redacted like notifications
-        if (req.method === "GET" && path === "/api/digest") {
-          const since = Number(url.searchParams.get("since"))
-          if (!Number.isFinite(since) || since <= 0) return json({ error: "since (ms) required" }, 400)
-          return json(remoteDigest(rt, since))
-        }
-        // memory per agent (the page asks every 10 s while its Memory panel shows; that keeps sampling on)
-        if (req.method === "GET" && path === "/api/memory") return json(memoryPanel(await rt.resources.snapshot(true), rt.orchestrator()?.info.agentId))
-        // one worker's unmerged diff, for commenting on its lines (read-only; capped for phones)
-        if (req.method === "GET" && path === "/api/diff") {
-          // like /diff: off when "diff" is taken out of [remote] commands
-          if (!rt.config.remote.commands.includes("diff")) return json({ error: 'showing diffs here is off ("diff" in [remote] commands)', refused: true }, 403)
-          const agentId = url.searchParams.get("agentId") ?? ""
-          if (!rt.agents.has(agentId) && !rt.state.workspaces.has(agentId)) return json({ error: "no such agent" }, 404)
-          const patch = await rt.collab.diff(agentId, [])
-          const MAX = 512 * 1024
-          if (patch.length <= MAX) return json({ patch })
-          const cut = patch.lastIndexOf("\ndiff --git ", MAX)
-          return json({ patch: patch.slice(0, cut > 0 ? cut + 1 : MAX), truncated: true })
-        }
-        if (req.method !== "POST") return json({ error: "method not allowed" }, 405)
-        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
-        switch (path) {
-          case "/api/submit": {
-            const text = String(body.text ?? "").trim()
-            if (!text) return json({ error: "empty" }, 400)
-            const refused = remoteInputRefusal(rt, text)
-            if (refused) return json({ error: refused, refused: true }, 403)
-            const delivery = body.delivery === "steer" || body.delivery === "queue" ? body.delivery : undefined
-            return json(await handleInput(rt, text, { who, delivery, origin: "remote" }))
-          }
-          case "/api/cancel":
-            rt.cancelInput(String(body.inputId))
-            return json({ ok: true })
-          case "/api/edit":
-            rt.editInput(String(body.inputId), String(body.text ?? ""))
-            return json({ ok: true })
-          case "/api/respond":
-            return json({ ok: await respond(String(body.agentId), String(body.requestId), String(body.decision ?? body.optionId), who) })
-          case "/api/answer": {
-            // answers: { [question]: "label" | "a, b" | own text }; null / decline: true declines it
-            const a = body.answers
-            const answers =
-              body.decline === true || a === null
-                ? null
-                : a && typeof a === "object" && !Array.isArray(a)
-                  ? Object.fromEntries(Object.entries(a).map(([k, v]) => [k, String(v)]))
-                  : undefined
-            if (answers === undefined) return json({ error: "answers required" }, 400)
-            await rt.answerQuestion(String(body.agentId), String(body.requestId), answers, who)
-            return json({ ok: true })
-          }
-          case "/api/autonomy": {
-            const mode = String(body.mode)
-            if (!["normal", "ask", "auto", "yolo"].includes(mode)) return json({ error: "bad mode" }, 400)
-            const refused = remoteAutonomyRefusal(rt, mode)
-            if (refused) return json({ error: refused, refused: true }, 403)
-            return json(await rt.setAutonomy(mode as "normal"))
-          }
-          case "/api/merge":
-            // landing work in the project is never a stray tap: the page asks first and says so
-            if (body.confirm !== true) return json({ error: "confirm the merge (send confirm: true)" }, 400)
-            return json(await rt.collab.merge(String(body.agentId)))
-          case "/api/devices/rename":
-            return json(renameDevice(rt.projectRoot, String(body.deviceId), String(body.name ?? "")))
-          case "/api/devices/revoke":
-            return json(
-              revokeRemote(rt.projectRoot, {
-                deviceId: typeof body.deviceId === "string" ? body.deviceId : undefined,
-                all: body.all === true,
-                legacy: body.legacy === true,
-              }),
-            )
-          case "/api/sleep":
-            return json(await sleepNow(rt, String(body.agentId)))
-          case "/api/interrupt":
-            await rt.interrupt(String(body.agentId))
-            return json({ ok: true })
-          case "/api/plan":
-            return json({ ok: rt.collab.decidePlan(body.approve === true, typeof body.notes === "string" ? body.notes : undefined) })
-          case "/api/project/ignore":
-            ignoreProjectWarning(rt)
-            return json({ ok: true })
-          case "/api/project/move": {
-            // the wrong-project banner's Move: only to the folder Baton suggested, never a path from the phone
-            // (typing /move <folder> there needs "move" in [remote] commands)
-            if (body.confirm !== true) return json({ error: "confirm the move (send confirm: true)" }, 400)
-            const guess = projectWarning(rt)?.guess
-            if (!guess) return json({ error: "Baton has no folder to suggest here — use /move <folder> in the terminal" }, 400)
-            const workers = body.workers === "merge" || body.workers === "stop" ? body.workers : undefined
-            return json(await moveSession(rt, { to: guess, ...(workers ? { workers } : {}) }))
-          }
-        }
-        return json({ error: "not found" }, 404)
+        const body = req.method === "POST" ? ((await req.json().catch(() => ({}))) as Record<string, unknown>) : {}
+        return await route.run({ rt, req, url, body, who, caller, respond })
       } catch (e) {
         return json({ error: e instanceof Error ? e.message : String(e) }, 400)
       }
@@ -488,9 +625,17 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
 }
 
 /** Newline-delimited JSON views, pushed when the run changes (at most ~4 per second). */
-function stream(rt: Runtime, signal: AbortSignal, who: string | undefined, caller: string): Response {
+function stream(rt: Runtime, signal: AbortSignal, who: string | undefined, from: Caller): Response {
+  const caller = callerId(from)
+  const liveKey = `${rt.projectRoot}|${caller}`
+  const share = from.kind === "viewer" ? from.share : undefined
+  // a share link lets a few browsers watch at once, not everyone it gets forwarded to
+  if (share && (streams.get(liveKey)?.size ?? 0) >= share.maxViewers)
+    return json({ error: `This link is already open in ${share.maxViewers} browser${share.maxViewers === 1 ? "" : "s"}: ask for a new one.` }, 429)
   const viewerId = `web_${Math.random().toString(36).slice(2)}`
-  if (who) rt.joinViewer(viewerId, who, "web")
+  // viewers show up under the name the link was made for (marked read-only), not one they pick
+  if (share) rt.joinViewer(viewerId, share.name, "share", true)
+  else if (who) rt.joinViewer(viewerId, who, "web")
   signal.addEventListener("abort", () => rt.leaveViewer(viewerId), { once: true })
   const enc = new TextEncoder()
   // feeds this connection already has, by version: each push carries only the ones that changed
@@ -498,7 +643,7 @@ function stream(rt: Runtime, signal: AbortSignal, who: string | undefined, calle
   let timer: ReturnType<typeof setTimeout> | undefined
   let off: (() => void) | undefined
   let ping: ReturnType<typeof setInterval> | undefined
-  const liveKey = `${rt.projectRoot}|${caller}`
+  let expiry: ReturnType<typeof setTimeout> | undefined
   let cut: (() => void) | undefined
   const forget = () => {
     if (cut) streams.get(liveKey)?.delete(cut)
@@ -509,7 +654,7 @@ function stream(rt: Runtime, signal: AbortSignal, who: string | undefined, calle
         timer = undefined
         try {
           const versions = new Map<string, number>()
-          ctrl.enqueue(enc.encode(`${JSON.stringify(remoteView(rt, { sent, versions }))}\n`))
+          ctrl.enqueue(enc.encode(`${JSON.stringify(viewFor(rt, from, { sent, versions }))}\n`))
           // only what went out counts as sent: a view that failed to build goes out in full next time
           for (const [id, v] of versions) sent.set(id, v)
         } catch {}
@@ -528,6 +673,7 @@ function stream(rt: Runtime, signal: AbortSignal, who: string | undefined, calle
         forget()
         off?.()
         if (timer) clearTimeout(timer)
+        if (expiry) clearTimeout(expiry)
         clearInterval(ping)
         try {
           ctrl.close()
@@ -541,12 +687,15 @@ function stream(rt: Runtime, signal: AbortSignal, who: string | undefined, calle
       }
       if (!streams.has(liveKey)) streams.set(liveKey, new Set())
       streams.get(liveKey)?.add(cut)
+      // an expiring link ends on time, not on the viewer's next request
+      if (share) expiry = setTimeout(() => cut?.(), Math.max(0, share.expiresAt - Date.now()))
     },
     cancel() {
       forget()
       rt.leaveViewer(viewerId)
       off?.()
       if (timer) clearTimeout(timer)
+      if (expiry) clearTimeout(expiry)
       clearInterval(ping)
     },
   })
@@ -639,4 +788,56 @@ export function approvalLinks(rt: Runtime, agentId: string, requestId: string): 
   const { secret } = remoteSecrets(rt.projectRoot)
   const link = (d: "allow" | "deny") => `${base}/act/${agentId}/${requestId}/${d}?sig=${signAction(secret, agentId, requestId, d)}`
   return { allow: link("allow"), deny: link("deny") }
+}
+
+/** A read-only share link, as `remote.share` reports it. */
+export interface ShareLink {
+  /** Open it to watch: the share token is in the fragment (never sent to servers by browsers, never a device token). */
+  url: string
+  qr: string[]
+  share: ShareInfo
+  /** "2h", "45m": how long it works. */
+  expiresIn: string
+  /** Things to say loudly before handing the link out. */
+  warnings: string[]
+}
+
+/** What to warn about when a share link is made on a server like `s`. */
+export function shareWarnings(s: { lan: boolean; tls: boolean; publicUrl?: string }, publicUrl?: string): string[] {
+  const out: string[] = []
+  const reachable = s.lan || !!s.publicUrl || !!publicUrl
+  if (!reachable)
+    out.push("This link only works on this machine (127.0.0.1): nobody else can open it. Add --lan (same network), --tailscale, or set [remote] public_url.")
+  if (s.lan && !s.tls && !s.publicUrl) out.push("Plain HTTP on your network: anyone on it can read the run as it streams. Add --https or use --tailscale.")
+  if (reachable) out.push("Anyone with this link can watch the run until it expires or you revoke it. Secrets are redacted; code, plans and messages are not.")
+  return out
+}
+
+const osUser = () => {
+  try {
+    return userInfo().username
+  } catch {
+    return ""
+  }
+}
+
+/** Make a read-only share link (starting the web view if needed). `expires`: "2h", "30m", … (default `[remote] share_ttl`). */
+export function remoteShare(
+  rt: Runtime,
+  opts: { name?: string; expires?: string; maxViewers?: number; sharedBy?: string; lan?: boolean; tls?: boolean; tailscale?: boolean } = {},
+): ShareLink {
+  const asked = opts.expires ? parseDuration(opts.expires) : undefined
+  if (opts.expires && !asked) throw new Error(`"${opts.expires}" isn't a duration: use e.g. 2h, 30m or 1d`)
+  const ttlMs = asked ?? parseDuration(rt.config.remote.share_ttl) ?? SHARE_DEFAULT_TTL_MS
+  const s = ensureRemote(rt, { lan: opts.lan, tls: opts.tls, tailscale: opts.tailscale })
+  const { token, share } = shareStore(rt.projectRoot).create({
+    name: opts.name,
+    sharedBy: opts.sharedBy || osUser(),
+    ttlMs,
+    maxViewers: opts.maxViewers ?? rt.config.remote.share_max_viewers,
+  })
+  const base = (s.publicUrl ?? rt.config.remote.public_url ?? s.url).replace(/\/$/, "")
+  const url = `${base}/#v=${token}`
+  rt.emit({ type: "log", data: { level: "info", message: `web view: read-only link for ${share.name} (${formatSpan(share.expiresAt - share.createdAt)})` } })
+  return { url, qr: qrLines(url), share, expiresIn: formatSpan(share.expiresAt - Date.now()), warnings: shareWarnings(s, rt.config.remote.public_url) }
 }

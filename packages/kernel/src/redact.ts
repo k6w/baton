@@ -118,3 +118,18 @@ export function redactSecrets(text: string): { text: string; count: number } {
     })
   return { text: out, count }
 }
+
+/** Every string in a JSON-like value (object keys included) with secrets redacted; other values as they are. */
+export function redactDeep<T>(value: T): T {
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") return redactSecrets(v).text
+    if (Array.isArray(v)) return v.map(walk)
+    if (v && typeof v === "object") {
+      const out: Record<string, unknown> = {}
+      for (const [k, x] of Object.entries(v)) out[redactSecrets(k).text] = walk(x)
+      return out
+    }
+    return v
+  }
+  return walk(value) as T
+}

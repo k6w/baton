@@ -9,7 +9,7 @@
  * - worktree and project paths shortened to the part that means something;
  * - command output without terminal escape codes.
  */
-import { type AttentionItem, attentionItems, collapseEchoes, displayStatus, type FeedItem, type RunState } from "@batonsh/kernel"
+import { type AttentionItem, attentionItems, collapseEchoes, displayStatus, type FeedItem, type RunState, watchers } from "@batonsh/kernel"
 import type { Question, ResourcesSnapshot, ToolKind } from "@batonsh/protocol"
 
 // ───────────────────────────── text ─────────────────────────────
@@ -444,6 +444,8 @@ export function buildView(s: RunState, opts: ViewOptions = {}) {
     autonomy: s.autonomy,
     mode: s.mode,
     viewers: [...new Set(s.viewers.map((v) => v.name))],
+    /** The same with read-only (share link) marking: { name, readOnly }. */
+    watchers: watchers(s.viewers),
     totals: s.totals,
     forecast,
     lead: lead ? { ...agentOf(s, lead), eta: etaOf(lead) } : undefined,

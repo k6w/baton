@@ -1,4 +1,8 @@
-/** Phone & web: starts the daemon's web view, shows a QR code that pairs a phone, and the paired devices (/web). */
+/**
+ * Phone & web: starts the daemon's web view, shows a QR code that pairs a phone, the paired devices
+ * and the read-only share links (/web); v makes a share link, x x revokes one (/share makes one too).
+ */
+import type { RemoteShareInfo } from "@batonsh/protocol"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { createSignal, onCleanup, onMount } from "solid-js"
 import { copyText } from "../clipboard.ts"
@@ -39,6 +43,35 @@ function chunks(text: string, width: number): string[] {
   return out.length ? out : [""]
 }
 
+/** `/share [name] [2h]`: a duration anywhere sets how long it works, the rest is who it's for. */
+export function parseShareArgs(arg: string): { name?: string; expires?: string } {
+  const words = arg.trim().split(/\s+/).filter(Boolean)
+  const dur = words.findIndex((w) => /^\d+(\.\d+)?(s|m|h|d)$/i.test(w))
+  const expires = dur >= 0 ? words[dur] : undefined
+  const name = words
+    .filter((_, i) => i !== dur)
+    .join(" ")
+    .replace(/^["']|["']$/g, "")
+  return { ...(name ? { name } : {}), ...(expires ? { expires } : {}) }
+}
+
+/** "1h 20m left" for a share link. */
+export function leftText(expiresAt: number, now: number): string {
+  const m = Math.round((expiresAt - now) / 60_000)
+  if (m <= 0) return "expiring"
+  if (m < 60) return `${m}m left`
+  if (m < 48 * 60) return `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ""} left`
+  return `${Math.round(m / 1440)}d left`
+}
+
+/** A just-made share link, as the screen shows it. */
+interface ShareMade {
+  url: string
+  share: RemoteShareInfo
+  expiresIn: string
+  warnings: string[]
+}
+
 export function ago(ts: number, now: number): string {
   const s = Math.max(0, Math.round((now - ts) / 1000))
   if (s < 60) return "just now"
@@ -57,6 +90,8 @@ export function RemoteOverlay(props: { onClose: () => void }) {
   const [error, setError] = createSignal<string | undefined>()
   const [devices, setDevices] = createSignal<DeviceRow[]>([])
   const [legacy, setLegacy] = createSignal(false)
+  const [shares, setShares] = createSignal<RemoteShareInfo[]>([])
+  const [made, setMade] = createSignal<ShareMade | undefined>()
   const [sel, setSel] = createSignal(0)
   /** A revoke waiting for its second press: the row id, or "all". */
   const [arming, setArming] = createSignal<string | undefined>()
@@ -74,15 +109,23 @@ export function RemoteOverlay(props: { onClose: () => void }) {
     const r = await ui.client?.call("remote.devices", {}).catch(() => undefined)
     if (!r) return
     setDevices(r.devices)
+    setShares(r.shares ?? [])
     setLegacy(r.legacy)
     setSel((s) => Math.min(s, Math.max(0, rows().length - 1)))
   }
-  /** Selectable rows: each device, then the shared link while it works. */
-  const rows = () => [...devices().map((d) => d.id), ...(legacy() ? [LEGACY] : [])]
+  /** Selectable rows: each device, each share link, then the shared link while it works. */
+  const rows = () => [...devices().map((d) => d.id), ...shares().map((x) => x.id), ...(legacy() ? [LEGACY] : [])]
+  const isShare = (id: string) => shares().some((x) => x.id === id)
   const revoke = async (what: string) => {
     setArming(undefined)
-    const r = await ui.client?.call("remote.revoke", what === "all" ? { all: true } : what === LEGACY ? { legacy: true } : { deviceId: what })
-    ui.toast(r?.ok ? (what === "all" ? "every device signed out" : "signed out") : "nothing to sign out")
+    const share = isShare(what)
+    const r = await ui.client?.call(
+      "remote.revoke",
+      what === "all" ? { all: true } : what === LEGACY ? { legacy: true } : share ? { shareId: what } : { deviceId: what },
+    )
+    if (share && made()?.share.id === what) setMade(undefined)
+    if (what === "all") setMade(undefined)
+    ui.toast(r?.ok ? (what === "all" ? "every device and share link signed out" : share ? "share link revoked" : "signed out") : "nothing to sign out")
     await refresh()
     // the open link changes once the shared token is gone
     if (what === "all" || what === LEGACY) await start({ lan: info()?.lan, tls: info()?.tls })
@@ -90,6 +133,22 @@ export function RemoteOverlay(props: { onClose: () => void }) {
   const copy = (text: string) => {
     const via = copyText(renderer, text)
     ui.toast(via.startsWith("nothing") ? `couldn't copy the link: ${via}` : "pairing link copied — it works once, for 10 minutes")
+  }
+  /** A new read-only link: copied, shown with its warnings. */
+  const share = async () => {
+    try {
+      const r = await ui.client?.call("remote.share", { lan: info()?.lan, tls: info()?.tls, sharedBy: ui.me || undefined })
+      if (!r) return
+      setMade(r)
+      const via = copyText(renderer, r.url)
+      ui.toast(
+        `read-only link ${via.startsWith("nothing") ? "made" : "copied"} · works for ${r.expiresIn}`,
+        r.warnings.some((w) => /only works on this machine|Plain HTTP/.test(w)) ? "warn" : undefined,
+      )
+      await refresh()
+    } catch (e) {
+      ui.toast(e instanceof Error ? e.message : String(e), "error")
+    }
   }
   onMount(() => void start())
   const tick = setInterval(() => {
@@ -110,7 +169,8 @@ export function RemoteOverlay(props: { onClose: () => void }) {
       if (id) armed === id ? void revoke(id) : setArming(id)
     } else if (ks === "shift+x") {
       if (rows().length) armed === "all" ? void revoke("all") : setArming("all")
-    } else if ((ks === "c" || ks === "y") && i) copy(i.pairUrl ?? i.openUrl)
+    } else if (ks === "v") void share()
+    else if ((ks === "c" || ks === "y") && i) copy(i.pairUrl ?? i.openUrl)
     else if (ks === "p") void start({ lan: i?.lan, tls: i?.tls })
     else if (ks === "l") void start({ lan: !i?.lan, tls: i?.tls })
     else if (ks === "h") void start({ lan: i?.lan, tls: !i?.tls })
@@ -131,7 +191,7 @@ export function RemoteOverlay(props: { onClose: () => void }) {
   const deviceLines = (): Line[] => {
     const t = ui.theme()
     const out: Line[] = [{ segs: [{ text: "Paired devices", fg: t.text, bold: true }] }]
-    if (!rows().length) out.push({ segs: [{ text: "  none yet — scan the code with your phone", fg: t.textMuted }] })
+    if (!devices().length && !legacy()) out.push({ segs: [{ text: "  none yet — scan the code with your phone", fg: t.textMuted }] })
     devices().forEach((d, n) => {
       const on = sel() === n
       out.push({
@@ -142,8 +202,23 @@ export function RemoteOverlay(props: { onClose: () => void }) {
         ],
       })
     })
+    if (shares().length) out.push({ segs: [{ text: "Read-only links", fg: t.text, bold: true }] })
+    shares().forEach((x, n) => {
+      const on = sel() === devices().length + n
+      out.push({
+        segs: [
+          { text: on ? "› " : "  ", fg: t.accent },
+          { text: x.name.padEnd(24).slice(0, 24), fg: on ? t.accent : t.text, bold: on },
+          { text: "  read-only", fg: t.info },
+          {
+            text: ` · ${x.watching ? `${x.watching} watching` : "nobody watching"} · ${leftText(x.expiresAt, now())} · max ${x.maxViewers}`,
+            fg: t.textMuted,
+          },
+        ],
+      })
+    })
     if (legacy()) {
-      const on = sel() === devices().length
+      const on = sel() === devices().length + shares().length
       out.push({
         segs: [
           { text: on ? "› " : "  ", fg: t.accent },
@@ -157,12 +232,18 @@ export function RemoteOverlay(props: { onClose: () => void }) {
       out.push({
         segs: [
           {
-            text: `  x again to ${armed === LEGACY ? "revoke the legacy link" : `sign out ${devices().find((d) => d.id === armed)?.name ?? "it"}`}`,
+            text: `  x again to ${
+              armed === LEGACY
+                ? "revoke the legacy link"
+                : isShare(armed)
+                  ? `revoke the read-only link for ${shares().find((x) => x.id === armed)?.name ?? "it"}`
+                  : `sign out ${devices().find((d) => d.id === armed)?.name ?? "it"}`
+            }`,
             fg: t.warning,
           },
         ],
       })
-    if (armed === "all") out.push({ segs: [{ text: "  X again to sign out every device and the legacy link", fg: t.warning }] })
+    if (armed === "all") out.push({ segs: [{ text: "  X again to sign out every device, share link and the legacy link", fg: t.warning }] })
     return out
   }
   const text = (): Line[] => {
@@ -201,6 +282,12 @@ export function RemoteOverlay(props: { onClose: () => void }) {
     else if (i.tls)
       out.push({ segs: [{ text: `HTTPS (Baton's certificate — trust it once on the phone) · ${i.fingerprint?.slice(0, 23) ?? ""}…`, fg: t.success }] })
     else if (i.lan) out.push({ segs: [{ text: "Plain HTTP on your network — h for HTTPS, t for Tailscale.", fg: t.warning }] })
+    const m = made()
+    if (m) {
+      out.push({ segs: [] }, { segs: [{ text: `Read-only link for ${m.share.name} · works for ${m.expiresIn}`, fg: t.text, bold: true }] })
+      for (const row of chunks(m.url, inner())) out.push({ segs: [{ text: row, fg: t.info }] })
+      for (const w of m.warnings) out.push({ segs: [{ text: `! ${w}`, fg: t.warning, bold: true }] })
+    }
     out.push({ segs: [] }, ...deviceLines(), { segs: [] })
     out.push({
       segs: [
@@ -213,7 +300,9 @@ export function RemoteOverlay(props: { onClose: () => void }) {
         keycap(t, "p"),
         { text: " new code  ", fg: t.textMuted },
         keycap(t, "c"),
-        { text: " copy link", fg: t.textMuted },
+        { text: " copy link  ", fg: t.textMuted },
+        keycap(t, "v"),
+        { text: " read-only link", fg: t.textMuted },
       ],
     })
     out.push({

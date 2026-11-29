@@ -532,8 +532,21 @@ export const BatonConfig = z.object({
        * "spawn:any" (raw adapters), "autonomy:any" (auto), "mode", "model", "pr", … to allow more.
        */
       commands: z.array(z.string().toLowerCase()).default([...REMOTE_COMMANDS]),
+      /** How long a read-only share link (`baton web --share`, `/share`) works: "2h", "30m", "1d". */
+      share_ttl: z.string().default("2h"),
+      /** Browsers that may watch through one share link at the same time. */
+      share_max_viewers: z.number().int().min(1).max(50).default(5),
     })
-    .default({ autostart: false, lan: false, port: 0, tls: "off", tailscale: false, commands: [...REMOTE_COMMANDS] }),
+    .default({
+      autostart: false,
+      lan: false,
+      port: 0,
+      tls: "off",
+      tailscale: false,
+      commands: [...REMOTE_COMMANDS],
+      share_ttl: "2h",
+      share_max_viewers: 5,
+    }),
   daemon: z
     .object({
       /** Keep the daemon alive after the last client detaches. */

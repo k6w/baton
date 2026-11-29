@@ -34,7 +34,7 @@ import { exportThemeFile, StylePicker, ThemePicker } from "./components/Looks.ts
 import { Orchestrator } from "./components/Orchestrator.tsx"
 import { CommandPalette, HelpOverlay, Inbox, type PaletteItem, Toasts, TodosOverlay } from "./components/Overlays.tsx"
 import { PeekOverlay } from "./components/Peek.tsx"
-import { RemoteOverlay } from "./components/Remote.tsx"
+import { parseShareArgs, RemoteOverlay } from "./components/Remote.tsx"
 import { ReplayBar } from "./components/ReplayBar.tsx"
 import { ScoresOverlay } from "./components/Scores.tsx"
 import { SettingsOverlay } from "./components/Settings.tsx"
@@ -850,6 +850,18 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         break
       case "web":
         ui.setOverlay("web")
+        break
+      case "share":
+        void call(ui.client?.call("remote.share", { ...parseShareArgs(arg), sharedBy: ui.me || undefined }), (r) => {
+          const via = copyText(renderer, r.url)
+          // the loud part first: a link nobody else can open, or one sent in the clear
+          const risk = r.warnings.find((w) => /only works on this machine|Plain HTTP/.test(w))
+          ui.toast(
+            `read-only link for ${r.share.name} ${via.startsWith("nothing") ? "made" : "copied"} · works for ${r.expiresIn}${risk ? ` · ${risk}` : ""}`,
+            risk ? "warn" : undefined,
+          )
+          ui.setOverlay("web")
+        })
         break
       case "a2a":
         void call(ui.client?.call("a2a.start", {}), (r) =>

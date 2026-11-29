@@ -51,6 +51,7 @@ export const LOCAL_COMMANDS: Record<string, string> = {
   recipes: "/recipes — browse workflows",
   welcome: "/welcome — the first-run screen",
   web: "/web — follow & approve from your phone (QR code)",
+  share: "/share [name] [2h] — a read-only link to watch this run (copied; revoke it in /web)",
   scores: "/scores — each agent's track record in this project",
   a2a: "/a2a — serve this team as an A2A agent (shows its URL)",
   vim: "/vim [on|off] — vim normal/insert modes in the message box",

@@ -29,7 +29,7 @@ import { handleInput } from "./input.ts"
 import { ignoreProjectWarning, moveSession, projectWarning } from "./move.ts"
 import { formatPoll, pollTeam } from "./poll.ts"
 import { listRecipes } from "./recipes.ts"
-import { ensureRemote, qrLines, remoteDevices, remotePairing, renameDevice, revokeRemote, stopRemote } from "./remote.ts"
+import { ensureRemote, qrLines, remoteDevices, remotePairing, remoteShare, renameDevice, revokeRemote, stopRemote } from "./remote.ts"
 import { sleepNow } from "./resources.ts"
 import type { Runtime } from "./runtime.ts"
 import { getScorecards, pickForTask } from "./scores.ts"
@@ -251,6 +251,8 @@ export function startControlServer(
       return { ok: true }
     },
     "remote.devices": () => remoteDevices(rt.projectRoot),
+    // a read-only link: made by whoever asks (their name is shown to the viewers)
+    "remote.share": (p, conn) => remoteShare(rt, { ...(p ?? {}), sharedBy: p?.sharedBy ?? conn.user }),
     "remote.revoke": (p) => revokeRemote(rt.projectRoot, p ?? {}),
     "remote.rename": (p) => renameDevice(rt.projectRoot, p.deviceId, p.name),
     "config.reload": () => hooks.reloadConfig?.() ?? { errors: ["reload not supported"] },

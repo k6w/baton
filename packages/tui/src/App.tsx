@@ -51,6 +51,7 @@ import { CHORD_PENDING, type KeyContext } from "./keymap.ts"
 import { applyLayoutPreset, currentPreset, cycleLayoutPreset, deleteLayoutPreset, presetNames, saveLayoutPreset } from "./layout-presets.ts"
 import { MemoryPoller, memoryInUse } from "./memory.ts"
 import { loadOnboarding, saveOnboarding } from "./onboarding.ts"
+import { extraPaletteItems, withPreviews } from "./palette-items.ts"
 import { tabTitle } from "./run-title.ts"
 import type { Prefs } from "./state.ts"
 import { buildSystemTheme } from "./system-theme.ts"
@@ -1160,7 +1161,8 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
     }
     items.push({ id: "agents", label: "Show installed agents", detail: "/agents", run: () => submit("/agents") })
     items.push({ id: "interrupt-all", label: "Interrupt everyone", run: () => submit("!all") })
-    return items
+    items.push(...extraPaletteItems(ui, { submit, toast: ui.toast }))
+    return withPreviews(ui, items, themeDirs())
   }
 
   // ───────────────────────────── view ─────────────────────────────

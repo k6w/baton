@@ -184,6 +184,7 @@ async function startTui(client: BatonClient, root: string, flags: Args["flags"],
         // the new binary takes over this terminal (this process still runs the old code)
         const p = Bun.spawn([exe, "attach", "--root", root], {
           stdio: ["inherit", "inherit", "inherit"],
+          windowsHide: true,
           env: { ...process.env, BATON_UPDATE_NOTICE: said },
         })
         process.exit(await p.exited)

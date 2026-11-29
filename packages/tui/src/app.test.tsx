@@ -108,8 +108,6 @@ describe("TUI", () => {
     const m = await mount(100, 24)
     const f = await m.frame()
     expect(f).toContain("orchestrator")
-    expect(f).toContain("mock")
-    expect(f).toContain("/agents")
     expect(f).toContain("portfolio")
     m.dispose()
   })

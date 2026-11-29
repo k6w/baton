@@ -545,6 +545,8 @@ export interface ControlMethods {
         pinned?: boolean
         /** Its lead was still up when it ended (plain `baton` continues it). */
         unfinished?: boolean
+        /** This run continued an earlier run (plain `baton` auto-resumed it). */
+        continued?: boolean
       }[]
     }
   }

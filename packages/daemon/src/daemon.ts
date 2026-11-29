@@ -6,13 +6,13 @@ import { createHash } from "node:crypto"
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { type BatonConfig, checkForUpdate, ensureBatonGitignore, loadConfig, projectPaths, type TrustEntry, updateCommand } from "@batonsh/kernel"
+import { type BatonConfig, checkForUpdate, EventStore, ensureBatonGitignore, loadConfig, projectPaths, type TrustEntry, updateCommand } from "@batonsh/kernel"
 import { BATON_VERSION, ipcPath } from "@batonsh/protocol"
 import { ensureA2A, stopA2A } from "./a2a-server.ts"
 import { type ControlServer, startControlServer } from "./control.ts"
 import { attachDemoDirector } from "./demo.ts"
 import { gcWorktrees } from "./gc.ts"
-import { resumeRun } from "./history.ts"
+import { resumableAgents, resumeRun } from "./history.ts"
 import { startScheduler } from "./input.ts"
 import { type McpHttpServer, startMcpServer } from "./mcp.ts"
 import { resumeMoved, setMoveHandler, takeMoveBundle } from "./move.ts"
@@ -27,6 +27,23 @@ import { worktreeRoot } from "./workspace.ts"
 
 /** How long after startup the worktree sweep runs (agents first). */
 const GC_DELAY_MS = 20_000
+
+/** Find the most recent unfinished run (its lead was still up when it ended). */
+function findUnfinishedRun(storePath: string): string | undefined {
+  if (!existsSync(storePath)) return undefined
+  const store = new EventStore(storePath)
+  try {
+    const runs = store.listRuns(10)
+    for (const r of runs) {
+      const events = store.query({ runId: r.runId, types: ["agent.spawned", "agent.updated", "agent.session", "agent.exited", "run.ended"] })
+      const agents = resumableAgents(events)
+      if (agents.some((a) => a.agent.info.isOrchestrator && a.agent.session)) return r.runId
+    }
+    return undefined
+  } finally {
+    store.close()
+  }
+}
 
 export interface DaemonOptions {
   projectRoot: string
@@ -143,9 +160,17 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       workspace: { ...config.workspace, isolation: "shared" },
     }
   }
-  const runtime = new Runtime({ projectRoot: opts.projectRoot, config, storePath: opts.ephemeral ? ":memory:" : paths.state })
+  const storePath = opts.ephemeral ? ":memory:" : paths.state
+  const continueRunId = opts.ephemeral ? undefined : findUnfinishedRun(storePath)
+  const runtime = new Runtime({ projectRoot: opts.projectRoot, config, storePath, continueRunId })
   for (const err of loaded.errors) runtime.emit({ type: "log", data: { level: "warn", message: err } })
   await runtime.init()
+  // when continuing a run, restart the agents that were running
+  if (continueRunId) {
+    void resumeRun(runtime, continueRunId).catch((e) =>
+      runtime.emit({ type: "log", data: { level: "warn", message: `continue run: ${e instanceof Error ? e.message : e}` } }),
+    )
+  }
   // shown in the orchestrator feed (not just the log) so the user knows why a setting has no effect
   function warnUntrusted(list: TrustEntry[]) {
     if (!list.length) return

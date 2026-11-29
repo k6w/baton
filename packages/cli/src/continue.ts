@@ -15,6 +15,7 @@ export interface RunListing {
   name?: string
   pinned?: boolean
   unfinished?: boolean
+  continued?: boolean
 }
 
 /** The latest past run that had agents (the list puts pinned runs first: this goes by time). */

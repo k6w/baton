@@ -353,7 +353,7 @@ const HISTORY_EVENTS = 4000
 const HISTORY_OUTPUT = 2000
 const HISTORY_DIFF_LINES = 60
 
-function slimItem(it: FeedItem): FeedItem {
+export function slimItem(it: FeedItem): FeedItem {
   if (it.kind !== "tool") return it
   return {
     ...it,

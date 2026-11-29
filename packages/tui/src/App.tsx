@@ -1,7 +1,8 @@
 /** Root component: layouts, global keys, command dispatch. */
 
 import { appendFileSync } from "node:fs"
-import { join } from "node:path"
+import { homedir } from "node:os"
+import { join, resolve } from "node:path"
 import { type AttentionItem, attentionItems, configDir, type FeedItem, projectBatonDir, urgentCount } from "@batonsh/kernel"
 import { FRAME_STYLES, listThemes, loadTheme, matchStyle, STYLES, type StylePrefs } from "@batonsh/themes"
 import { onBlur, onFocus, useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
@@ -143,6 +144,13 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       const extra = r.pending.length ? ` · ${r.pending.join(", ")} keep${r.pending.length === 1 ? "s" : ""} its sandbox until restarted` : ""
       ui.toast(`${info.glyph} autonomy: ${info.label} — ${info.blurb}${extra}`, mode === "yolo" ? "warn" : "info")
     })
+
+  // running in the home folder / above the repo / in a folder of repos: offer to move (banner in the lead pane)
+  if (ui.client && !ui.replay)
+    void ui.client
+      .call("project.check", { cwd: process.cwd() })
+      .then((r) => ui.setWrongProject(r.warning))
+      .catch(() => {})
 
   // background = terminal: the renderer's own clear color must be transparent too
   createEffect(() => {
@@ -781,6 +789,9 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       case "todos":
         run("view.todos")
         break
+      case "move":
+        moveSession(arg)
+        break
       case "quit":
         props.onExit({ shutdown: false })
         break
@@ -789,6 +800,30 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         break
     }
     return true
+  }
+
+  /**
+   * /move [folder] [--merge|--stop]: re-root the session. The daemon hands over to one in the new
+   * folder and closes with reason "move"; run.tsx then exits and the caller reconnects there.
+   */
+  const moveSession = (arg: string) => {
+    if (arg === "ignore") {
+      void call(ui.client?.call("project.ignore", {}), () => {
+        ui.setWrongProject(undefined)
+        ui.toast("ok — Baton won't ask about this folder again")
+      })
+      return
+    }
+    const words = arg.split(/\s+/).filter(Boolean)
+    const workers = words.includes("--merge") ? "merge" : words.includes("--stop") ? "stop" : undefined
+    const dir = words.filter((w) => w !== "--merge" && w !== "--stop").join(" ") || ui.wrongProject()?.guess
+    if (!dir) return ui.toast("/move <folder> [--merge|--stop] — the folder the session should run in", "warn")
+    const to = resolve(process.cwd(), dir.replace(/^~(?=$|[\\/])/, homedir()))
+    void call(ui.client?.call("project.move", { to, ...(workers ? { workers } : {}) }), (r) => {
+      if (r.ok) ui.toast(`moving to ${r.to}…`)
+      else if (r.workers?.length) ui.toast(`${r.error} — /move ${dir} --merge (land their work) or /move ${dir} --stop`, "warn")
+      else ui.toast(r.error ?? "could not move", "error")
+    })
   }
 
   /** `!!command`: runs in the project root; shown in the orchestrator pane while it runs and after. */

@@ -15,9 +15,11 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { hostname, networkInterfaces } from "node:os"
 import { join } from "node:path"
 import { digest, digestText, redactSecrets, stateDir } from "@batonsh/kernel"
+import type { WrongProjectView } from "@batonsh/protocol"
 import qrcode from "qrcode-generator"
 import { hostAllowed, hostOf, misdirected } from "./host-guard.ts"
 import { handleInput } from "./input.ts"
+import { ignoreProjectWarning, moveSession, projectWarning } from "./move.ts"
 import { pickOption } from "./policy.ts"
 import { remoteAutonomyRefusal, remoteInputRefusal } from "./remote-allow.ts"
 import { type Caller, type DeviceInfo, deviceName, deviceStore } from "./remote-devices.ts"
@@ -168,8 +170,12 @@ export function qrLines(text: string): string[] {
 // ───────────────────────────── view model ─────────────────────────────
 
 /** The whole view (every feed): GET /api/view. The stream sends feeds only when they change. */
-export function remoteView(rt: Runtime, opts: { sent?: Map<string, number>; versions?: Map<string, number> } = {}): WebView {
-  return buildView(rt.state, { projectRoot: rt.projectRoot, ...opts })
+export function remoteView(
+  rt: Runtime,
+  opts: { sent?: Map<string, number>; versions?: Map<string, number> } = {},
+): WebView & { wrongProject?: WrongProjectView } {
+  const wrongProject = projectWarning(rt)
+  return { ...buildView(rt.state, { projectRoot: rt.projectRoot, ...opts }), ...(wrongProject ? { wrongProject } : {}) }
 }
 
 /** The run's digest since `since` for the web view: every text redacted (it can quote agents' results). */
@@ -427,6 +433,18 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
             return json({ ok: true })
           case "/api/plan":
             return json({ ok: rt.collab.decidePlan(body.approve === true, typeof body.notes === "string" ? body.notes : undefined) })
+          case "/api/project/ignore":
+            ignoreProjectWarning(rt)
+            return json({ ok: true })
+          case "/api/project/move": {
+            // the wrong-project banner's Move: only to the folder Baton suggested, never a path from the phone
+            // (typing /move <folder> there needs "move" in [remote] commands)
+            if (body.confirm !== true) return json({ error: "confirm the move (send confirm: true)" }, 400)
+            const guess = projectWarning(rt)?.guess
+            if (!guess) return json({ error: "Baton has no folder to suggest here — use /move <folder> in the terminal" }, 400)
+            const workers = body.workers === "merge" || body.workers === "stop" ? body.workers : undefined
+            return json(await moveSession(rt, { to: guess, ...(workers ? { workers } : {}) }))
+          }
         }
         return json({ error: "not found" }, 404)
       } catch (e) {

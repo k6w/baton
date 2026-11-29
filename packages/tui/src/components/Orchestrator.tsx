@@ -5,7 +5,7 @@
  * the external editor, vim mode, and `!!` shell / `#` note input modes).
  */
 import { existsSync } from "node:fs"
-import { join } from "node:path"
+import { isAbsolute, join, relative } from "node:path"
 
 import type { FeedItem } from "@batonsh/kernel"
 import { collapseEchoes, displayStatus, formatCost } from "@batonsh/kernel"
@@ -314,6 +314,23 @@ export function Orchestrator(props: OrchestratorProps) {
     const t = ui.theme()
     const frames = ui.spinnerFrames()
     const out: Line[] = []
+    const wrong = ui.wrongProject()
+    if (wrong) {
+      // "Baton is running in ~ — wrong project? [m] move to app · [i] ignore" (keys work with an empty draft)
+      const rel = wrong.guess ? relative(wrong.root, wrong.guess) : ""
+      const guess = rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel : wrong.guess
+      const keys = guess ? ` [m] move to ${guess} · [i] ignore` : " /move <folder> · [i] ignore"
+      const ask = " — wrong project?"
+      const room = Math.max(8, inner().width - sw(keys) - sw(ask) - 24)
+      const root = wrong.root.length > room ? `…${wrong.root.slice(-(room - 1))}` : wrong.root
+      out.push({
+        segs: [
+          { text: "⚠ ", fg: t.warning, bold: true },
+          { text: `Baton is running in ${root}${ask}`, fg: t.warning, bold: true },
+          { text: keys, fg: t.textMuted },
+        ],
+      })
+    }
     const p = pending()
     if (p.plan === "proposed") {
       out.push({
@@ -654,9 +671,24 @@ export function Orchestrator(props: OrchestratorProps) {
     return true
   }
 
+  /** The wrong-project banner's keys: m moves to the guess, i ignores this folder — only with an empty draft. */
+  const wrongProjectKey = (key: KeyEvent): boolean => {
+    const w = ui.wrongProject()
+    // the box's own text: the shared input signal can lag behind fast typing
+    if (!w || (inputRef?.plainText ?? ui.input()) !== "" || ui.input() !== "" || key.ctrl || key.meta || key.option || (vimOn() && vim().mode === "normal"))
+      return false
+    const ch = keyChar(key)
+    if (ch === "i") props.onSubmit("/move ignore")
+    else if (ch === "m" && w.guess) props.onSubmit(`/move ${w.guess}`)
+    else return false
+    key.preventDefault()
+    return true
+  }
+
   // keys that the input itself doesn't handle: completion, history, the queue list
   const onKey = (key: KeyEvent) => {
     if (searchKey(key)) return
+    if (wrongProjectKey(key)) return
     if (escHint() && key.name !== "escape") {
       escAt = 0
       setEscHint(false)

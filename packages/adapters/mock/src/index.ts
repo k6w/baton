@@ -121,7 +121,7 @@ class MockSession implements AgentSession {
   private steered: PromptInput[] = []
   private pendingPerms = new Map<string, ReturnType<typeof deferred<string | null>>>()
   private pendingQuestions = new Map<string, ReturnType<typeof deferred<Record<string, string> | null | false>>>()
-  private sessionId = newId("mock")
+  private sessionId: string
   private usage = { input: 0, cachedInput: 0, output: 0, reasoning: 0, costUsd: 0 }
   private turn = 0
   private currentTurnId?: string
@@ -138,6 +138,8 @@ class MockSession implements AgentSession {
     this.emit = (e) => {
       if (!this.closed) emit(e)
     }
+    // a resumed session keeps its id (what a real adapter's --resume does)
+    this.sessionId = cfg.resumeId ?? newId("mock")
     const o = cfg.options ?? {}
     this.persona = (o.persona as Persona) ?? "generic"
     this.speed = typeof o.speed === "number" ? o.speed : 1

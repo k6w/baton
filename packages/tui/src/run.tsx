@@ -23,7 +23,7 @@ export interface RunTuiOptions {
   replay?: { events: BatonEvent[]; title: string /** Open paused just after this event (the timeline's enter). */; atSeq?: number }
   /** Open with this overlay showing (`baton --resume` opens the run history). */
   overlay?: "history"
-  /** Shown once as a toast when the screen comes up (e.g. "Baton updated to 0.5.0"). */
+  /** Shown once as a toast when the screen comes up (e.g. "Baton updated to 0.5.0", "moved to ~/app"). */
   notice?: string
 }
 
@@ -35,6 +35,8 @@ export interface RunTuiResult {
   replayAt?: number
   /** The daemon restarted for an update to this version: reconnect (on the new binary). */
   updated?: string
+  /** The session moved to this folder (/move): the caller reconnects there. */
+  moved?: string
 }
 
 export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
@@ -113,6 +115,13 @@ export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
   const offClose = replay
     ? () => {}
     : opts.client.onClose((reason) => {
+        // /move (or baton move): the session goes on in another folder — the caller follows it
+        const moved = opts.client.closing?.reason === "move" ? opts.client.closing.root : undefined
+        if (moved) {
+          ui.toast(`moving to ${moved}…`)
+          setTimeout(() => exit({ shutdown: false, moved }), 300)
+          return
+        }
         // `baton update` restarts the daemon on the new version: the caller reconnects
         if (opts.client.closing?.reason === "update") {
           ui.toast(`Baton is restarting on ${opts.client.closing.version ?? "a new version"}…`)

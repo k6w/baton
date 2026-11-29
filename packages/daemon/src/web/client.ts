@@ -1581,7 +1581,9 @@ export function webClient(mdToHtml, lib) {
     setHTML($("tabbar"), tabbar())
     setHTML(
       $("banner"),
-      (S.conn === "offline" ? '<div class="banner"><span class="spin"></span> Lost the connection to Baton — reconnecting…</div>' : "") + awayCard(),
+      (S.conn === "offline" ? '<div class="banner"><span class="spin"></span> Lost the connection to Baton — reconnecting…</div>' : "") +
+        wrongProjectBanner() +
+        awayCard(),
     )
     const a = r.name === "agent" ? agentById(r.id) : r.name === "lead" ? S.view.lead : null
     let items = []
@@ -1792,6 +1794,35 @@ export function webClient(mdToHtml, lib) {
       (r) => r.output || (r.inputIds?.length ? "" : `Sent to ${r.routedTo?.length ? r.routedTo.join(", ") : "the lead"}`),
     )
   }
+  /** "Baton is running in ~ — wrong project?" with Move (to the suggested folder) and Ignore. */
+  function wrongProjectBanner() {
+    const w = S.view?.wrongProject
+    if (!w || S.conn === "offline") return ""
+    return (
+      `<div class="banner">${esc(`Baton is running in ${w.root} — wrong project?`)}<span class="spacer"></span>` +
+      (w.guess ? `<button class="btn ghost" type="button" data-wp="move">Move to ${esc(w.guess)}</button>` : "") +
+      '<button class="btn ghost" type="button" data-wp="ignore">Ignore</button></div>'
+    )
+  }
+
+  function moveProject(workers) {
+    const w = S.view?.wrongProject
+    if (!w?.guess) return
+    act("/api/project/move", Object.assign({ confirm: true }, workers ? { workers: workers } : {})).then((r) => {
+      if (!r) return
+      if (r.ok) return toast(`Moving to ${r.to} — open the web view again from there (baton web)`)
+      if (r.workers?.length)
+        return dialog({
+          title: "Workers are still running",
+          body: esc(`${r.workers.join(", ")} still work in ${w.root}. Stop them and move? (To merge their work first, use /move --merge in the terminal.)`),
+          ok: "Stop them and move",
+          danger: true,
+          done: () => moveProject("stop"),
+        })
+      toast(r.error || "Could not move", "err")
+    })
+  }
+
   function dialog(opts) {
     const layer = $("layer")
     layer.innerHTML =
@@ -1975,6 +2006,20 @@ export function webClient(mdToHtml, lib) {
       S.menu = false
       $("app").classList.remove("menu")
       return $("text").focus()
+    }
+    if (d.wp === "ignore")
+      return act("/api/project/ignore", {}, "Ok — Baton won't ask about this folder again").then(() => {
+        S.view.wrongProject = undefined
+        render()
+      })
+    if (d.wp === "move") {
+      const w = S.view.wrongProject
+      return dialog({
+        title: "Move this session",
+        body: esc(`Baton moves the lead, its queued messages and the plan from ${w.root} to ${w.guess}.`),
+        ok: "Move",
+        done: () => moveProject(),
+      })
     }
     if (t.hasAttribute("data-palette")) return palette()
     if (t.hasAttribute("data-verbose")) return setVerbose(!S.verbose)

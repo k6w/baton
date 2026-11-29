@@ -54,6 +54,7 @@ export const LOCAL_COMMANDS: Record<string, string> = {
   a2a: "/a2a — serve this team as an A2A agent (shows its URL)",
   vim: "/vim [on|off] — vim normal/insert modes in the message box",
   focus: "/focus [minutes] — do not disturb: only approvals and errors get through (default 25)",
+  move: "/move [folder] [--merge|--stop] — move this session to another folder (wrong project?); the lead, its queue and the plan come along",
   quit: "/quit — leave (agents keep running)",
   shutdown: "/shutdown — stop the daemon and all agents",
 }

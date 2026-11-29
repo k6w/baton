@@ -53,6 +53,7 @@ import { listThemes, loadTheme } from "@batonsh/themes"
 import { memoryCheck, strayHomeBaton } from "./doctor.ts"
 import { runHeadless } from "./headless.ts"
 import { ask, detectAgents, initProject, isInitialized } from "./init.ts"
+import { askWorkers, defaultMoveTarget, requestMove, type WorkerChoice, waitDaemonGone } from "./move.ts"
 import { cmdSkillsSub, SKILLS_USAGE, skillsList } from "./skills.ts"
 import { c } from "./style.ts"
 import { exeName, installDir, isCompiled, rollback, swapInstall } from "./swap.ts"
@@ -167,7 +168,7 @@ async function replayRun(client: BatonClient, config: BatonConfig, runId: string
 }
 
 async function startTui(client: BatonClient, root: string, flags: Args["flags"], first?: { overlay?: "history"; notice?: string }): Promise<void> {
-  const config = await tuiConfig(client, root, flags)
+  let config = await tuiConfig(client, root, flags)
   const { runTui } = await import("@batonsh/tui")
   let overlay = first?.overlay
   let notice = first?.notice
@@ -177,6 +178,17 @@ async function startTui(client: BatonClient, root: string, flags: Args["flags"],
     overlay = undefined
     notice = undefined
     await live.stop().catch(() => {})
+    // /move: the session went on in another folder — follow it there
+    if (res.moved) {
+      client.close()
+      await waitDaemonGone(root)
+      root = res.moved
+      process.chdir(root)
+      client = await connect({ cwd: root, daemonCommand: (r) => [...selfCommand(), "daemon", "--root", r], clientName: "tui", user: defaultUser() })
+      config = await tuiConfig(client, root, flags)
+      notice = `moved to ${root}`
+      continue
+    }
     // history → replay: show it, then come back to the live run
     if (res.replay && !client.closed) {
       await replayRun(client, config, res.replay, res.replayAt).catch((e) => console.error(e instanceof Error ? e.message : e))
@@ -378,7 +390,21 @@ async function cmdDaemon(args: Args) {
   process.on("unhandledRejection", (e) => log(`unhandled: ${e instanceof Error ? e.stack : e}`))
   log(`daemon starting pid=${process.pid} root=${root}`)
   try {
-    await runDaemonProcess(root, { overrides: overridesFrom(args.flags), demo: !!args.flags.demo })
+    await runDaemonProcess(root, {
+      overrides: overridesFrom(args.flags),
+      demo: !!args.flags.demo,
+      // baton move / /move: the session continues in `to` (clients that reconnect find it running)
+      onMoved: (to) => {
+        log(`session moved to ${to}: starting the daemon there`)
+        Bun.spawn([...selfCommand(), "daemon", "--root", to], {
+          windowsHide: true,
+          cwd: to,
+          stdio: ["ignore", "ignore", "ignore"],
+          detached: true,
+          env: { ...process.env, BATON_DAEMON: "1" },
+        }).unref()
+      },
+    })
   } catch (e) {
     // stderr goes nowhere for a detached daemon: the log is the only place this shows up
     log(`daemon failed to start: ${e instanceof Error ? e.message : e}`)
@@ -833,6 +859,34 @@ async function cmdPs(args: Args) {
   cl.close()
 }
 
+/** `baton move [dir] [--merge|--stop]`: re-root the running session. */
+async function cmdMove(args: Args) {
+  const root = resolve(typeof args.flags.root === "string" ? args.flags.root : findProjectRoot(process.cwd()))
+  const want = args._[0] ?? defaultMoveTarget(root)
+  if (!want) throw new Error(`baton move <folder> — where should the session in ${root} go? (no single repo found to suggest)`)
+  const to = resolve(want)
+  const sock = discoverSocket(root)
+  if (!daemonListening(sock, root)) {
+    console.log(c.dim(`no Baton running in ${root} — nothing to move. Start it where you want it: cd ${to} && baton`))
+    return
+  }
+  const workers: WorkerChoice | undefined = args.flags.merge ? "merge" : args.flags.stop ? "stop" : undefined
+  const cl = await BatonClient.open(sock, "cli")
+  const r = await requestMove(cl, to, { ...(workers ? { workers } : {}), choose: (names) => askWorkers(names, root) })
+  cl.close()
+  if (!r.ok) {
+    if (r.workers?.length && !process.stdin.isTTY && !workers) throw new Error(`${r.error} — rerun with --merge or --stop`)
+    throw new Error(r.error ?? "could not move")
+  }
+  await waitDaemonGone(root)
+  const next = await connect({ cwd: to, daemonCommand: (d) => [...selfCommand(), "daemon", "--root", d], clientName: "cli" })
+  next.close()
+  console.log(
+    `${c.green("✓")} moved the session to ${c.bold(to)}${r.workers?.length ? c.dim(` (workers ${workers === "merge" ? "merged and " : ""}stopped)`) : ""}`,
+  )
+  console.log(c.dim(`  the lead, its queued messages and the plan came along — open it with: cd ${to} && baton`))
+}
+
 async function cmdStop() {
   const root = findProjectRoot(process.cwd())
   const sock = discoverSocket(root)
@@ -1116,6 +1170,7 @@ ${b("Commands")}
   baton run "<task>"    headless run (--json)              baton history         past runs (resume: ctrl+r)
   baton init            re-run project setup               baton export <run>    run as Markdown / --format html
   baton ps | stop       daemon status / stop everything    baton trust           allow project commands
+  baton move [dir]      move this session to another folder (wrong project?) · --merge / --stop its workers
   baton gc [--dry-run]  remove worktrees of ended runs that hold nothing unmerged
   baton web [--lan]     follow & approve from your phone (QR code to pair · --devices · --revoke <id|all>)
   baton mcp             Baton as an MCP server: let Claude Desktop / Cursor / any agent run your team
@@ -1163,6 +1218,7 @@ const COMMANDS = [
   "agents",
   "ps",
   "stop",
+  "move",
   "config",
   "theme",
   "trust",
@@ -1229,6 +1285,8 @@ async function main() {
       return cmdPs(sub)
     case "stop":
       return cmdStop()
+    case "move":
+      return cmdMove(sub)
     case "config":
       return cmdConfig(sub)
     case "theme":

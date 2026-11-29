@@ -6,7 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { type BatonConfig, defaultUser, type FeedItem, projectBatonDir, projectUiOverrides, type RunState, stateDir, type UiConfig } from "@batonsh/kernel"
-import type { BatonEvent, ResourcesSnapshot } from "@batonsh/protocol"
+import type { BatonEvent, ResourcesSnapshot, WrongProjectView } from "@batonsh/protocol"
 import type { BatonClient } from "@batonsh/sdk"
 import { DEFAULT_VERBS, type ResolvedTheme, SPINNERS, STYLES, type StylePrefs } from "@batonsh/themes"
 import { type Accessor, createSignal, type Setter } from "solid-js"
@@ -251,6 +251,9 @@ export interface UiState {
   /** `!!command` runs from this terminal, shown inline in the orchestrator pane (tool items, oldest first). */
   shellRuns: Accessor<FeedItem[]>
   setShellRuns: Setter<FeedItem[]>
+  /** "Baton is running in the wrong project" (project.check), until moved or ignored. */
+  wrongProject: Accessor<WrongProjectView | undefined>
+  setWrongProject: Setter<WrongProjectView | undefined>
   input: Accessor<string>
   setInput: Setter<string>
   keymap: Keymap
@@ -399,6 +402,7 @@ export function createUiState(opts: {
   const [vimMode, setVimMode] = createSignal<"normal" | "insert" | undefined>(undefined)
   const [toasts, setToasts] = createSignal<Toast[]>([])
   const [shellRuns, setShellRuns] = createSignal<FeedItem[]>([])
+  const [wrongProject, setWrongProject] = createSignal<WrongProjectView | undefined>(undefined)
   const [input, setInput] = createSignal("")
   const [imageSupport, setImageSupport] = createSignal(false)
   const [termFocused, setTermFocused] = createSignal(true)
@@ -522,6 +526,8 @@ export function createUiState(opts: {
     toast,
     shellRuns,
     setShellRuns,
+    wrongProject,
+    setWrongProject,
     input,
     setInput,
     get keymap() {

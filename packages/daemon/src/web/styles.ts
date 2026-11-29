@@ -192,6 +192,7 @@ kbd { font: 500 11px/1 var(--mono); color: var(--fg-muted); padding: 3px 5px; bo
 .away ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
 .away li { display: flex; align-items: center; gap: 8px; color: var(--fg-2); }
 .away li.ok .i { color: var(--positive); } .away li.bad .i { color: var(--negative); } .away li.wait .i { color: var(--caution); }
+.banner .spacer { flex: 1; }
 .banner { display: flex; align-items: center; gap: 10px; padding: 8px 20px; font-size: 12.5px; color: var(--caution); background: var(--caution-soft); box-shadow: 0 1px 0 var(--caution-line); }
 
 /* ── conversation ── */

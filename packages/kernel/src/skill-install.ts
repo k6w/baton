@@ -110,7 +110,14 @@ async function git(args: string[], cwd: string): Promise<string> {
       "filter.lfs.required=false",
       ...args,
     ],
-    { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_SMUDGE: "1", GIT_ASKPASS: "" }, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+    {
+      cwd,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_LFS_SKIP_SMUDGE: "1", GIT_ASKPASS: "" },
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      windowsHide: true,
+    },
   )
   const timer = setTimeout(() => proc.kill(), GIT_TIMEOUT_MS)
   const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]).finally(() =>

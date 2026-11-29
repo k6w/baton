@@ -14,6 +14,7 @@
   <a href="#install">Install</a> ·
   <a href="docs/quickstart.md">Quickstart</a> ·
   <a href="docs/concepts.md">How it works</a> ·
+  <a href="#github-action">GitHub Action</a> ·
   <a href="https://k6w.github.io/baton/">Website</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
@@ -217,6 +218,46 @@ Each feature has its own switch: `baton features notes on`, or `/settings` → T
   from what the run merged.
 - **Other tools:** `baton mcp` lets Claude Desktop, Cursor or any MCP client hand tasks to your team;
   `baton a2a` serves it to other agents.
+
+## GitHub Action
+
+Comment `/baton <task>` on any issue or pull request and AI agents fix it, open a PR, and reply.
+
+**1. Add the workflow** (`.github/workflows/baton.yml`):
+
+```yaml
+name: Baton
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+
+jobs:
+  baton:
+    if: contains(github.event.comment.body, '/baton')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: k6w/baton@v0
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+```
+
+**2. Add your API keys** as repository secrets (Settings → Secrets → Actions):
+
+- `ANTHROPIC_API_KEY` – for Claude
+- `OPENAI_API_KEY` – for Codex / GPT
+- `GEMINI_API_KEY` – for Gemini
+
+Add whichever agents you want to use. Baton picks the first available.
+
+**3. Comment on an issue:** `/baton fix the login bug` – agents start, work, and reply with a PR.
+
+See [action.yml](action.yml) for all inputs (timeout, budget, autonomy, agent selection).
 
 ## Supported agents
 

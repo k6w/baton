@@ -22,20 +22,34 @@ const ANSI = new RegExp(`${ESC}\\[[0-9;]*m`, "g")
 export function parseFailures(output: string): Failure[] {
   const out: Failure[] = []
   const seen = new Set<string>()
+  const names = new Map<string, string>()
   let file: string | undefined
+  let recap = false
   for (const raw of output.replace(ANSI, "").split(/\r?\n/)) {
-    const line = raw.trimEnd()
+    // on GitHub Actions bun wraps each file in `::group::<file>:` … `::endgroup::`
+    const line = raw.trimEnd().replace(/^::(?:end)?group::/, "")
+    // bun's recap at the end of a run repeats every failure after the last file's header: those belong
+    // to files already seen, so never credit them to whichever file happened to come last
+    if (/^\d+ tests? failed:?$/.test(line.trim())) {
+      recap = true
+      file = undefined
+      continue
+    }
     const header = FILE_HEADER.exec(line)
     if (header) {
       file = header[1]
+      recap = false
       continue
     }
     const name = BUN_FAIL.exec(line)?.[1] ?? TAP_FAIL.exec(line)?.[1]
     if (!name) continue
-    // bun may repeat failures in a recap at the end of a run; count each test once
+    // a name already recorded under another file is a recap repeat printed after a later file's header
+    const first = names.get(name)
+    if (first !== undefined && (recap || first !== (file ?? ""))) continue
     const key = `${file ?? ""}\0${name}`
     if (seen.has(key)) continue
     seen.add(key)
+    names.set(name, file ?? "")
     out.push(file ? { file, name } : { name })
   }
   return out

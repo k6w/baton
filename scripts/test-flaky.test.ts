@@ -40,6 +40,18 @@ describe("parseFailures", () => {
     const out = "a.test.ts:\n(fail) x [1ms]\n\n1 tests failed:\n(fail) x [1ms]\n"
     expect(parseFailures(out)).toHaveLength(1)
   })
+  test("GitHub Actions groups: the file is read without ::group::, and a recap after a later file isn't credited to it", () => {
+    const out = [
+      "::group::packages/protocol/src/util/windows-hide.test.ts:",
+      "(fail) every spawn sets windowsHide [13.00ms]",
+      "::endgroup::",
+      "::group::packages/adapters/opencode/src/translate.test.ts:",
+      "(pass) translates [1.00ms]",
+      "::endgroup::",
+      "(fail) every spawn sets windowsHide [13.00ms]",
+    ].join("\n")
+    expect(parseFailures(out)).toEqual([{ file: "packages/protocol/src/util/windows-hide.test.ts", name: "every spawn sets windowsHide" }])
+  })
   test("reads TAP output without files", () => {
     expect(parseFailures("ok 1 - fine\nnot ok 2 - broken thing\nnot ok 3 slow # TODO\n")).toEqual([{ name: "broken thing" }, { name: "slow" }])
   })

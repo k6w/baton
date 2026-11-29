@@ -1,0 +1,25 @@
+[package]
+name = "baton-zed"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Baton for Zed: run a Baton team from Zed's agent panel (context server) and assistant (slash commands)"
+repository = "https://github.com/k6w/baton"
+
+# standalone crate: not part of any parent cargo workspace
+[workspace]
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+zed_extension_api = "0.7.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

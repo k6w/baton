@@ -12,6 +12,9 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
   the pinned commit and "modified locally"; `baton skills update [name]` shows what changed and asks again;
   `baton skills remove <name>`. In the app: `/skills` is a gallery by source, `/skills add` previews and
   `/skills confirm` installs. A cloned repo's installed skills load only after `baton trust`.
+- `baton team export <name> [-o file]` writes a saved team as one portable JSON file (its roles, skills
+  as pinned git sources or embedded text, and agent profiles, with env values, keys and tokens redacted);
+  `baton team import <file>` shows what it adds, asks, and installs the skills the same locked, trusted way.
 
 **House rules**
 - `[rules]` in `.baton/config.toml`: a formatter, checks, commit-message regexes (`commit_forbid`,

@@ -29,6 +29,12 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 - `baton team export <name> [-o file]` writes a saved team as one portable JSON file (its roles, skills
   as pinned git sources or embedded text, and agent profiles, with env values, keys and tokens redacted);
   `baton team import <file>` shows what it adds, asks, and installs the skills the same locked, trusted way.
+**Screen tools: look at and drive UIs without touching real windows**
+- Every agent gets a sandboxed headless browser (`browser_open/click/type/press/eval/screenshot/close`, over CDP to
+  playwright's Chromium, Edge or Chrome: localhost and its own worktree only, plus `[screen] allow_hosts`) and an
+  off-screen terminal (`term_run/send/screen/screenshot/close`) to test TUIs; screenshots land in `.baton/screens/`.
+  Shell commands that inject keystrokes into real windows (SendKeys, keybd_event, xdotool, AppleScript `keystroke`,
+  nircmd, AutoHotkey, …) now always ask, even in yolo. See [docs/screen.md](docs/screen.md).
 
 **House rules**
 - `[rules]` in `.baton/config.toml`: a formatter, checks, commit-message regexes (`commit_forbid`,

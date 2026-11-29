@@ -54,6 +54,7 @@ import { readReport, reportLines, type StoredReport } from "./reports.ts"
 import { ResourceMonitor } from "./resources.ts"
 import { ReviewLoops } from "./review-loop.ts"
 import { houseRulesBlock, type Rules, rulesActive, staticRulesActive, staticViolations } from "./rules.ts"
+import { ScreenManager } from "./screen/manager.ts"
 import { noticeStaleHolds } from "./takeover.ts"
 
 export interface AgentRuntime {
@@ -340,6 +341,8 @@ export class Runtime {
   readonly collab: Collaboration
   /** Auto-review loops (author ↔ reviewer until approved). */
   readonly reviewLoops: ReviewLoops
+  /** Workers' headless browsers and off-screen terminals (screen tools). */
+  readonly screens = new ScreenManager()
   private freemem: () => number
   private totalmem: () => number
   /** Memory per agent process tree (the memory view, low-memory warnings). */
@@ -787,6 +790,7 @@ export class Runtime {
     rt.gen++
     rt.session = undefined
     rt.sleeping = { resumeId, since: now }
+    void this.screens.closeAgent(agentId)
     this.emit({ type: "agent.status", data: { status: "sleeping", detail: "idle: session closed to save memory, wakes on the next message" } }, agentId)
     const closing = Promise.race([session.close().catch(() => {}), new Promise((r) => setTimeout(r, 5000))]).then(() => {})
     rt.sleepClose = closing
@@ -1079,6 +1083,7 @@ export class Runtime {
     rt.liveOutput.clear()
     for (const w of [...rt.waiters]) w()
     this.policy.forgetAgent(rt.info.agentId)
+    await this.screens.closeAgent(rt.info.agentId).catch(() => {})
     for (const [id, ask] of this.asks) if (ask.agentId === rt.info.agentId) void this.resolvePermission(rt.info.agentId, id, "no", "cancelled")
     for (const i of rt.inputs.splice(0))
       if (!this.closed) this.emit({ type: "input.cancelled", data: { inputId: i.inputId, reason: `${rt.info.name} exited` } }, rt.info.agentId)
@@ -1178,6 +1183,11 @@ export class Runtime {
     } catch {}
     if (this.state.agents.get(agentId)?.status !== "exited") this.emit({ type: "agent.exited", data: { code: 0, reason: "killed" } }, agentId)
     await this.onExited(rt, "killed")
+  }
+
+  /** Why a new heavy process (worker, headless browser) should wait for memory, or undefined. */
+  lowMemoryNow(): string | undefined {
+    return lowMemory(this.freemem(), this.config.resources.min_free_gib)
   }
 
   rename(agentId: string, name?: string, label?: string) {
@@ -2010,7 +2020,17 @@ export class Runtime {
     const req = { agentId: rt.info.agentId, agentName: rt.info.name, adapter: rt.info.adapter, title, kind, detail }
     const decision = this.policy.decide(req)
     if (decision === "ask") {
-      this.notifyApproval(rt, requestId, title, detail)
+      const forced = this.policy.forcedAsk(req)
+      if (forced) this.emit({ type: "orch.note", data: { level: "warn", text: `${rt.info.name} wants to run a command that ${forced}` } }, rt.info.agentId)
+      this.notifyApproval(
+        rt,
+        requestId,
+        title,
+        forced
+          ? `${detail ?? ""}
+(${forced})`.trim()
+          : detail,
+      )
       const timeout = this.config.policy.timeout_s
       if (timeout > 0) {
         setTimeout(() => {
@@ -2281,6 +2301,7 @@ export class Runtime {
     // what was still running is what resuming this run brings back (agents killed earlier stay gone)
     const agents = [...this.agents.values()].filter((a) => !a.closing).map((a) => a.info.agentId)
     await Promise.all([...this.agents.keys()].map((id) => this.kill(id)))
+    await this.screens.closeAll()
     this.emit({ type: "run.ended", data: { reason: "shutdown", agents } })
     this.closed = true
     this.store.close()

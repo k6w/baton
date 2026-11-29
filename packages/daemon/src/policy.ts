@@ -5,6 +5,7 @@
  */
 import type { PolicyRule } from "@batonsh/kernel"
 import type { PermissionOption, ToolKind } from "@batonsh/protocol"
+import { inputInjection } from "./injection.ts"
 
 export type Decision = "allow" | "deny" | "ask"
 
@@ -101,9 +102,24 @@ export class PolicyEngine {
     else this.readOnly.delete(agentId)
   }
 
+  /**
+   * Why this request always needs the user, whatever the autonomy (yolo included) or past clicks:
+   * a shell command that injects keystrokes / clicks into real windows. Undefined = nothing special.
+   */
+  forcedAsk(r: PolicyRequest): string | undefined {
+    if (r.kind !== "execute") return undefined
+    return inputInjection(`${r.title}
+${r.detail ?? ""}`)
+  }
+
   decide(r: PolicyRequest): Decision {
     // read-only agents never edit, whatever the autonomy or their remembered answers
     if (this.readOnly.has(r.agentId) && (r.kind === "edit" || r.kind === "delete" || r.kind === "move")) return "deny"
+    // global input injection: the user's deny rules still deny, everything else asks (even yolo)
+    if (this.forcedAsk(r)) {
+      for (const rule of this.rules) if (rule.action === "deny" && this.match(rule, r)) return "deny"
+      return "ask"
+    }
     // the user's explicit rules win over anything remembered from a past click;
     // in yolo only deny rules still count (nothing asks)
     for (const rule of this.rules) {

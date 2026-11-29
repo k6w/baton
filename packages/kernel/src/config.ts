@@ -534,6 +534,15 @@ export const BatonConfig = z.object({
       mcp_port: z.number().int().nonnegative().default(0),
     })
     .default({ persist: true, mcp_port: 0 }),
+  /** Workers' sandboxed screen tools (browser_* / term_*): headless browser and off-screen terminal. */
+  screen: z
+    .object({
+      /** Hosts browser_open may load besides localhost / 127.0.0.1 / ::1 (e.g. ["example.com", "*.internal.dev"]). */
+      allow_hosts: z.array(z.string()).default([]),
+      /** Browser executable to use (default: playwright's Chromium if installed, else system Edge / Chrome / Chromium). */
+      browser: z.string().optional(),
+    })
+    .default({ allow_hosts: [] }),
 })
 export type BatonConfig = z.infer<typeof BatonConfig>
 export type BatonConfigInput = z.input<typeof BatonConfig>

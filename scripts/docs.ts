@@ -25,6 +25,7 @@ const PAGES: [string, string, string, string][] = [
   ["docs/integrations.md", "integrations", "Teams & GitHub", "Guides"],
   ["docs/native-agent.md", "native-agent", "The Baton agent", "Guides"],
   ["docs/a2a.md", "a2a", "A2A", "Guides"],
+  ["docs/screen.md", "screen", "Screen tools", "Guides"],
   ["docs/configuration.md", "configuration", "Configuration", "Reference"],
   ["docs/cli.md", "cli", "Command line", "Reference"],
   ["docs/keybindings.md", "keybindings", "Keybindings", "Reference"],

@@ -74,3 +74,15 @@ describe("built-in UI and security skills", () => {
     expect(top("Redesign the landing page typography and palette")[0]).toBe("design-taste")
   })
 })
+
+describe("UI skills point at the screen tools", () => {
+  test("and forbid driving real windows", () => {
+    for (const name of ["ui-testing", "visual-qa", "ui-evidence"]) {
+      const body = BUILTIN_SKILLS[name] ?? ""
+      expect(body, name).toMatch(/browser_screenshot|browser_open/)
+      expect(body, name).toContain("SendKeys")
+      expect(body, name).toMatch(/xdotool/)
+    }
+    expect(BUILTIN_SKILLS["ui-testing"]).toContain("term_run")
+  })
+})

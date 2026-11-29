@@ -14,6 +14,7 @@ import { formatPoll, getPoll, startPoll } from "./poll.ts"
 import { listReports, readReport, saveReport } from "./reports.ts"
 import type { AgentRuntime, Runtime } from "./runtime.ts"
 import { pickForTask } from "./scores.ts"
+import { registerScreenTools } from "./screen/tools.ts"
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean }
 
@@ -372,6 +373,8 @@ export function buildMcpServer(rt: Runtime, caller: AgentRuntime, signal?: Abort
         }),
     )
   }
+
+  registerScreenTools(server, rt, caller)
 
   if (isLead || rt.config.budget.max_depth > 0) {
     server.registerTool(

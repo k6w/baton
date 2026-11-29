@@ -12,3 +12,5 @@ __pycache__/
 *.egg-info/
 .venv/
 packages/zed/target/
+.baton/test-report.json
+.baton/flaky-history.json

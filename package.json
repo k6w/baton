@@ -9,11 +9,13 @@
   "scripts": {
     "dev": "bun run packages/cli/src/main.ts",
     "test": "bun test",
+    "test:ci": "bun scripts/test-flaky.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "biome check .",
     "format": "biome format --write .",
     "build": "bun scripts/build.ts",
     "build:all": "bun scripts/build.ts --all",
+    "build:vscode": "cd packages/vscode && bun run typecheck && bun run build && bunx @vscode/vsce package --no-dependencies",
     "demo": "bun packages/cli/src/main.ts demo"
   },
   "devDependencies": {

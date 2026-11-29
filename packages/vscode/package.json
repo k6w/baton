@@ -1,0 +1,371 @@
+{
+  "name": "baton-vscode",
+  "displayName": "Baton",
+  "description": "Run and steer a Baton multi-agent team from your editor: inbox, agents, changes, transcripts.",
+  "version": "0.4.0",
+  "publisher": "batonsh",
+  "license": "MIT",
+  "private": true,
+  "type": "commonjs",
+  "icon": "media/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/k6w/baton"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "keywords": [
+    "agents",
+    "multi-agent",
+    "orchestrator",
+    "claude",
+    "codex"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "workspaceContains:.baton/config.toml",
+    "onStartupFinished"
+  ],
+  "scripts": {
+    "build": "bun build src/extension.ts --outdir dist --target node --format cjs --external vscode --minify-syntax --sourcemap=linked",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "bun test",
+    "package": "bunx @vscode/vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@batonsh/kernel": "workspace:*",
+    "@batonsh/protocol": "workspace:*",
+    "@types/vscode": "1.90.0"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "baton.start",
+        "title": "Start / Attach",
+        "category": "Baton",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "baton.sendTask",
+        "title": "Send Task to Lead",
+        "category": "Baton",
+        "icon": "$(send)"
+      },
+      {
+        "command": "baton.messageAgent",
+        "title": "Message Agent…",
+        "category": "Baton",
+        "icon": "$(comment)"
+      },
+      {
+        "command": "baton.interruptAgent",
+        "title": "Interrupt Agent",
+        "category": "Baton",
+        "icon": "$(debug-pause)"
+      },
+      {
+        "command": "baton.stopAgent",
+        "title": "Stop Agent",
+        "category": "Baton",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "baton.switchAutonomy",
+        "title": "Switch Autonomy…",
+        "category": "Baton",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "baton.openWeb",
+        "title": "Open Web View",
+        "category": "Baton",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "baton.openTranscript",
+        "title": "Open Agent Transcript",
+        "category": "Baton",
+        "icon": "$(output)"
+      },
+      {
+        "command": "baton.takeOver",
+        "title": "Take Over in Terminal",
+        "category": "Baton",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "baton.focusInbox",
+        "title": "Show Inbox",
+        "category": "Baton",
+        "icon": "$(inbox)"
+      },
+      {
+        "command": "baton.merge",
+        "title": "Merge Agent's Work",
+        "category": "Baton",
+        "icon": "$(git-merge)"
+      },
+      {
+        "command": "baton.inbox.open",
+        "title": "Review…",
+        "category": "Baton",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "baton.inbox.approve",
+        "title": "Review Approval…",
+        "category": "Baton",
+        "icon": "$(check)"
+      },
+      {
+        "command": "baton.inbox.deny",
+        "title": "Deny",
+        "category": "Baton",
+        "icon": "$(close)"
+      },
+      {
+        "command": "baton.inbox.answer",
+        "title": "Answer…",
+        "category": "Baton",
+        "icon": "$(reply)"
+      },
+      {
+        "command": "baton.inbox.decline",
+        "title": "Decline Question",
+        "category": "Baton",
+        "icon": "$(close)"
+      },
+      {
+        "command": "baton.inbox.plan",
+        "title": "Review Plan…",
+        "category": "Baton",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "baton.openDiff",
+        "title": "Open Diff",
+        "category": "Baton",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "baton.revertHunk",
+        "title": "Revert Hunk…",
+        "category": "Baton",
+        "icon": "$(discard)"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "baton",
+          "title": "Baton",
+          "icon": "media/baton.svg"
+        }
+      ]
+    },
+    "views": {
+      "baton": [
+        {
+          "id": "baton.inbox",
+          "name": "Inbox"
+        },
+        {
+          "id": "baton.agents",
+          "name": "Agents"
+        },
+        {
+          "id": "baton.changes",
+          "name": "Changes"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "baton.inbox",
+        "contents": "Not attached to a Baton daemon.\n[Start / Attach](command:baton.start)\nStarts `baton` in this workspace folder if it isn't running.",
+        "when": "!baton.connected"
+      },
+      {
+        "view": "baton.inbox",
+        "contents": "Nothing waits on you.\n[Send Task to Lead](command:baton.sendTask)",
+        "when": "baton.connected"
+      },
+      {
+        "view": "baton.agents",
+        "contents": "No agents yet.",
+        "when": "baton.connected"
+      },
+      {
+        "view": "baton.changes",
+        "contents": "No unmerged changes.",
+        "when": "baton.connected"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "baton.sendTask",
+          "when": "view == baton.inbox && baton.connected",
+          "group": "navigation"
+        },
+        {
+          "command": "baton.switchAutonomy",
+          "when": "view == baton.inbox && baton.connected",
+          "group": "navigation"
+        },
+        {
+          "command": "baton.openWeb",
+          "when": "view == baton.inbox && baton.connected"
+        },
+        {
+          "command": "baton.start",
+          "when": "view == baton.inbox && !baton.connected",
+          "group": "navigation"
+        },
+        {
+          "command": "baton.messageAgent",
+          "when": "view == baton.agents && baton.connected",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "baton.inbox.approve",
+          "when": "view == baton.inbox && viewItem == baton.approval",
+          "group": "inline@1"
+        },
+        {
+          "command": "baton.inbox.deny",
+          "when": "view == baton.inbox && viewItem == baton.approval",
+          "group": "inline@2"
+        },
+        {
+          "command": "baton.inbox.answer",
+          "when": "view == baton.inbox && viewItem == baton.question",
+          "group": "inline@1"
+        },
+        {
+          "command": "baton.inbox.decline",
+          "when": "view == baton.inbox && viewItem == baton.question",
+          "group": "1"
+        },
+        {
+          "command": "baton.inbox.plan",
+          "when": "view == baton.inbox && viewItem == baton.plan",
+          "group": "inline@1"
+        },
+        {
+          "command": "baton.merge",
+          "when": "view == baton.inbox && viewItem == baton.ready",
+          "group": "inline@1"
+        },
+        {
+          "command": "baton.messageAgent",
+          "when": "view == baton.agents && viewItem =~ /^baton\\.agent(\\.lead)?$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "baton.interruptAgent",
+          "when": "view == baton.agents && viewItem =~ /^baton\\.agent(\\.lead)?$/",
+          "group": "inline@2"
+        },
+        {
+          "command": "baton.openTranscript",
+          "when": "view == baton.agents && viewItem =~ /^baton\\.agent/",
+          "group": "1@1"
+        },
+        {
+          "command": "baton.takeOver",
+          "when": "view == baton.agents && viewItem == baton.agent",
+          "group": "1@2"
+        },
+        {
+          "command": "baton.stopAgent",
+          "when": "view == baton.agents && viewItem =~ /^baton\\.agent(\\.lead)?$/",
+          "group": "2@1"
+        },
+        {
+          "command": "baton.merge",
+          "when": "view == baton.changes && viewItem == baton.workspace",
+          "group": "inline@1"
+        },
+        {
+          "command": "baton.openDiff",
+          "when": "view == baton.changes && viewItem == baton.changedFile",
+          "group": "inline@1"
+        },
+        {
+          "command": "baton.revertHunk",
+          "when": "view == baton.changes && viewItem == baton.changedFile",
+          "group": "inline@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "baton.inbox.open",
+          "when": "false"
+        },
+        {
+          "command": "baton.inbox.approve",
+          "when": "false"
+        },
+        {
+          "command": "baton.inbox.deny",
+          "when": "false"
+        },
+        {
+          "command": "baton.inbox.answer",
+          "when": "false"
+        },
+        {
+          "command": "baton.inbox.decline",
+          "when": "false"
+        },
+        {
+          "command": "baton.openDiff",
+          "when": "false"
+        },
+        {
+          "command": "baton.revertHunk",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Baton",
+      "properties": {
+        "baton.path": {
+          "type": "string",
+          "default": "baton",
+          "description": "Path to the `baton` CLI, used to start the daemon.",
+          "scope": "machine-overridable"
+        },
+        "baton.autoStart": {
+          "type": "boolean",
+          "default": false,
+          "description": "Start the Baton daemon automatically when a Baton project (a folder with .baton/) opens, and when a command needs it."
+        },
+        "baton.notifications": {
+          "type": "string",
+          "enum": [
+            "all",
+            "questions",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Questions, approvals, plans to approve and failures",
+            "Only questions and approvals",
+            "No notifications (the inbox and status bar still show them)"
+          ],
+          "default": "questions",
+          "description": "Which Baton events show a notification."
+        }
+      }
+    }
+  }
+}

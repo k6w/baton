@@ -1,0 +1,73 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`the palette with its preview pane 120×40: the preview sits beside the list; tab hides it; enter runs 1`] = `
+"                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+  ╭─ > Commands  3 ──────────────────────────────────────────────────────────────────────────────────────────────────╮  
+  │                                                                                                                  │  
+  │ › type to search commands, themes, agents…                                                                       │  
+  │ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────── │  
+  │ > Merge: codex-1                                     │ Merge codex-1                                             │  
+  │   Kill: codex-1                                      │ ───────────────────────────────────────────────────────── │  
+  │   Choose theme…                               ctrl+t │ 2 files  +52 −3  from baton/codex-1                       │  
+  │                                                      │   src/auth.ts +12 −3                                      │  
+  │                                                      │   src/auth.test.ts +40 −0                                 │  
+  │                                                      │                                                           │  
+  │                                                      │ ✗ House rules: 1 problem — you'll be asked to confirm     │  
+  │                                                      │   src/auth.test.ts: over the 30-line limit                │  
+  │                                                      │ ▲ Conflicts with claude-1: src/auth.ts                    │  
+  │                                                      │                                                           │  
+  │                                                      │ Commit message                                            │  
+  │                                                      │   baton: codex-1 — auth tests                             │  
+  │                                                      │                                                           │  
+  │                                                      │                                                           │  
+  │                                                      │                                                           │  
+  │                                                      │                                                           │  
+  │                                                      │                                                           │  
+  ╰─ ↑↓ select  enter run  tab hide preview  esc close ──────────────────────────────────────────────────────────────╯  
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+"
+`;
+
+exports[`the palette with its preview pane 80×24: too narrow, the preview hides 1`] = `
+"                                                                                
+    ╭─ > Commands  3 ──────────────────────────────────────────────────────╮    
+    │                                                                      │    
+    │ › type to search commands, themes, agents…                           │    
+    │ ──────────────────────────────────────────────────────────────────── │    
+    │ > Merge: codex-1                                                     │    
+    │   Kill: codex-1                                                      │    
+    │   Choose theme…                                               ctrl+t │    
+    │                                                                      │    
+    │                                                                      │    
+    │                                                                      │    
+    │                                                                      │    
+    │                                                                      │    
+    │                                                                      │    
+    │                                                                      │    
+    │                                                                      │    
+    │                                                                      │    
+    │                                                                      │    
+    │                                                                      │    
+    │                                                                      │    
+    │                                                                      │    
+    │                                                                      │    
+    ╰─ ↑↓ select  enter run  esc close ────────────────────────────────────╯    
+                                                                                
+"
+`;

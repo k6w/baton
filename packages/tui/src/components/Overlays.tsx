@@ -3,13 +3,14 @@
 import { type AttentionItem, type AttentionKind, attentionItems, guardApprove, mechanicalRule, resolveSelection } from "@batonsh/kernel"
 import type { InputRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
-import { createMemo, createSignal, For, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 import { agentLook } from "../agent-style.ts"
 import { useUi } from "../context.ts"
 import { editInEditor } from "../editor.ts"
 import { composerConfig } from "../input-history.ts"
 import { keyString } from "../keymap.ts"
-import { clip, type Line, type Seg, width as sw, wrap } from "../lines.ts"
+import { clip, clipLine, type Line, type Seg, width as sw, wrap } from "../lines.ts"
+import { type PreviewDoc, type PreviewFn, renderPreview } from "../palette-preview.ts"
 import { draftAnswer, formKey, isPicked, newForm, type QuestionForm } from "../question-form.ts"
 import { SPEC_KEYS, specCard } from "../spec-card.ts"
 import { EmptyState, Modal, selectRow } from "../ui/Modal.tsx"
@@ -23,6 +24,8 @@ export interface PaletteItem {
   detail?: string
   keys?: string
   run: () => void
+  /** What running it would do (read-only, loaded when the entry is selected). */
+  preview?: PreviewFn
 }
 
 export { EmptyState, emptyState, Modal, selectRow } from "../ui/Modal.tsx"
@@ -44,23 +47,46 @@ function fuzzy(q: string, s: string): number {
   return 0
 }
 
-export function ListView(props: { items: { label: Seg[]; detail?: string; right?: string }[]; selected: number; width: number; height: number }) {
+type ListItem = { label: Seg[]; detail?: string; right?: string }
+
+/** The rows of a list with a selection (kept in view), as lines `width` wide, in the shared Modal row style. */
+export function listLines(
+  t: ReturnType<ReturnType<typeof useUi>["theme"]>,
+  items: ListItem[],
+  selected: number,
+  width: number,
+  height: number,
+  ascii = false,
+): Line[] {
+  const start = Math.max(0, Math.min(selected - Math.floor(height / 2), items.length - height))
+  return items.slice(start, start + height).map((it, i) => selectRow(t, { ...it, active: start + i === selected, width, ascii }))
+}
+
+export function ListView(props: { items: ListItem[]; selected: number; width: number; height: number }) {
   const ui = useUi()
   // a single padded text block — per-row reactive texts accumulate stale chunks on update
-  const lines = (): Line[] => {
-    const t = ui.theme()
-    const start = Math.max(0, Math.min(props.selected - Math.floor(props.height / 2), props.items.length - props.height))
-    return props.items
-      .slice(start, start + props.height)
-      .map((it, i) => selectRow(t, { ...it, active: start + i === props.selected, width: props.width, ascii: ui.prefs.icons === "ascii" }))
-  }
+  const lines = (): Line[] => listLines(ui.theme(), props.items, props.selected, props.width, props.height, ui.prefs.icons === "ascii")
   return <Txt height={props.height} wrapMode="none" value={toStyled(lines(), props.width, props.height)} />
 }
 
+/** Narrowest terminal that shows the palette's preview pane beside the list. */
+export const PREVIEW_MIN_WIDTH = 100
+/** How long the selection rests on an entry before its preview loads. */
+export const PREVIEW_DELAY_MS = 120
+const LIST_W = 52
+const BODY_H = 17
+
+/**
+ * The command palette. Consequential entries carry a preview (what merging, killing, forking,
+ * switching autonomy… would do): loaded lazily for the selected entry, the previous load cancelled,
+ * shown beside the list when the terminal is wide enough. tab / shift+enter toggles the pane.
+ */
 export function CommandPalette(props: { items: PaletteItem[]; onClose: () => void }) {
   const ui = useUi()
+  const dims = useTerminalDimensions()
   const [query, setQuery] = createSignal("")
   const [sel, setSel] = createSignal(0)
+  const [paneOn, setPaneOn] = createSignal(true)
   const filtered = createMemo(() =>
     props.items
       .map((it) => ({ it, s: Math.max(fuzzy(query(), it.label), fuzzy(query(), it.detail ?? "") / 2) }))
@@ -68,15 +94,97 @@ export function CommandPalette(props: { items: PaletteItem[]; onClose: () => voi
       .sort((a, b) => b.s - a.s)
       .map((x) => x.it),
   )
+  const current = () => filtered()[sel()]
+  // a memo: the entries are rebuilt on every run event, the preview reloads only when the selection moves
+  const currentId = createMemo(() => current()?.id)
+  const fits = () => dims().width >= PREVIEW_MIN_WIDTH && dims().height >= 16
+  const showPane = () => paneOn() && fits()
+  const width = () => (showPane() ? Math.min(dims().width - 4, 120) : 72)
+  const listW = () => (showPane() ? LIST_W : width() - 4)
+  const paneW = () => Math.max(0, width() - 4 - LIST_W - 3)
+
+  // the selected entry's preview: lazy, cached per entry, a newer selection cancels the load
+  const [doc, setDoc] = createSignal<{ id: string; state: "idle" | "loading" | "error"; doc?: PreviewDoc; error?: string }>({ id: "", state: "idle" })
+  const cache = new Map<string, PreviewDoc>()
+  let ctl: AbortController | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const cancel = () => {
+    ctl?.abort()
+    ctl = undefined
+    if (timer) clearTimeout(timer)
+    timer = undefined
+  }
+  createEffect(
+    on([currentId, showPane], ([id, visible]) => {
+      cancel()
+      const it = current()
+      if (!visible || !it || !id) return
+      if (!it.preview) return void setDoc({ id, state: "idle" })
+      const hit = cache.get(id)
+      if (hit) return void setDoc({ id, state: "idle", doc: hit })
+      setDoc({ id, state: "loading" })
+      const c = new AbortController()
+      ctl = c
+      const preview = it.preview
+      // a short pause first: scrolling through the list doesn't start a load per row
+      timer = setTimeout(() => {
+        timer = undefined
+        Promise.resolve()
+          .then(() => preview(c.signal))
+          .then(
+            (d) => {
+              if (c.signal.aborted) return
+              cache.set(id, d)
+              setDoc({ id, state: "idle", doc: d })
+            },
+            (e) => {
+              if (!c.signal.aborted) setDoc({ id, state: "error", error: e instanceof Error ? e.message : String(e) })
+            },
+          )
+      }, PREVIEW_DELAY_MS)
+    }),
+  )
+  onCleanup(cancel)
+
+  const runSelected = () => {
+    const it = current()
+    cancel()
+    props.onClose()
+    it?.run()
+  }
   useKeyboard((k) => {
     const n = filtered().length
+    const enter = k.name === "return" || k.name === "enter"
     if (k.name === "escape") props.onClose()
     else if (k.name === "down" || (k.ctrl && k.name === "n")) setSel((s) => (n ? (s + 1) % n : 0))
     else if (k.name === "up" || (k.ctrl && k.name === "p")) setSel((s) => (n ? (s - 1 + n) % n : 0))
+    else if (k.name === "tab" || (enter && k.shift)) {
+      if (!fits()) ui.toast(`the preview needs a terminal at least ${PREVIEW_MIN_WIDTH} columns wide`, "warn")
+      else setPaneOn((v) => !v)
+    } else if (enter) runSelected()
   })
-  const width = 72
+
+  const body = createMemo((): Line[] => {
+    const t = ui.theme()
+    const items = filtered().map((it) => ({ label: [{ text: it.label, fg: t.text }], detail: it.detail, right: it.keys }))
+    const list = listLines(t, items, sel(), listW(), BODY_H, ui.prefs.icons === "ascii")
+    if (!showPane()) return list
+    const d = doc()
+    const mine = d.id === current()?.id
+    const pane = renderPreview(mine ? d.doc : undefined, mine ? d.state : current()?.preview ? "loading" : "idle", t, paneW(), BODY_H, d.error)
+    const out: Line[] = []
+    for (let i = 0; i < BODY_H; i++) {
+      const l = clipLine(list[i] ?? { segs: [] }, listW())
+      const used = l.segs.reduce((n, s) => n + sw(s.text), 0)
+      out.push({
+        segs: [...l.segs, { text: " ".repeat(Math.max(0, listW() - used)), bg: l.bg }, { text: " │ ", fg: t.borderSubtle }, ...(pane[i]?.segs ?? [])],
+      })
+    }
+    return out
+  })
+  const hint = () => (fits() ? `↑↓ select · enter run · tab ${showPane() ? "hide" : "show"} preview · esc close` : "↑↓ select · enter run · esc close")
   return (
-    <Modal title="Commands" icon="commands" context={`${filtered().length}`} width={width} height={22} hint="↑↓ select · enter run · esc close">
+    <Modal title="Commands" icon="commands" context={`${filtered().length}`} width={width()} height={22} hint={hint()}>
       <box height={1} flexDirection="row">
         <Txt wrapMode="none" value={segs({ text: "› ", fg: ui.theme().primary, bold: true })} />
         <input
@@ -92,22 +200,10 @@ export function CommandPalette(props: { items: PaletteItem[]; onClose: () => voi
             setQuery(v)
             setSel(0)
           }}
-          onSubmit={() => {
-            const it = filtered()[sel()]
-            props.onClose()
-            it?.run()
-          }}
         />
       </box>
-      <Txt wrapMode="none" value={segs({ text: "─".repeat(width - 4), fg: ui.theme().borderSubtle })} />
-      <Show when={filtered().length > 0} fallback={<EmptyState title="No command matches" body="Try fewer letters, or a theme, agent or setting name." />}>
-        <ListView
-          items={filtered().map((it) => ({ label: [{ text: it.label, fg: ui.theme().text }], detail: it.detail, right: it.keys }))}
-          selected={sel()}
-          width={width - 4}
-          height={16}
-        />
-      </Show>
+      <Txt wrapMode="none" value={segs({ text: "─".repeat(Math.max(0, width() - 4)), fg: ui.theme().borderSubtle })} />
+      <Txt height={BODY_H} wrapMode="none" value={toStyled(body(), width() - 4, BODY_H)} />
     </Modal>
   )
 }

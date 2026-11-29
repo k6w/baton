@@ -28,6 +28,7 @@ import { exportRun, listRunSummaries, resumeRun, setRunMeta } from "./history.ts
 import { handleInput } from "./input.ts"
 import { ignoreProjectWarning, moveSession, projectWarning } from "./move.ts"
 import { formatPoll, pollTeam } from "./poll.ts"
+import { agentPreview, autonomyPreview, forkPreview, mergePreview } from "./preview.ts"
 import { listRecipes } from "./recipes.ts"
 import { ensureRemote, qrLines, remoteDevices, remotePairing, remoteShare, renameDevice, revokeRemote, stopRemote } from "./remote.ts"
 import { sleepNow } from "./resources.ts"
@@ -263,6 +264,10 @@ export function startControlServer(
     },
     "workspace.sync": (p) => rt.collab.sync(p.agentId),
     "workspace.diff": async (p) => ({ patch: await rt.collab.diff(p.agentId, p.paths ?? []) }),
+    "preview.merge": (p) => mergePreview(rt, p.agentId),
+    "preview.fork": (p) => forkPreview(rt, p),
+    "preview.autonomy": (p) => autonomyPreview(rt, p.mode),
+    "preview.agent": (p) => agentPreview(rt, p.agentId),
     "workspace.revertHunk": (p) => rt.collab.revertHunk(p.agentId, p.file, p.hunkIndex, p.expect),
     "review.request": async (p) => ({ reviewer: (await rt.collab.requestReview(p.agentId, { reviewer: p.reviewer })).reviewer }),
     "run.digest": (p) => {

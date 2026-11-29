@@ -63,6 +63,10 @@ export const REQUIRED_PARAMS: Partial<Record<string, string[]>> = {
   "workspace.merge": ["agentId"],
   "workspace.sync": ["agentId"],
   "workspace.diff": ["agentId"],
+  "preview.merge": ["agentId"],
+  "preview.fork": ["seq"],
+  "preview.autonomy": ["mode"],
+  "preview.agent": ["agentId"],
   "workspace.revertHunk": ["agentId", "file", "hunkIndex"],
   "review.request": ["agentId"],
   "plan.decide": ["approved"],
@@ -468,6 +472,11 @@ export interface ControlMethods {
   "workspace.merge": { params: { agentId: string }; result: { status: string; files: string[]; detail?: string } }
   "workspace.sync": { params: { agentId: string }; result: { clean: boolean; conflicts: string[] } }
   "workspace.diff": { params: { agentId: string; paths?: string[] }; result: { patch: string } }
+  /** Read-only previews for the command palette: what an action would do, nothing changed. */
+  "preview.merge": { params: { agentId: string }; result: MergePreview }
+  "preview.fork": { params: { runId?: string; seq: number; agents?: string[] }; result: ForkPreview }
+  "preview.autonomy": { params: { mode: "normal" | "ask" | "auto" | "yolo" }; result: AutonomyPreview }
+  "preview.agent": { params: { agentId: string }; result: AgentPreview }
   /** The full text of a bus message the bus clipped (a long result, a long message). */
   "bus.full": { params: { messageId?: string; resultId?: string }; result: { text: string; resultId?: string; omitted?: number } }
   /**
@@ -651,6 +660,70 @@ export interface AgentMemory {
   history: number[]
   /** No OS process of its own (in-process adapter) or not running. */
   noProcess?: boolean
+}
+
+/** `preview.merge`: what merging a worker would land. */
+export interface MergePreview {
+  /** "none": the agent has no workspace (nothing to merge). */
+  mode: "worktree" | "shared" | "none"
+  branch?: string
+  files: { path: string; added: number; removed: number }[]
+  added: number
+  removed: number
+  /** The merge commit message Baton would write. */
+  message: string
+  /** House rules (commit / path / size): "none" = no static rules configured. */
+  rules: "ok" | "broken" | "none"
+  violations: string[]
+  /** Conflicts predicted with other worktrees (merge-tree). */
+  conflicts: { with: string; files: string[] }[]
+  merged?: boolean
+}
+
+/** `preview.fork`: the workers a fork at `seq` would start. */
+export interface ForkPreview {
+  seq: number
+  ts?: number
+  agents: { name: string; from: string; adapter: string; mode: "native" | "summary" }[]
+}
+
+/** `preview.autonomy`: what switching the run-wide autonomy would change. */
+export interface AutonomyPreview {
+  mode: string
+  current: string
+  /** Agents switched in place ("name: from → to"). */
+  live: string[]
+  /** Agents that keep their native sandbox until restarted. */
+  pending: string[]
+  unchanged: string[]
+  /** Approvals waiting now and what the new level decides for them. */
+  decided: { agent: string; title: string; decision: "allow" | "deny" | "ask" }[]
+  /** The new level for typical requests. */
+  rules: { what: string; decision: "allow" | "deny" | "ask" }[]
+}
+
+/** `preview.agent`: an agent's state, for kill / sleep / interrupt / message previews. */
+export interface AgentPreview {
+  name: string
+  status: AgentStatus
+  /** Has a session (or is asleep and can wake). */
+  running: boolean
+  /** A turn is in progress. */
+  busy: boolean
+  sleeping: boolean
+  currentTool?: string
+  /** How a message typed now would arrive: a new turn, mid-turn (steer), after the turn (queue). */
+  delivery: "prompt" | "steer" | "queue" | "none"
+  canSteer: boolean
+  /** The user's inputs it has not received yet. */
+  queuedInputs: number
+  /** Bus messages waiting in its inbox. */
+  inbox: number
+  /** Background shell jobs still open. */
+  background: number
+  worktree?: { path: string; branch?: string; unmerged: number }
+  /** Its process tree, biggest first (empty: no data or no process of its own). */
+  processes: { pid: number; name: string; rss: number }[]
 }
 
 export interface ResourcesSnapshot {

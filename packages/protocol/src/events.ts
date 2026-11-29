@@ -328,6 +328,29 @@ export const EventSchemas = {
     status: z.enum(["proposed", "approved", "rejected"]),
     notes: z.string().optional(),
   }),
+  /**
+   * Spec-first: the lead's spec (SPEC.md) with its acceptance tests and the red run (the tests
+   * run once in a staging worktree before any work: they should fail). One card, one decision.
+   */
+  "task.spec": z.object({
+    specId: z.string(),
+    status: z.enum(["proposed", "approved", "changes_requested", "superseded", "green"]),
+    markdown: z.string().optional(),
+    tests: z.array(z.object({ path: z.string(), content: z.string() })).optional(),
+    command: z.string().optional(),
+    red: z
+      .object({
+        /** red: failed as it should · passed: already passes (tests nothing new) · suspicious: failed, maybe for the wrong reason · skipped: not run. */
+        status: z.enum(["red", "passed", "suspicious", "skipped"]),
+        exitCode: z.number().nullable().optional(),
+        output: z.string().optional(),
+        note: z.string(),
+      })
+      .optional(),
+    notes: z.string().optional(),
+    /** Paths workers may not change once it is approved (the tests and SPEC.md). */
+    protected: z.array(z.string()).optional(),
+  }),
 
   // workspaces (git worktree per agent)
   "workspace.created": z.object({

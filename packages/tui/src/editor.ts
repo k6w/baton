@@ -85,12 +85,12 @@ const defaultSpawn: Spawner = async (argv) => {
  */
 export async function editInEditor(
   draft: string,
-  opts: { renderer?: Suspendable; argv?: string[]; spawn?: Spawner; editor?: EditorEnv } = {},
+  opts: { renderer?: Suspendable; argv?: string[]; spawn?: Spawner; editor?: EditorEnv; name?: string } = {},
 ): Promise<string> {
   const argv = opts.argv ?? editorCommand(opts.editor)
   if (!argv?.length) throw new Error("no editor found: set ui.editor or $EDITOR")
   const dir = mkdtempSync(join(tmpdir(), "baton-draft-"))
-  const file = join(dir, "message.md")
+  const file = join(dir, (opts.name ?? "message.md").replace(/[^\w.-]+/g, "-"))
   writeFileSync(file, draft)
   let suspended = false
   try {

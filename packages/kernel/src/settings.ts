@@ -463,6 +463,13 @@ export const SETTINGS: SettingDef[] = [
     help: "The lead waits for /plan approve before dispatching work.",
     type: { kind: "bool" },
   },
+  {
+    key: "orchestrator.spec_first",
+    section: "Orchestrator",
+    label: "Spec first",
+    help: "Before any code the lead writes SPEC.md and failing acceptance tests; you approve them in one card, then they are the workers' acceptance.",
+    type: { kind: "bool" },
+  },
   // ── Agents
   { key: "defaults.worker", section: "Agents", label: "Default worker", help: "Adapter used by /spawn without arguments.", type: { kind: "adapter" } },
   {

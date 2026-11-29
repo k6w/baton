@@ -4,7 +4,20 @@
  */
 import type { RunState } from "./projection.ts"
 
-export type AttentionKind = "question" | "approval" | "plan" | "failed" | "conflict" | "merge" | "stalled" | "looping" | "scope" | "budget" | "learn" | "ready"
+export type AttentionKind =
+  | "question"
+  | "approval"
+  | "spec"
+  | "plan"
+  | "failed"
+  | "conflict"
+  | "merge"
+  | "stalled"
+  | "looping"
+  | "scope"
+  | "budget"
+  | "learn"
+  | "ready"
 
 export interface AttentionItem {
   /** Stable identity across re-sorts: the request id for approvals, `kind:agentId` otherwise. */
@@ -18,7 +31,45 @@ export interface AttentionItem {
   ts: number
 }
 
-const ORDER: AttentionKind[] = ["question", "approval", "plan", "failed", "conflict", "merge", "budget", "stalled", "looping", "scope", "learn", "ready"]
+const ORDER: AttentionKind[] = [
+  "question",
+  "approval",
+  "spec",
+  "plan",
+  "failed",
+  "conflict",
+  "merge",
+  "budget",
+  "stalled",
+  "looping",
+  "scope",
+  "learn",
+  "ready",
+]
+
+/** The spec's goal: its first heading ("# Goal" sections give the line under them). */
+export function specGoal(markdown: string): string | undefined {
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n")
+  const i = lines.findIndex((l) => /^#{1,3}\s+\S/.test(l))
+  if (i < 0) return undefined
+  const h = (lines[i] ?? "")
+    .replace(/^#+\s*/, "")
+    .replace(/^spec(\.md)?\s*[:—-]\s*/i, "")
+    .trim()
+  if (!/^(goal|spec(\.md)?)$/i.test(h)) return h || undefined
+  const next = lines.slice(i + 1).find((l) => l.trim())
+  if (!next) return undefined
+  // "# SPEC" then "## Goal": look further down
+  return /^#/.test(next) ? specGoal(lines.slice(i + 1).join("\n")) : next.trim()
+}
+
+/** How the red run went, in a few words. */
+export const RED_LABEL: Record<"red" | "passed" | "suspicious" | "skipped", string> = {
+  red: "red ✓ (the tests fail before any work)",
+  passed: "⚠ the tests already PASS — they test nothing new",
+  suspicious: "⚠ red, but maybe for the wrong reason",
+  skipped: "red run skipped",
+}
 
 export function attentionItems(run: RunState): AttentionItem[] {
   const out: Omit<AttentionItem, "id">[] = []
@@ -37,6 +88,17 @@ export function attentionItems(run: RunState): AttentionItem[] {
   }
   for (const p of run.approvals.values())
     out.push({ kind: "approval", agentId: p.agentId, requestId: p.requestId, title: `${name(p.agentId)}: ${p.title}`, detail: p.detail, ts: p.ts })
+  if (run.spec?.status === "proposed") {
+    const sp = run.spec
+    const goal = specGoal(sp.markdown)
+    const red = sp.red ? RED_LABEL[sp.red.status] : ""
+    out.push({
+      kind: "spec",
+      title: `Spec proposed${goal ? `: ${goal}` : ""} — ${sp.tests.length} test file${sp.tests.length === 1 ? "" : "s"}`,
+      detail: [red, `acceptance: ${sp.command}`].filter(Boolean).join(" · "),
+      ts: sp.ts,
+    })
+  }
   if (run.plan?.status === "proposed")
     out.push({ kind: "plan", title: `Plan proposed: ${run.tasks.size} tasks`, detail: "approve or reject it (ctrl+g)", ts: Date.now() })
   for (const a of run.agents.values()) {

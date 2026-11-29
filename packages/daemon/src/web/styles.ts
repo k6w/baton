@@ -374,6 +374,16 @@ kbd { font: 500 11px/1 var(--mono); color: var(--fg-muted); padding: 3px 5px; bo
 .card h3 { margin: 8px 0 2px; font-size: 15px; font-weight: 600; letter-spacing: -.005em; line-height: 1.4; overflow-wrap: anywhere; }
 .card .well { margin: 10px 0 0; padding: 10px 12px; border-radius: var(--r-sm); background: var(--bg-sunken); box-shadow: var(--well); font: 12.5px/1.5 var(--mono); color: var(--fg-2);
   white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
+.card.spec .spec-red { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.card.spec .spec-red .well { flex-basis: 100%; }
+.card.spec .spec-cmd { margin-top: 10px; color: var(--fg-2); }
+.card.spec .spec-md { margin-top: 10px; max-height: 420px; overflow: auto; padding: 10px 12px; border-radius: var(--r-sm); background: var(--bg-sunken); }
+.card.spec .spec-tests { margin-top: 12px; }
+.card.spec .spec-tests h4 { margin: 0 0 6px; font-size: 13px; }
+.card.spec .spec-test .tools-h { display: flex; gap: 8px; align-items: center; width: 100%; }
+.card.spec .spec-test .chev { transition: transform .15s; }
+.card.spec .spec-test.open .chev { transform: rotate(90deg); }
+.card.spec .spec-test pre { margin: 6px 0 8px; max-height: 360px; overflow: auto; }
 .card .acts { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; align-items: center; }
 .card .acts .spacer { flex: 1; }
 .keys { display: flex; gap: 6px; align-items: center; justify-content: flex-end; margin-top: 10px; color: var(--fg-faint); font-size: 11.5px; }

@@ -206,6 +206,7 @@ export const REMOTE_COMMANDS = [
   "approve",
   "deny",
   "plan",
+  "spec",
   "interrupt",
   "kill",
   "merge",
@@ -234,8 +235,13 @@ export const BatonConfig = z.object({
       instructions: z.string().optional(),
       /** Require the user to approve the orchestrator's task plan before it dispatches work. */
       plan_approval: z.boolean().default(false),
+      /**
+       * Spec-first: before any code the lead writes SPEC.md and failing acceptance tests
+       * (propose_spec); you approve both in one card; the tests become the workers' acceptance.
+       */
+      spec_first: z.boolean().default(false),
     })
-    .default({ enabled: true, agent: "claude", approval: "auto-edit", mode: "orchestrator", plan_approval: false }),
+    .default({ enabled: true, agent: "claude", approval: "auto-edit", mode: "orchestrator", plan_approval: false, spec_first: false }),
   defaults: z
     .object({
       approval: Approval.default("ask"),

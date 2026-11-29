@@ -66,6 +66,8 @@ export const REQUIRED_PARAMS: Partial<Record<string, string[]>> = {
   "workspace.revertHunk": ["agentId", "file", "hunkIndex"],
   "review.request": ["agentId"],
   "plan.decide": ["approved"],
+  "spec.decide": ["approved"],
+  "spec.edit": ["markdown"],
   "task.edit": ["taskId"],
   "task.add": ["title"],
   "run.export": ["runId", "format"],
@@ -518,6 +520,10 @@ export interface ControlMethods {
   /** Worktrees (paths, branches) the daemon's agents are using, adopted ones included: `baton gc` keeps off them. */
   "workspaces.inUse": { params: Record<string, never> | undefined; result: { paths: string[]; branches: string[] } }
   "plan.decide": { params: { approved: boolean; notes?: string }; result: { ok: boolean } }
+  /** Spec-first: approve the proposed spec and its tests, or request changes (`notes` go back to the lead). */
+  "spec.decide": { params: { approved: boolean; notes?: string }; result: { ok: boolean } }
+  /** Spec-first: replace the proposed SPEC.md text (the user edited it) before deciding. */
+  "spec.edit": { params: { markdown: string }; result: { ok: boolean } }
   "task.edit": {
     params: {
       taskId: string

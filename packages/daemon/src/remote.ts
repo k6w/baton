@@ -495,6 +495,8 @@ const POST_ROUTES: Record<string, Route> = {
       return json({ ok: true })
     },
   },
+  // spec-first: approve the lead's spec + tests, or send notes back
+  "/api/spec": { run: ({ rt, body }) => json({ ok: rt.spec.decide(body.approve === true, typeof body.notes === "string" ? body.notes : undefined) }) },
   "/api/plan": {
     run: ({ rt, body }) => json({ ok: rt.collab.decidePlan(body.approve === true, typeof body.notes === "string" ? body.notes : undefined) }),
   },

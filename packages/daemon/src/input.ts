@@ -20,6 +20,7 @@ import type { Runtime } from "./runtime.ts"
 import { type Clock, describeWhen, scheduleLines, schedulerFor, splitSchedule } from "./schedule.ts"
 import { formatSelftest, realEstimate, runSelftest, type SelftestOptions, type SelftestReport, selftestOverrides, selftestTargets } from "./selftest.ts"
 import { cancelSkillAdd, confirmSkillAdd, previewSkillAdd, removeSkill, skillsGallery } from "./skills-gallery.ts"
+import { specFirstTask } from "./spec.ts"
 import { handBack } from "./takeover.ts"
 import { describeMembers, noteRecipe, readTeams, recipeUsed, removeTeam, saveTeam, teamLines } from "./teams.ts"
 import { parsePrList, startTrain, trainFor } from "./train.ts"
@@ -97,6 +98,7 @@ export const DAEMON_COMMANDS: Record<string, string> = {
   diff: "/diff <agent> — show what an agent changed",
   move: "/move [folder] [--merge|--stop] — move this session to another folder (wrong project?)",
   plan: "/plan approve|reject [notes] — decide on the orchestrator's proposed plan",
+  spec: "/spec <task> — the lead writes SPEC.md + failing acceptance tests first · /spec approve [notes] · /spec changes <notes>",
   recipe: "/recipe <name> <task> — run a proven multi-agent workflow (best-of-3, plan-execute, …)",
   issue: "/issue <n|url> — hand a GitHub issue to the orchestrator",
   pr: "/pr [title] — preview a pull request from what this run merged · /pr confirm [title] — push + open it",
@@ -561,6 +563,24 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
       if (verdict !== "approve" && verdict !== "reject") throw new Error(DAEMON_COMMANDS.plan)
       const ok = rt.collab.decidePlan(verdict === "approve", args.slice(1).join(" ") || undefined)
       return { routedTo: [], command: cmd, output: ok ? `plan ${verdict === "approve" ? "approved" : "rejected"}` : "no plan is waiting for approval" }
+    }
+    case "spec": {
+      const verdict = args[0]?.toLowerCase()
+      const notes = args.slice(1).join(" ").trim() || undefined
+      if (verdict === "approve" || verdict === "changes" || verdict === "reject") {
+        if (verdict !== "approve" && !notes) throw new Error("usage: /spec changes <what to change>")
+        const ok = rt.spec.decide(verdict === "approve", notes)
+        return {
+          routedTo: [],
+          command: cmd,
+          output: ok ? (verdict === "approve" ? "spec approved" : "changes requested: sent to the lead") : "no spec is waiting for approval",
+        }
+      }
+      const task = rest.trim()
+      if (!task) throw new Error(DAEMON_COMMANDS.spec)
+      const orch = await rt.ensureOrchestrator()
+      await rt.promptAgent(orch.info.agentId, specFirstTask(task), { from: "user" })
+      return { routedTo: [orch.info.name], command: cmd, output: "spec-first: the lead writes the spec and its tests first" }
     }
     case "schedule":
     case "schedules": {

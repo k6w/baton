@@ -19,6 +19,12 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
   for the rest; approvals show the full command (redacted, clipped with "…+N lines") and its folder, and the confirm
   page shows agent, reason, command and folder before Allow. One-tap links expire after 15 minutes, work once, and
   say "Already answered" when the request was answered elsewhere. See "Answer from a notification" in docs/remote.md.
+**Spec-first**
+- `[orchestrator] spec_first = true` or `/spec <task>`: before any code the lead proposes `SPEC.md` and failing
+  acceptance tests (`propose_spec`). Baton runs them once in a scratch worktree (red; tests that already pass or fail
+  for the wrong reason are flagged) and shows spec, tests and red run in one inbox card (TUI and web): approve,
+  request changes, or edit `SPEC.md` in `$EDITOR`. Approved tests are committed, become every worker's acceptance
+  check and are protected by `forbid_paths`; `check_spec()` reports green. See "Spec-first" in the workspace docs.
 **Resume continues the conversation; run titles**
 - Reopening Baton in a project whose last run was left with its lead up continues that run (`baton --new` for a
   fresh one), and resuming a run now always brings the lead back with that run's own session: before, a lead

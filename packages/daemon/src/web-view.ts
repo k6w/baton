@@ -93,6 +93,8 @@ const BATON_TOOLS: Record<string, string> = {
   get_diff: "Look at changes",
   update_task: "Update task",
   plan_tasks: "Plan tasks",
+  propose_spec: "Propose spec",
+  check_spec: "Check spec",
   sync: "Sync with project",
   ask_user: "Ask you",
 }
@@ -456,6 +458,18 @@ export function buildView(s: RunState, opts: ViewOptions = {}) {
     agents: shown.filter((a) => !a.isOrchestrator).map((a) => ({ ...agentOf(s, a.agentId), eta: etaOf(a.agentId) })),
     attention,
     plan: s.plan ? { status: s.plan.status, notes: s.plan.notes } : undefined,
+    // spec-first: the whole card while it waits for you (spec, tests, red run); just the state after
+    spec: s.spec
+      ? s.spec.status === "proposed"
+        ? {
+            status: s.spec.status,
+            markdown: clip(s.spec.markdown, 60_000),
+            tests: s.spec.tests.map((t) => ({ path: t.path, content: clip(t.content, 40_000) })),
+            command: s.spec.command,
+            red: s.spec.red,
+          }
+        : { status: s.spec.status, command: s.spec.command, notes: s.spec.notes, protected: s.spec.protected }
+      : undefined,
     tasks: [...s.tasks.values()].map((t) => ({
       id: t.taskId,
       title: t.title,

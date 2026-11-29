@@ -60,8 +60,9 @@ import { AdapterRegistry } from "./registry.ts"
 import { readReport, reportLines, type StoredReport } from "./reports.ts"
 import { ResourceMonitor } from "./resources.ts"
 import { ReviewLoops } from "./review-loop.ts"
-import { houseRulesBlock, type Rules, rulesActive, staticRulesActive, staticViolations } from "./rules.ts"
+import { houseRulesBlock, type Rules, rulesActive, staticRulesActive, staticViolations, withProtected } from "./rules.ts"
 import { ScreenManager } from "./screen/manager.ts"
+import { SPEC_FIRST_BLOCK, SpecFlow, specWorkerBlock } from "./spec.ts"
 import { noticeStaleHolds } from "./takeover.ts"
 
 /** A worker whose model Baton chose (cost-aware routing): enough to retry it one tier up. */
@@ -375,6 +376,8 @@ export class Runtime {
   readonly resources: ResourceMonitor
   /** Worker checkpoints ("where I am"): prompting, automatic snapshots, the fresh-session brief. */
   readonly checkpoints: Checkpoints
+  /** Spec-first: the spec the lead proposes, the red run, the approval, its protected tests. */
+  readonly spec: SpecFlow
 
   constructor(opts: RuntimeOptions) {
     this.freemem = opts.freemem ?? availableMemory
@@ -405,6 +408,7 @@ export class Runtime {
     this.collab = new Collaboration(this)
     this.reviewLoops = new ReviewLoops(this)
     this.checkpoints = new Checkpoints(this)
+    this.spec = new SpecFlow(this)
     const git = gitInfo(opts.projectRoot)
     this.state.projectRoot = opts.projectRoot
     this.state.projectName = opts.config.project.name ?? projectName(opts.projectRoot)
@@ -603,7 +607,12 @@ export class Runtime {
     // the plan task it works on brings its own done-conditions, boundaries and acceptance check
     const task = params.taskId ? this.state.tasks.get(params.taskId) : undefined
     const acceptance = this.config.features.acceptance
-      ? params.acceptance?.trim() || task?.acceptance?.trim() || role?.acceptance?.trim() || undefined
+      ? params.acceptance?.trim() ||
+        task?.acceptance?.trim() ||
+        // spec-first: the approved acceptance tests are every writing worker's check
+        (!params.isOrchestrator && access !== "read-only" ? this.spec.acceptance() : undefined) ||
+        role?.acceptance?.trim() ||
+        undefined
       : undefined
     const evidence = !params.isOrchestrator && this.config.features.ui_evidence !== false && needsEvidence(role?.name ?? params.role, task?.evidence)
     const info: AgentInfo = {
@@ -685,13 +694,15 @@ export class Runtime {
       busless ? undefined : identityBlock({ name, adapter: adapterId, isOrchestrator: params.isOrchestrator, peers }),
       params.isOrchestrator ? this.config.orchestrator.instructions : undefined,
       params.isOrchestrator ? workspacePolicy(this.config) : undefined,
+      params.isOrchestrator && this.config.orchestrator.spec_first ? SPEC_FIRST_BLOCK : undefined,
       rolePrompt ? `\n## Your role: ${info.role}\n${rolePrompt}` : undefined,
       access === "read-only"
         ? "\n## Read-only\nYou may read files and run commands, but not edit files: Baton refuses your edits. Report what should change instead; anything longer than a screen goes in submit_report(title, markdown), not a file."
         : undefined,
       params.instructions?.trim() ? `\n## Instructions for you\n${params.instructions.trim()}` : undefined,
       doneMeansBlock({ acceptance, doneWhen: task?.doneWhen, boundaries: task?.boundaries, evidence }),
-      params.isOrchestrator || access === "read-only" ? undefined : houseRulesBlock(this.config.rules, this.learning.learnedHouseRules()),
+      params.isOrchestrator || access === "read-only" ? undefined : specWorkerBlock(this.spec.approved),
+      params.isOrchestrator || access === "read-only" ? undefined : houseRulesBlock(this.houseRules(), this.learning.learnedHouseRules()),
       skills.length ? this.skillsBlock(skills, busless) : undefined,
       this.config.features.notes ? notesBlock(this.projectRoot, this.config.notes.max) : undefined,
     ]
@@ -1902,9 +1913,14 @@ export class Runtime {
     this.reportResult(rt, "ok", snap)
   }
 
+  /** The house rules, with the approved spec's files added to forbid_paths. */
+  houseRules(): Rules | undefined {
+    return withProtected(this.config.rules, this.spec.protectedPaths())
+  }
+
   /** The house rules that apply to this agent's results (workers that can write; not the lead). */
   private rulesFor(rt: AgentRuntime): Rules | undefined {
-    const r = this.config.rules
+    const r = this.houseRules()
     if (!rulesActive(r) || rt.info.isOrchestrator || rt.info.access === "read-only") return undefined
     return r
   }
@@ -2588,6 +2604,7 @@ function workspacePolicy(c: BatonConfig): string {
   if (w.review === "required") lines.push("- Reviews are REQUIRED: merge refuses until a reviewer approves the current changes (request_review).")
   else if (w.review === "suggested") lines.push("- Get a cross-vendor review (request_review) before merging non-trivial changes.")
   if (w.verify) lines.push(`- Merges run \`${w.verify}\` in the worktree first; failures block the merge.`)
+  if (c.orchestrator.spec_first) lines.push("- Spec-first is on: propose_spec (spec + failing acceptance tests) before any plan or worker.")
   if (c.orchestrator.plan_approval) lines.push("- The user approves plans: call plan_tasks before spawning workers and wait for the verdict.")
   return lines.join("\n")
 }

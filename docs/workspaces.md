@@ -109,6 +109,53 @@ With `orchestrator.plan_approval = true`, `plan_tasks` waits for you:
 - `/plan approve` lets the orchestrator dispatch.
 - `/plan reject <why>` sends your notes back so it revises the plan.
 
+## Spec-first
+
+Before any code, the lead writes the spec and the acceptance tests; you approve both in one card; the tests are
+then what every worker has to pass.
+
+Turn it on for every task with
+
+```toml
+[orchestrator]
+spec_first = true
+```
+
+or for one task with `/spec <task>`.
+
+1. **The lead proposes.** It calls `propose_spec(spec_markdown, tests, acceptance_command)`: `SPEC.md` (goal,
+   non-goals, assumptions, interfaces, acceptance criteria as concrete checks), the test files themselves
+   (`[{path, content}]`, relative to the project) and the one command that runs them.
+2. **The red run.** Baton writes the files into a scratch worktree (never your tree), runs the command once and
+   throws the worktree away. The tests should fail. The card says how it went:
+   - **red ✓**: they fail, as they should before the work exists;
+   - **already PASS**: they test nothing new (flagged);
+   - **maybe the wrong reason**: they fail, but the output looks like a missing command, no tests found or a
+     test file that doesn't parse (flagged);
+   - **skipped**: not a git repository, or the policy didn't allow the command.
+   The command goes through the policy like an acceptance check.
+3. **One decision.** The card is in the TUI inbox (`ctrl+a`) and the web inbox. It shows the rendered spec, the test
+   files (collapsed; `t` opens them all, `1`–`9` one of them, highlighted), the red run and the command.
+   - `a` (web: **Approve spec + tests**) approves spec and tests together.
+   - `r` (web: **Request changes…**) puts `/spec changes ` in the composer: your notes go back to the lead,
+     which revises and proposes again.
+   - `e` opens `SPEC.md` in your `$EDITOR` (`ui.editor`, then `$VISUAL`, then `$EDITOR`). What you save replaces
+     the card's spec; approve it when it reads right.
+
+   `/spec approve [notes]` and `/spec changes <notes>` do the same from the prompt (and from the web, where `spec`
+   is in `[remote] commands` by default).
+4. **After approval.**
+   - The files are written into the project and committed on their own (`baton: spec — <goal>`, with
+     `git commit --only`: your other changes, staged or not, stay as they were). If the commit fails (a hook, say)
+     they stay as uncommitted files; new workers' worktrees include them either way.
+   - Every writing worker spawned from then on gets the approved command as its acceptance check (an explicit
+     `acceptance` on the spawn or the plan task still wins), and plan tasks without one get it too.
+   - `SPEC.md` and the test files join the house rules' `forbid_paths`: a worker that changes them gets its result
+     sent back, and a merge that changes them is refused (or asks you, for a merge you start). Workers are told so
+     in their prompt. Only a new spec the lead proposes and you approve replaces them.
+5. **Green.** After merging, the lead calls `check_spec()`: it runs the command in the project (and notices a spec
+   test that no longer matches what you approved). Green marks the spec done; the lead reports.
+
 ## Flaky tests
 
 Under load (several workers plus a full `bun test`) tests that pass alone can time out. `bun run test:ci`

@@ -640,6 +640,21 @@ export class WorkspaceManager {
     return { clean: r.clean, conflicts: r.conflicts }
   }
 
+  /** Throw a scratch worktree away whatever it holds (spec-first's staging worktree). */
+  async discard(agentId: string): Promise<void> {
+    const ws = this.byAgent.get(agentId)
+    this.byAgent.delete(agentId)
+    if (ws?.mode !== "worktree") return
+    const wtRoot = ws.root ?? ws.path
+    await git(this.projectRoot, ["worktree", "remove", "--force", wtRoot], { allowFail: true })
+    if (existsSync(wtRoot)) rmSync(wtRoot, { recursive: true, force: true })
+    await git(this.projectRoot, ["worktree", "prune"], { allowFail: true })
+    if (ws.branch) {
+      await git(this.projectRoot, ["branch", "-D", ws.branch], { allowFail: true })
+      await git(this.projectRoot, ["update-ref", "-d", pinRef(ws.branch)], { allowFail: true })
+    }
+  }
+
   /** Remove the agent's worktree according to `workspace.cleanup`. */
   async remove(agentId: string): Promise<{ kept: boolean; reason?: string }> {
     const ws = this.byAgent.get(agentId)

@@ -887,6 +887,7 @@ export function webClient(mdToHtml, lib) {
   const KIND = {
     question: "Question",
     approval: "Approval",
+    spec: "Spec",
     plan: "Plan",
     failed: "Failed",
     conflict: "Conflict",
@@ -911,6 +912,46 @@ export function webClient(mdToHtml, lib) {
     })
     store.set("dismissed", Array.from(S.dismissed).slice(-500))
     render()
+  }
+  const RED = {
+    red: ["ok", "Red ✓ — the tests fail before any work"],
+    passed: ["err", "The tests already PASS — they test nothing new"],
+    suspicious: ["warn", "Red, but maybe for the wrong reason"],
+    skipped: ["", "Red run skipped"],
+  }
+  /** Spec-first: SPEC.md rendered, the test files (collapsible, highlighted), the red run, one decision. */
+  function specCardHtml(sp, i, sel) {
+    const r = sp.red ? RED[sp.red.status] || RED.skipped : null
+    const red = r
+      ? `<div class="spec-red"><span class="led ${r[0]}"></span><b>${esc(r[1])}</b>${sp.red.note && sp.red.status !== "red" ? ` <span class="muted">${esc(sp.red.note)}</span>` : ""}` +
+        (sp.red.output ? `<pre class="well">${esc(sp.red.output.split("\n").slice(-12).join("\n"))}</pre>` : "") +
+        "</div>"
+      : ""
+    const ext = (p) => (/\.([a-z0-9]+)$/i.exec(p) || [])[1] || ""
+    const tests = sp.tests
+      .map((t) => {
+        const key = `spec-test:${t.path}`
+        const open = isOpen(key)
+        const n = t.content.split("\n").length
+        return (
+          `<div class="spec-test${open ? " open" : ""}"><button class="tools-h" type="button" data-toggle="${esc(key)}" aria-expanded="${open}">${icon("chev", "xs chev")}` +
+          `<code>${esc(t.path)}</code><span class="tsum">${n} line${n === 1 ? "" : "s"}</span></button>` +
+          (open ? `<pre data-lang="${esc(ext(t.path))}"><code>${lib.highlight(t.content, ext(t.path))}</code></pre>` : "") +
+          "</div>"
+        )
+      })
+      .join("")
+    return (
+      `<article class="card spec${sel ? " sel" : ""}" aria-label="Spec proposed"><div class="card-k k-spec"><span class="led warn"></span>Spec<span class="ago">lead</span></div>` +
+      "<h3>The lead proposes a spec and its acceptance tests</h3>" +
+      red +
+      `<div class="spec-cmd">Acceptance <code>${esc(sp.command)}</code></div>` +
+      `<div class="msg md spec-md">${md(sp.markdown)}</div>` +
+      `<div class="spec-tests"><h4>Tests (${sp.tests.length})</h4>${tests}</div>` +
+      `<div class="acts"><button class="btn go" type="button" data-a="spec-ok" data-i="${i}">${icon("ok", "sm")} Approve spec + tests</button><span class="spacer"></span>` +
+      `<button class="btn bad deny" type="button" data-a="spec-no" data-i="${i}">Request changes…</button></div>` +
+      "</article>"
+    )
   }
   function inboxView() {
     const items = inbox()
@@ -950,6 +991,7 @@ export function webClient(mdToHtml, lib) {
               `<h3>${esc(a.agent || "An agent")} asks you</h3>${questionCard(a.requestId, a.agentId, a.questions, a.agent)}</article>`,
           }
         }
+        if (a.kind === "spec" && S.view.spec && S.view.spec.status === "proposed") return { k: "a:spec", h: specCardHtml(S.view.spec, i, n === 0) }
         if (a.kind === "approval") {
           const always = (a.options || []).filter((o) => o.kind === "allow_always")
           acts =
@@ -2397,6 +2439,18 @@ export function webClient(mdToHtml, lib) {
       if (d.a === "open") return go("agent", item.agentId)
       if (d.a === "dismiss") return dismiss([item])
       if (d.a === "merge") return merge(item.agentId)
+      if (d.a === "spec-ok") return act("/api/spec", { approve: true }, "Spec approved")
+      if (d.a === "spec-no")
+        return dialog({
+          title: "Request changes to the spec",
+          body: "Tell the lead what to change in the spec or its tests.",
+          input: "",
+          placeholder: "e.g. also cover an empty input; drop the CLI flag",
+          ok: "Send to the lead",
+          done: (why) => {
+            act("/api/spec", { approve: false, notes: why || "changes requested" }, "Sent back to the lead")
+          },
+        })
       if (d.a === "plan-ok") return act("/api/plan", { approve: true }, "Plan approved")
       if (d.a === "deny-why")
         return dialog({

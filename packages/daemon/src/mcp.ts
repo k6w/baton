@@ -856,6 +856,56 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
     )
 
     server.registerTool(
+      "propose_spec",
+      {
+        description:
+          "Spec-first: propose SPEC.md and the acceptance tests (failing for now) before any code. Baton runs the tests once in a scratch worktree (they should fail: red), shows the user spec, tests and red run in one card, and waits for the verdict. Approved: the files are committed, become every worker's acceptance check and workers may not edit them.",
+        inputSchema: {
+          spec_markdown: z.string().describe("SPEC.md: goal, non-goals, assumptions, interfaces, acceptance criteria as concrete checks"),
+          tests: z
+            .array(z.object({ path: z.string().describe("relative to the project"), content: z.string() }))
+            .min(1)
+            .describe("The acceptance test files themselves"),
+          acceptance_command: z.string().describe("The command that runs them, e.g. `bun test test/spec`"),
+        },
+      },
+      (a) =>
+        guard(async () => {
+          const r = await rt.whileBlocked(me, () =>
+            rt.spec.propose(me, { markdown: a.spec_markdown, tests: a.tests, command: a.acceptance_command }, { signal }),
+          )
+          const red = `red run: ${r.red.note}`
+          if (!r.approved)
+            return fail(
+              `the user requested changes to the spec${r.notes ? `: ${r.notes}` : ""} (${red}). Revise the spec and/or tests and call propose_spec again — don't start work yet.`,
+            )
+          return ok(
+            [
+              `spec approved (${red})${r.notes ? `; user notes: ${r.notes}` : ""}.`,
+              r.commit
+                ? `Committed as ${r.commit.slice(0, 10)}: ${r.protected?.join(", ")}.`
+                : `Files written to the project (${r.commitNote ?? "not committed"}).`,
+              `Every worker you spawn now gets \`${a.acceptance_command.trim()}\` as its acceptance check, and may not change ${r.protected?.join(", ")}.`,
+              "Plan and spawn the work; after merging, call check_spec() and report when it is green.",
+            ].join("\n"),
+          )
+        }),
+    )
+
+    server.registerTool(
+      "check_spec",
+      {
+        description: "Spec-first: run the approved acceptance command in the project (after merging). Green = the spec is met.",
+        inputSchema: {},
+      },
+      () =>
+        guard(async () => {
+          const r = await rt.spec.check(me)
+          return r.ok ? ok(`spec green ✓\n${r.output}`) : fail(`spec still red (exit ${r.code ?? "timeout"}):\n${r.output}`)
+        }),
+    )
+
+    server.registerTool(
       "read_report",
       {
         description:

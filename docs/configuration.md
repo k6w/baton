@@ -119,6 +119,7 @@ approval = "auto-edit"            # ask | auto-edit | auto | yolo — how freely
 mode = "orchestrator"             # playbook: .baton/playbooks/<mode>.md overrides the built-in one
 instructions = "Prefer Codex for reviews."   # appended to the playbook
 plan_approval = false             # true: the orchestrator's plan_tasks waits for /plan approve|reject
+spec_first = false                # true: the lead proposes SPEC.md + failing acceptance tests (propose_spec) before any code
 
 [defaults]
 worker = "codex"                  # default adapter for /spawn suggestions

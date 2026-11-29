@@ -2,13 +2,16 @@
 
 import { type AttentionItem, type AttentionKind, attentionItems, guardApprove, mechanicalRule, resolveSelection } from "@batonsh/kernel"
 import type { InputRenderable } from "@opentui/core"
-import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
+import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { createMemo, createSignal, For, type JSX, Show } from "solid-js"
 import { agentLook } from "../agent-style.ts"
 import { useUi } from "../context.ts"
+import { editInEditor } from "../editor.ts"
+import { composerConfig } from "../input-history.ts"
 import { keyString } from "../keymap.ts"
 import { clip, type Line, type Seg, width as sw, wrap } from "../lines.ts"
 import { draftAnswer, formKey, isPicked, newForm, type QuestionForm } from "../question-form.ts"
+import { SPEC_KEYS, specCard } from "../spec-card.ts"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
 import { keycap } from "../ui/widgets.ts"
@@ -152,6 +155,7 @@ export function CommandPalette(props: { items: PaletteItem[]; onClose: () => voi
 const KIND_STYLE: Record<AttentionKind, { glyph: string; token: "warning" | "error" | "info" | "success" | "accent" }> = {
   question: { glyph: "?", token: "accent" },
   approval: { glyph: "?", token: "warning" },
+  spec: { glyph: "§", token: "accent" },
   plan: { glyph: "◆", token: "warning" },
   failed: { glyph: "✗", token: "error" },
   conflict: { glyph: "▲", token: "warning" },
@@ -172,8 +176,10 @@ export function attentionGlyph(kind: AttentionKind): { glyph: string; token: "wa
  * Inbox: everything waiting on you across all agents — approvals (answer in place), plans,
  * failures, conflicts, stuck agents, finished work to merge. Enter jumps to the item.
  */
-export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem) => void }) {
+export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem) => void; onPrefill?: (text: string) => void }) {
   const ui = useUi()
+  const dims = useTerminalDimensions()
+  const renderer = useRenderer()
   const items = createMemo(() => {
     ui.version()
     return attentionItems(ui.run)
@@ -316,6 +322,64 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     if (k.ctrl && k.name === "u") return void setTyping({ ...cur, text: "" })
     if (k.sequence && !k.ctrl && !k.meta && [...k.sequence].every((c) => c >= " ")) setTyping({ ...cur, text: cur.text + k.sequence })
   }
+
+  // ── the spec-first card: approve, request changes, edit SPEC.md, open the tests ──
+  const [openTests, setOpenTests] = createSignal<ReadonlySet<number>>(new Set())
+  let editingSpec = false
+  const specKey = (ks: string): boolean => {
+    const sp = ui.run.spec
+    if (sp?.status !== "proposed" || !ui.client) return false
+    if (ks === "a" || ks === "y") {
+      if (!guardApprove(lastChange, Date.now())) {
+        ui.toast("the list just changed — check the selection and press again", "warn")
+        return true
+      }
+      void ui.client
+        .call("spec.decide", { approved: true })
+        .then(() => ui.toast("spec approved — the tests are the workers' acceptance now"))
+        .catch((e: unknown) => ui.toast(e instanceof Error ? e.message : String(e), "error"))
+      return true
+    }
+    if (ks === "r" || ks === "d" || ks === "n") {
+      // notes are typed in the composer: /spec changes <what to change>
+      props.onClose()
+      props.onPrefill?.("/spec changes ")
+      return true
+    }
+    if (ks === "e") {
+      if (editingSpec) return true
+      editingSpec = true
+      const client = ui.client
+      void editInEditor(sp.markdown, { renderer, editor: { configured: composerConfig(ui.config.ui).editor }, name: "SPEC.md" })
+        .then((md) =>
+          md.trim() && md.trim() !== sp.markdown.trim()
+            ? client.call("spec.edit", { markdown: md }).then(() => ui.toast("SPEC.md updated — approve it when it reads right"))
+            : undefined,
+        )
+        .catch((e: unknown) => ui.toast(e instanceof Error ? e.message : String(e), "warn"))
+        .finally(() => {
+          editingSpec = false
+        })
+      return true
+    }
+    if (ks === "t" || ks === "return" || ks === "enter") {
+      const all = sp.tests.map((_, i) => i)
+      setOpenTests((cur) => (cur.size === all.length ? new Set<number>() : new Set(all)))
+      return true
+    }
+    if (/^[1-9]$/.test(ks)) {
+      const i = Number(ks) - 1
+      if (i >= sp.tests.length) return true
+      setOpenTests((cur) => {
+        const next = new Set(cur)
+        if (next.has(i)) next.delete(i)
+        else next.add(i)
+        return next
+      })
+      return true
+    }
+    return false
+  }
   // ── questions: answered in a card right here ──
   const forms = new Map<string, QuestionForm>()
   const [formVersion, setFormVersion] = createSignal(0)
@@ -385,6 +449,7 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
       if (/^[1-9]$/.test(ks)) questionKey(it.requestId, ks, undefined)
       return
     }
+    if (it?.kind === "spec" && k.name !== "escape" && specKey(k.name === "return" || k.name === "enter" ? "return" : ks)) return
     if (k.name === "escape") props.onClose()
     else if (k.name === "down" || k.name === "j") move(1)
     else if (k.name === "up" || k.name === "k") move(-1)
@@ -432,6 +497,14 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
           width: 82,
         })
     }
+    if (it.kind === "spec" && ui.run.spec) {
+      const room = Math.max(6, dims().height - 34)
+      return [
+        [{ text: it.title, fg: t.text, bold: true }],
+        ...specCard(ui.run.spec, { width: 82, theme: t, open: openTests(), specRows: room, testRows: Math.max(6, room - 4) }),
+        [{ text: SPEC_KEYS, fg: t.textSubtle }],
+      ]
+    }
     const lines: Seg[][] = [[{ text: it.title, fg: t.text, bold: true }]]
     if (it.detail) for (const l of wrap(it.detail, 82).slice(0, 5)) lines.push([{ text: l, fg: t.textMuted }])
     if (it.kind === "approval") {
@@ -456,6 +529,7 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     const hint: Partial<Record<AttentionKind, string>> = {
       question: "enter: answer · ctrl+d decline",
       approval: "a allow · A always · d deny · r deny, saying why · D never · s stop turn",
+      spec: SPEC_KEYS,
       plan: "enter: review the plan",
       failed: "enter: open the agent",
       conflict: "enter: open changes — merge one side, then /sync the other",

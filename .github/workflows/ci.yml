@@ -25,7 +25,7 @@ jobs:
       - run: bun scripts/version.ts --check
       - run: bunx tsc -p tsconfig.json --noEmit
       - run: bunx biome check .
-      - run: bun test
+      - run: bun run test:ci
         # a full run takes ~1 minute; anything longer is a hang, not a slow test
         timeout-minutes: 8
       - run: bun packages/daemon/scripts/check-inproc.ts

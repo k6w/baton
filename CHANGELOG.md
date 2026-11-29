@@ -5,6 +5,13 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+**House rules**
+- `[rules]` in `.baton/config.toml`: a formatter, checks, commit-message regexes (`commit_forbid`,
+  `commit_require`), `forbid_paths` and `max_diff_lines` that Baton enforces before a worker's result counts.
+  Failures go back to the worker with the exact output, then reach the lead as `house rules failed: …`.
+  Merges refuse a worktree that breaks them unless you approve it in the inbox. `baton init` proposes rules
+  from the project's tools; results show a `rules ✓` / `rules ✗` badge.
+
 **Agents can ask you questions**
 - When an agent needs a decision only you can make, it asks a multiple-choice question (1–4 questions,
   2–4 options each, and you can always type your own answer). Claude Code's `AskUserQuestion` and the

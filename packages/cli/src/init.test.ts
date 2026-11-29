@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BatonConfig } from "@batonsh/kernel"
 import { parse } from "smol-toml"
-import { chooseDefaults, configToml, type DetectedAgent, detectToolchain } from "./init.ts"
+import { chooseDefaults, configToml, type DetectedAgent, detectRules, detectToolchain } from "./init.ts"
 
 const A = (id: string, installed: boolean, auth: "ok" | "missing" | "unknown"): DetectedAgent => ({ id, displayName: id, installed, auth, protocols: [] })
 
@@ -27,6 +27,28 @@ describe("init", () => {
       packageManager: "pnpm",
       commands: { test: "pnpm test", lint: "pnpm lint", build: "pnpm build", typecheck: undefined, dev: undefined },
     })
+  })
+
+  test("proposes house rules from the project's formatter, linters and type checker", () => {
+    const d = mkdtempSync(join(tmpdir(), "baton-rules-"))
+    writeFileSync(join(d, "package.json"), "{}")
+    writeFileSync(join(d, "bun.lock"), "")
+    writeFileSync(join(d, "biome.json"), "{}")
+    writeFileSync(join(d, "tsconfig.json"), "{}")
+    expect(detectRules(d)).toEqual({ format: "bunx biome check --write .", checks: ["bunx biome check .", "bunx tsc --noEmit"], lockfiles: ["bun.lock"] })
+    const e = mkdtempSync(join(tmpdir(), "baton-rules-"))
+    writeFileSync(join(e, "package.json"), JSON.stringify({ devDependencies: { prettier: "3", eslint: "9" } }))
+    expect(detectRules(e)).toEqual({ format: "npx prettier --write .", checks: ["npx prettier --check .", "npx eslint ."], lockfiles: [] })
+    const r = mkdtempSync(join(tmpdir(), "baton-rules-"))
+    writeFileSync(join(r, "Cargo.toml"), "")
+    writeFileSync(join(r, "pyproject.toml"), "[tool.ruff]\n")
+    expect(detectRules(r)).toEqual({ format: "cargo fmt", checks: ["cargo fmt --check", "cargo clippy -- -D warnings", "ruff check ."], lockfiles: [] })
+    expect(detectRules(mkdtempSync(join(tmpdir(), "baton-rules-")))).toEqual({ checks: [], lockfiles: [] })
+    // the proposed rules land in a valid config
+    const parsed = BatonConfig.parse(parse(configToml({ name: "x", orchestrator: "claude", worker: "codex", agents: [], rules: detectRules(d) })))
+    expect(parsed.rules.format).toBe("bunx biome check --write .")
+    expect(parsed.rules.checks).toEqual(["bunx biome check .", "bunx tsc --noEmit"])
+    expect(parsed.rules.forbid_paths).toEqual([])
   })
 
   test("generated config.toml parses and validates", () => {

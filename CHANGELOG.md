@@ -11,6 +11,12 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
   view, Review diff in Changes, tap a line, Comment, Send to the agent. The message quotes each file:line with
   its lines. Sent comments stay as threads (`sent → claude-3`) and show **addressed?** once the worker changes
   those lines.
+**Merge train**
+- Lead tools to ship work to GitHub one PR at a time: `ship(agent|branch)` opens a PR from a worker's work as one
+  commit off `origin/<default>`, `ci_status(pr)` shows each check with the failing log lines (bun `(fail)`, test:ci
+  FLAKY/FAILING, tsc, biome), `pr_update(pr)` merges the default branch in and hands conflicts to the PR's worker,
+  `pr_merge(pr)` squash-merges only when green (or with your yes in the inbox). `train(prs)` / `/train 41 42` lands
+  them in order, retrying a flaky or infrastructural failure once. See "Shipping with a merge train" in the docs.
 **Worker checkpoints**
 - Workers save "where I am" with the `checkpoint(note)` bus tool; Baton asks every `workspace.checkpoint_every_s`
   of busy time (default 300, 0 = off), when a turn ends with uncommitted work and when the context is nearly full,

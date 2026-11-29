@@ -131,6 +131,32 @@ bun scripts/test-flaky.ts --cmd "pytest -q" --rerun "pytest -q {file}"
 
 Failures are recognised from `(fail) name` or TAP `not ok N - name` lines.
 
+## Shipping with a merge train
+
+When the work should land on GitHub one pull request at a time (instead of one PR for the whole run), the lead
+has five tools. They use the GitHub CLI (`gh`, logged in with `gh auth login`) and the `github.remote` remote.
+
+| Tool | What it does |
+|---|---|
+| `ship(agent \| branch, title?, body?)` | The worker's work (merged into the project or still in its worktree), or a branch, as **one commit** on a fresh `baton/ship-…` branch off `origin/<default>`. Pushes it and opens the PR; the body is the worker's result plus a **Verification** section (acceptance check, house rules, reviews, `workspace.verify`). Returns the PR number. Your working tree and branch are untouched. |
+| `ci_status(pr)` | Every check with its state. For failed jobs, the lines that matter from the job log: bun `(fail)` lines with the assertion above them, `test:ci` FLAKY / FAILING verdicts, `tsc` and biome errors, `##[error]` annotations — and whether it looks **flaky**, **infra** (runner setup, install, network) or **real**. |
+| `pr_update(pr)` | Merges `origin/<default>` into the PR branch and pushes. On conflicts it names the files and, when the worker that wrote the PR is still alive, hands them to it: the merge waits in a worktree for it to resolve the markers, and the next `pr_update(pr)` commits and pushes the fix. |
+| `pr_merge(pr, force?)` | Squash-merges when every check passed, refuses otherwise. `force: true` asks **you** in the inbox; only your yes merges. |
+| `train(prs)` · `/train 41 42 43` | Queues PRs and lands them one at a time in the background (below). `train()` / `/train` shows it, `/train stop` halts it after the current step. |
+
+The train, for each PR in order: update it from the default branch, wait for its checks (polling with backoff, or
+`gh run watch` when `gh` is installed), squash-merge it when green, then the next. A failure that `test:ci` calls
+FLAKY, or one in runner setup / install / the network, is retried once (`gh run rerun --failed`); anything else —
+a real failure, a second failure, a conflict, a refused merge, checks that never finish — stops the train and
+messages the lead with the log excerpt. Progress shows as a note on the lead's card:
+
+```
+train: #41 ✓ merged · #42 ⏳ 2/3 ubuntu · #43 waiting
+```
+
+Guardrails: pushes are never forced and never go to the default branch, `gh pr merge` never gets `--admin` (branch
+protection and repository rules still apply), it merges only the head commit it checked, and the generated commit
+messages (the ship commit, the update merge, the squash) are held to the house rules' `commit_forbid`.
 ## Checkpoints
 
 A crash, a restart or a session that can't be resumed would leave a worker with an empty context, rediscovering

@@ -35,6 +35,8 @@ memory limit, no transcript in the TUI, nothing to review or merge. If work is w
 - \`get_diff(agent)\`, \`request_review(agent, reviewer?)\`, \`merge(agent)\`, \`sync(agent)\` — review and land work.
 - \`read_report(id?)\` — read a long report a worker handed back with \`submit_report\`.
 - \`read_result(agent, part?)\` — a worker's FULL result when \`wait_for_results\` shows "chars omitted" (\`read_message(id)\` for other clipped messages).
+- \`ship(agent|branch)\`, \`ci_status(pr)\`, \`pr_update(pr)\`, \`pr_merge(pr)\`, \`train(prs)\` — open a PR per finished piece of work
+  and land them one at a time when CI is green (only when the user asks to ship to GitHub).
 - \`read_checkpoint(agent)\` — where a worker is (its latest checkpoint), e.g. after a crash or restart.
 - \`list_agents()\`, \`read_inbox()\`, \`update_task\`, \`interrupt_agent\`, \`kill_agent\`, \`set_label\`.
 

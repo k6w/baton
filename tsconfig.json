@@ -17,5 +17,5 @@
     "resolveJsonModule": true
   },
   "include": ["packages/**/*.ts", "packages/**/*.tsx"],
-  "exclude": ["**/node_modules", "**/generated/**"]
+  "exclude": ["**/node_modules", "**/generated/**", "packages/vscode/**"]
 }

@@ -16,8 +16,8 @@ import { formatPoll, getPoll, startPoll } from "./poll.ts"
 import { listReports, readReport, saveReport } from "./reports.ts"
 import type { AgentRuntime, Runtime } from "./runtime.ts"
 import { pickForTask } from "./scores.ts"
-import { ciStatus, formatCi, formatUpdate, prMerge, prUpdate, ship, shipCtx, startTrain, trainFor } from "./train.ts"
 import { registerScreenTools } from "./screen/tools.ts"
+import { ciStatus, formatCi, formatUpdate, prMerge, prUpdate, ship, shipCtx, startTrain, trainFor } from "./train.ts"
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean }
 

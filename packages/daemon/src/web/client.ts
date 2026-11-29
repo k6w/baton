@@ -55,22 +55,43 @@ export function webClient(mdToHtml, lib) {
       .catch((e) => gate("Couldn't pair this device", esc(e.message)))
     return
   }
-  const tm = /[#&]t=([^&]+)/.exec(location.hash)
+  // a read-only share link (#v=…): kept for this tab only, so it never replaces this device's own key
+  const SHARE_KEY = `baton-share:${location.host}`
+  const shared = lib.shareTokenFromHash(location.hash)
+  if (shared) {
+    try {
+      sessionStorage.setItem(SHARE_KEY, shared)
+    } catch (_e) {}
+    history.replaceState(null, "", `${location.pathname}#/`)
+  }
+  const viewOnly =
+    shared ||
+    (() => {
+      try {
+        return sessionStorage.getItem(SHARE_KEY) || ""
+      } catch (_e) {
+        return ""
+      }
+    })()
+  if (viewOnly) doc.documentElement.classList.add("ro")
+  const tm = viewOnly ? null : /[#&]t=([^&]+)/.exec(location.hash)
   if (tm) {
     try {
       localStorage.setItem(TOKEN_KEY, tm[1])
     } catch (_e) {}
     history.replaceState(null, "", `${location.pathname}#/`)
   }
-  const token = tm
-    ? tm[1]
-    : (() => {
-        try {
-          return localStorage.getItem(TOKEN_KEY) || ""
-        } catch (_e) {
-          return ""
-        }
-      })()
+  const token = viewOnly
+    ? viewOnly
+    : tm
+      ? tm[1]
+      : (() => {
+          try {
+            return localStorage.getItem(TOKEN_KEY) || ""
+          } catch (_e) {
+            return ""
+          }
+        })()
   if (!token)
     return gate(
       "Open the link from Baton",
@@ -227,6 +248,7 @@ export function webClient(mdToHtml, lib) {
 
   // ── network ──
   function api(path, body) {
+    if (viewOnly && body) return Promise.reject(new Error("This is a read-only link: you can watch the run, not act on it."))
     return fetch(path, {
       method: body ? "POST" : "GET",
       headers: { Authorization: `Bearer ${token}`, "content-type": "application/json", "X-Baton-User": encodeURIComponent(S.me || "web") },
@@ -254,6 +276,20 @@ export function webClient(mdToHtml, lib) {
   function connect() {
     fetch("/api/stream", { headers: { Authorization: `Bearer ${token}`, "X-Baton-User": encodeURIComponent(S.me || "web") } })
       .then((res) => {
+        if (viewOnly && (res.status === 401 || res.status === 429)) {
+          if (res.status === 401)
+            try {
+              sessionStorage.removeItem(SHARE_KEY)
+            } catch (_e) {}
+          return res
+            .json()
+            .catch(() => ({}))
+            .then((j) =>
+              res.status === 401
+                ? gate("This link has ended", "It expired or was revoked. Ask whoever shared it for a new one.")
+                : gate("This link is open in too many places", esc(j.error || "Close it somewhere else, or ask for a new link.")),
+            )
+        }
         if (res.status === 401) {
           try {
             localStorage.removeItem(TOKEN_KEY)
@@ -285,6 +321,11 @@ export function webClient(mdToHtml, lib) {
                 for (const k in v.feeds) S.feeds[k] = v.feeds[k]
                 S.view = v
                 S.skew = v.now - Date.now()
+                // watching through a share link: you are who it was made for
+                if (v.access) {
+                  doc.documentElement.classList.add("ro")
+                  S.me = v.access.name
+                }
                 got = true
               }
               i = buf.indexOf("\n")
@@ -1705,7 +1746,7 @@ export function webClient(mdToHtml, lib) {
           .map((o) => `<span class="avatar" title="${esc(o)}">${esc(o[0].toUpperCase())}</span>`)
           .join("") +
         "<span>" +
-        (others.length ? `${esc(others.slice(0, 2).join(", ")) + (others.length > 2 ? ` +${others.length - 2}` : "")} watching` : "Only you") +
+        esc(lib.watchersText(v.watchers || others.map((n) => ({ name: n })), S.me, 2)) +
         '</span><button class="btn sm ghost icon" style="margin-left:auto" data-palette type="button" title="Commands (Ctrl+K)" aria-label="Open command menu">' +
         icon("cmd", "xs") +
         "</button></div>",
@@ -1755,6 +1796,7 @@ export function webClient(mdToHtml, lib) {
         '<span class="desk-only"> · ' +
         esc([a.adapter, a.model].filter(Boolean).join(" · ")) +
         '</span></span></div><div class="acts">' +
+        lib.readOnlyBadge(v.access, Date.now() + S.skew) +
         acts +
         "</div>"
       )
@@ -1767,7 +1809,7 @@ export function webClient(mdToHtml, lib) {
       diff: ["Review", "Tap a line to comment on it"],
     }
     const t = T[r.name] || ["", ""]
-    return `${menu}<div class="titles"><h1><span>${t[0]}</span></h1><span class="sub">${esc(t[1])}</span></div><div class="acts">${mode}<button class="btn sm ghost" data-palette type="button" aria-label="Open command menu" aria-keyshortcuts="Control+K">${icon("cmd", "xs")} <kbd>Ctrl K</kbd></button></div>`
+    return `${menu}<div class="titles"><h1><span>${t[0]}</span></h1><span class="sub">${esc(t[1])}</span></div><div class="acts">${lib.readOnlyBadge(v.access, Date.now() + S.skew)}${mode}<button class="btn sm ghost" data-palette type="button" aria-label="Open command menu" aria-keyshortcuts="Control+K">${icon("cmd", "xs")} <kbd>Ctrl K</kbd></button></div>`
   }
   function tabbar() {
     const r = S.route.name
@@ -2264,7 +2306,7 @@ export function webClient(mdToHtml, lib) {
         done: () => moveProject(),
       })
     }
-    if (t.hasAttribute("data-palette")) return palette()
+    if (t.hasAttribute("data-palette")) return viewOnly ? undefined : palette()
     if (t.hasAttribute("data-verbose")) return setVerbose(!S.verbose)
     if (t.hasAttribute("data-dismiss-all"))
       return dismiss(
@@ -2884,6 +2926,7 @@ export function webClient(mdToHtml, lib) {
   doc.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault()
+      if (viewOnly) return
       if ($("layer").innerHTML) $("layer").innerHTML = ""
       else palette()
       return

@@ -85,6 +85,7 @@ export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
   })
 
   let watching = new Set(state.viewers.map((v) => v.name).filter((n) => n !== ui.me))
+  const readOnly = (vs: { name: string; readOnly?: boolean }[], n: string) => vs.some((v) => v.name === n && v.readOnly)
   const off = opts.live ? opts.live.onEvent((e: BatonEvent) => onLiveEvent(e)) : () => {}
   const workers = new WorkerNotifier(ui.config.ui.notify)
   function onLiveEvent(e: BatonEvent) {
@@ -92,7 +93,7 @@ export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
     // shared runs: say when someone starts or stops watching
     if (e.type === "run.presence") {
       const now = new Set(e.data.viewers.map((v) => v.name).filter((n) => n !== ui.me))
-      for (const n of now) if (!watching.has(n)) ui.toast(`◎ ${n} is watching this run`)
+      for (const n of now) if (!watching.has(n)) ui.toast(`◎ ${n} is watching this run${readOnly(e.data.viewers, n) ? " (read-only link)" : ""}`)
       for (const n of watching) if (!now.has(n)) ui.toast(`${n} left`)
       watching = now
     }

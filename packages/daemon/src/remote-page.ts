@@ -10,6 +10,7 @@ import { mdToHtml } from "./md-html.ts"
 import { webClient } from "./web/client.ts"
 import { expandPastes, fuzzyMatch, highlight, isLongPaste, pasteLabel } from "./web/compose.ts"
 import { ICON_SPRITE } from "./web/icons.ts"
+import { readOnlyBadge, readOnlyCss, shareTokenFromHash, watchersText } from "./web/readonly.ts"
 import { STYLES } from "./web/styles.ts"
 
 export const REMOTE_PAGE = `<!doctype html>
@@ -24,7 +25,8 @@ export const REMOTE_PAGE = `<!doctype html>
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>baton</title>
 <link rel="icon" href="data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#ff7b3a"/><text x="16" y="22.5" font-family="system-ui,sans-serif" font-size="18" font-weight="800" text-anchor="middle" fill="#1b0b02">b</text></svg>')}">
-<style>${STYLES}</style>
+<style>${STYLES}
+${readOnlyCss()}</style>
 </head>
 <body>
 ${ICON_SPRITE}
@@ -60,6 +62,6 @@ ${ICON_SPRITE}
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 <div class="sr" id="announce" role="status" aria-live="polite"></div>
 <div id="layer"></div>
-<script>(${webClient.toString()})(${mdToHtml.toString()}, { fuzzyMatch: ${fuzzyMatch.toString()}, highlight: ${highlight.toString()}, isLongPaste: ${isLongPaste.toString()}, pasteLabel: ${pasteLabel.toString()}, expandPastes: ${expandPastes.toString()}, reviewDiffLines: ${reviewDiffLines.toString()}, formatReviewBlock: ${formatReviewBlock.toString()}, reviewAddressed: ${reviewAddressed.toString()}, reviewLocation: ${reviewLocation.toString()}, reviewSelect: ${reviewSelect.toString()}, reviewHash: ${reviewHash.toString()} })</script>
+<script>(${webClient.toString()})(${mdToHtml.toString()}, { fuzzyMatch: ${fuzzyMatch.toString()}, highlight: ${highlight.toString()}, isLongPaste: ${isLongPaste.toString()}, pasteLabel: ${pasteLabel.toString()}, expandPastes: ${expandPastes.toString()}, reviewDiffLines: ${reviewDiffLines.toString()}, formatReviewBlock: ${formatReviewBlock.toString()}, reviewAddressed: ${reviewAddressed.toString()}, reviewLocation: ${reviewLocation.toString()}, reviewSelect: ${reviewSelect.toString()}, reviewHash: ${reviewHash.toString()}, shareTokenFromHash: ${shareTokenFromHash.toString()}, readOnlyBadge: ${readOnlyBadge.toString()}, watchersText: ${watchersText.toString()} })</script>
 </body>
 </html>`

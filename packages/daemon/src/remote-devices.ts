@@ -9,6 +9,7 @@ import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { stateDir } from "@batonsh/kernel"
+import type { Share } from "./remote-shares.ts"
 
 export const PAIR_TTL_MS = 10 * 60_000
 /**
@@ -40,7 +41,8 @@ interface State {
   devices: Device[]
 }
 
-export type Caller = { kind: "legacy" } | { kind: "device"; device: Device }
+/** Who is calling the web view: the shared link, a paired device, or a read-only share link. */
+export type Caller = { kind: "legacy" } | { kind: "device"; device: Device } | { kind: "viewer"; share: Share }
 
 const remoteDir = () => join(stateDir(), "remote")
 const projectKey = (projectRoot: string) => createHash("sha1").update(projectRoot).digest("hex").slice(0, 16)

@@ -140,6 +140,49 @@ claude mcp add baton -- baton mcp --root /path/to/project
 | `diff` · `merge` | review and land an agent's changes |
 | `message` · `interrupt` · `set_autonomy` | steer the team |
 
+## Sharing a read-only view
+
+A **share link** lets someone watch the run live — a teammate, a reviewer, you on another screen — without
+being able to change anything. It is a separate, view-only kind of key:
+
+```sh
+baton web --share                         # read-only link, works for 2 hours
+baton web --share --name "Sam" --expires 30m --max-viewers 2
+baton web --share --lan                   # so someone on your network can open it (or --tailscale / --https)
+```
+
+In the app, `/share [name] [duration]` (e.g. `/share Sam 1h`) makes one and copies it; `v` in `/web` does too.
+
+What a viewer gets:
+
+- The same live page (inbox, the lead's thread, agents, activity, changes and diffs), with a
+  **watching (read-only)** badge that says who shared it and how long the link has left.
+- Every control that acts on the run is gone: no composer, autonomy switch, approvals, answers, merges,
+  interrupts, sleep, command menu or device list. The server enforces it, not the page: every action route
+  (and any route that isn't explicitly a reading one) answers **403** for a share key.
+- Everything it receives — feeds, tool output, diffs, names — goes through Baton's secret redaction first.
+- The viewer shows up in presence under the link's name, marked read-only: the status bar's `{viewers}`
+  reads `◎ 2 watching: Sam (read-only), iPhone`, the web view's sidebar says the same, and the TUI notes
+  when someone starts watching.
+
+Safety:
+
+- A share link carries only its own key (`…/#v=…`), never a device's or the legacy link's. The key sits in
+  the URL fragment (never sent to a server), and the page keeps it for that tab only, so opening a share link
+  on a paired phone doesn't sign that phone out.
+- Links expire: 2 hours by default (`[remote] share_ttl = "2h"`; `--expires` per link, a week at most). An
+  open page is cut off the moment its link expires or is revoked.
+- A link may be open in at most `[remote] share_max_viewers` browsers at once (default 5; `--max-viewers`);
+  the next one is turned away. At most 20 links can be active per project.
+- Wrong share keys are rate-limited per address, like pairing codes.
+- Baton warns loudly when the link can only work on this machine (no `--lan`, `--tailscale` or
+  `public_url`), when it goes out over plain HTTP on your network, and whenever it is reachable beyond
+  localhost: anyone holding the link can watch until it expires.
+
+Share links are listed with paired devices — `/web` (`x` twice revokes one), `baton web --devices` (with how
+many are watching), `baton web --revoke <id>` — and `X X` / `--revoke all` ends them too. Only a hash of each
+key is stored (`<state>/remote/<project>.shares.json`, readable by you only).
+
 ## Sharing a run
 
 `baton export <run> --format html` (or `h` in the history screen, `ctrl+r`) writes the whole run as one

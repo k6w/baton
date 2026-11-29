@@ -112,7 +112,7 @@ export class RunState {
   /** Run-wide autonomy level (normal = per-agent settings). */
   autonomy: "normal" | "ask" | "auto" | "yolo" = "normal"
   /** Who is watching (shared runs). */
-  viewers: { name: string; via: string }[] = []
+  viewers: { name: string; via: string; readOnly?: boolean }[] = []
   /** agentId → person whose message starts that agent's next turn. */
   private pendingAuthor = new Map<string, { author: string; ts: number }>()
   orchestratorId: string | undefined

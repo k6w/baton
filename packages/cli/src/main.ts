@@ -15,6 +15,7 @@
  *   baton trust            review + allow this project's commands/plugins (--revoke to undo)
  *   baton history          past runs of this project (resume them from the TUI: ctrl+r)
  *   baton web [--lan]      web view for your phone: follow the run, approve, send tasks (QR code)
+ *   baton web --share      a read-only link to watch the run (--expires 2h, --name "Sam", --max-viewers 5)
  *   baton mcp              Baton as an MCP server (stdio) for other agents and apps
  *   baton export <run>     a run as Markdown (--format html for a shareable page, jsonl for raw events; secrets redacted unless --no-redact)
  *   baton daemon           run the daemon in the foreground (normally started automatically)
@@ -109,6 +110,9 @@ function parseArgs(argv: string[]): Args {
           "ref",
           "output",
           "secret",
+          "expires",
+          "max-viewers",
+          "revoke",
         ].includes(k)
       )
         out.flags[k] = argv[++i] as string
@@ -1060,13 +1064,39 @@ async function cmdWeb(args: Args) {
     cl.close()
     return console.log("web view stopped")
   }
+  if (args.flags.share) {
+    const r = await cl.call("remote.share", {
+      name: typeof args.flags.name === "string" ? args.flags.name : undefined,
+      expires: typeof args.flags.expires === "string" ? args.flags.expires : undefined,
+      maxViewers: typeof args.flags["max-viewers"] === "string" ? Number(args.flags["max-viewers"]) : undefined,
+      lan: args.flags.lan ? true : undefined,
+      tls: args.flags.https ? true : undefined,
+      tailscale: args.flags.tailscale ? true : undefined,
+    })
+    cl.close()
+    console.log(`${c.bold("Read-only link")} ${c.dim(`for ${r.share.name} · works for ${r.expiresIn} · up to ${r.share.maxViewers} browsers at once`)}\n`)
+    for (const l of r.qr) console.log(`  \x1b[97;40m${l}\x1b[0m`)
+    console.log(`\n  ${c.cyan(r.url)}\n`)
+    // loud on purpose: a link that can't be opened elsewhere, or one sent in the clear, should not go unnoticed
+    for (const w of r.warnings) console.log(`  ${c.yellow(c.bold(`! ${w}`))}`)
+    return console.log(
+      c.dim(`
+  Viewers see the run live (secrets redacted) and can't act on it: no tasks, approvals or merges.
+  \`baton web --devices\` lists links and who's watching; \`baton web --revoke ${r.share.id}\` ends this one now.`),
+    )
+  }
   if (args.flags.devices) {
-    const { devices, legacy } = await cl.call("remote.devices", {})
+    const { devices, legacy, shares = [] } = await cl.call("remote.devices", {})
     cl.close()
     if (!devices.length) console.log(c.dim("no paired devices (scan the QR code from baton web to pair one)"))
     for (const d of devices)
       console.log(
         `  ${c.dim(d.id)}  ${d.name.padEnd(24)} ${c.dim(`last seen ${new Date(d.lastSeen).toLocaleString()} · paired ${new Date(d.createdAt).toLocaleDateString()}`)}`,
+      )
+    if (shares.length) console.log(`\n  ${c.bold("read-only links")}`)
+    for (const x of shares)
+      console.log(
+        `  ${c.dim(x.id)}  ${x.name.padEnd(24)} ${c.dim(`${x.watching ?? 0} watching · max ${x.maxViewers} · expires ${new Date(x.expiresAt).toLocaleString()} · by ${x.sharedBy}`)}`,
       )
     console.log(c.dim(legacy ? "\n  legacy link: active (baton web --revoke legacy turns it off)" : "\n  legacy link: revoked"))
     return console.log(c.dim("  baton web --revoke <id|legacy|all> signs a device out"))
@@ -1075,7 +1105,7 @@ async function cmdWeb(args: Args) {
     const what = typeof args.flags.revoke === "string" ? args.flags.revoke : ""
     if (!what) {
       cl.close()
-      throw new Error("baton web --revoke <device id|legacy|all>")
+      throw new Error("baton web --revoke <device or link id|legacy|all>")
     }
     const r = await cl.call("remote.revoke", what === "all" ? { all: true } : what === "legacy" ? { legacy: true } : { deviceId: what })
     cl.close()
@@ -1191,6 +1221,7 @@ ${b("Commands")}
   baton move [dir]      move this session to another folder (wrong project?) · --merge / --stop its workers
   baton gc [--dry-run]  remove worktrees of ended runs that hold nothing unmerged
   baton web [--lan]     follow & approve from your phone (QR code to pair · --devices · --revoke <id|all>)
+  baton web --share     a read-only link to watch the run (--expires 2h · --name "Sam" · --max-viewers 5)
   baton mcp             Baton as an MCP server: let Claude Desktop / Cursor / any agent run your team
   baton a2a [--stop]    serve this team as an A2A agent (other agents send it tasks)
   baton login [agent]   sign in to an agent with its own login (Claude Code, Codex, OpenCode, …)

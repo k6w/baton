@@ -6,7 +6,7 @@
  *            {model} {ctx} {ctx_bar} {elapsed} {burn} {budget} {vim} {queue} {custom} {mem}
  */
 
-import { attentionItems, displayStatus, formatCost, formatCount, formatTokens, urgentCount } from "@batonsh/kernel"
+import { attentionItems, displayStatus, formatCost, formatCount, formatTokens, presenceText, urgentCount } from "@batonsh/kernel"
 import { mix, type ResolvedTheme, type StatusStyle } from "@batonsh/themes"
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { agentLook } from "../agent-style.ts"
@@ -258,11 +258,10 @@ export function StatusBar(props: { width: number }) {
         const mins = Math.max(1, Math.ceil((until - ui.now()) / 60_000))
         return { text: `◐ focus ${mins}m`, fg: t.accent, bold: true, tone: t.accent }
       })(),
-      // shared runs: who else is watching
+      // shared runs: who else is watching ("◎ 2 watching: Sam (read-only), iPhone")
       viewers: (() => {
-        const others = [...new Set(run.viewers.map((v) => v.name))].filter((n) => n !== ui.me)
-        if (!others.length) return undefined
-        return { text: `◎ ${others.slice(0, 2).join(", ")}${others.length > 2 ? ` +${others.length - 2}` : ""}`, fg: t.info }
+        const text = presenceText(run.viewers, ui.me, 2)
+        return text ? { text: `◎ ${text}`, fg: t.info } : undefined
       })(),
       model: lead?.model ? { text: lead.model, fg: t.statusText } : undefined,
       ctx: ctx !== undefined ? { text: `ctx ${ctx}%`, fg: ctxTone(ctx, t), bold: ctx >= 80 } : undefined,

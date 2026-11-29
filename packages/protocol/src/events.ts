@@ -380,7 +380,7 @@ export const EventSchemas = {
   /** Run-wide autonomy level (applies to every agent, including ones already running). */
   "run.autonomy": z.object({ mode: z.enum(["normal", "ask", "auto", "yolo"]) }),
   /** Who is watching this run (TUIs, web views, scripts). */
-  "run.presence": z.object({ viewers: z.array(z.object({ name: z.string(), via: z.string() })) }),
+  "run.presence": z.object({ viewers: z.array(z.object({ name: z.string(), via: z.string(), readOnly: z.boolean().optional() })) }),
   /** A named person sent text to an agent (shared runs): attributes that agent's next turn. */
   "user.input": z.object({ author: z.string(), agentId: z.string(), text: z.string() }),
   /**

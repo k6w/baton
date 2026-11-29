@@ -24,6 +24,19 @@ export const ControlErrorCode = {
 } as const
 export type ControlErrorKind = keyof typeof ControlErrorCode
 
+/** A read-only share link of the web view (the token itself is never listed). */
+export interface RemoteShareInfo {
+  id: string
+  /** Who it's for: viewers show up under this name. */
+  name: string
+  sharedBy: string
+  createdAt: number
+  expiresAt: number
+  maxViewers: number
+  /** Browsers watching through it now. */
+  watching?: number
+}
+
 /** How a message from the composer reaches a busy agent. */
 export type InputDelivery = "auto" | "steer" | "queue"
 
@@ -191,7 +204,7 @@ export interface Snapshot {
   lastSeq: number
   /** Per-agent workspace state (worktree, unmerged files, merge / review status). */
   workspaces?: Record<string, unknown>
-  viewers?: { name: string; via: string }[]
+  viewers?: { name: string; via: string; readOnly?: boolean }[]
 }
 
 export interface DigestItem {
@@ -339,10 +352,23 @@ export interface ControlMethods {
   /** Devices paired with the web view, and whether the shared (legacy) link still works. */
   "remote.devices": {
     params: Record<string, never> | undefined
-    result: { devices: { id: string; name: string; createdAt: number; lastSeen: number }[]; legacy: boolean }
+    result: {
+      devices: { id: string; name: string; createdAt: number; lastSeen: number }[]
+      legacy: boolean
+      /** Read-only share links still working, and how many browsers watch through each now. */
+      shares?: RemoteShareInfo[]
+    }
   }
-  /** Sign out one device, the legacy link, or everything (`all`). */
-  "remote.revoke": { params: { deviceId?: string; legacy?: boolean; all?: boolean } | undefined; result: { ok: boolean; revoked: number } }
+  /** Make a read-only share link (starts the web view if needed). `expires`: "2h", "30m", … */
+  "remote.share": {
+    params: { name?: string; expires?: string; maxViewers?: number; sharedBy?: string; lan?: boolean; tls?: boolean; tailscale?: boolean } | undefined
+    result: { url: string; qr: string[]; share: RemoteShareInfo; expiresIn: string; warnings: string[] }
+  }
+  /** Sign out one device, one share link, the legacy link, or everything (`all`). */
+  "remote.revoke": {
+    params: { deviceId?: string; shareId?: string; legacy?: boolean; all?: boolean } | undefined
+    result: { ok: boolean; revoked: number }
+  }
   "remote.rename": { params: { deviceId: string; name: string }; result: { ok: boolean } }
   /** Serve this Baton team as an A2A agent (other agents send it tasks). */
   "a2a.start": {

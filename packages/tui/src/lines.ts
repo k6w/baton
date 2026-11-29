@@ -1122,6 +1122,13 @@ export function busThreads(msgs: readonly BusMsg[]): BusRow[] {
   return rows
 }
 
+/** A result's house-rules outcome ("house rules ✓ …" / "house rules failed: …" line): the "rules ✓/✗" badge. */
+export function rulesBadge(body: string): "ok" | "failed" | undefined {
+  if (/(^|\n)house rules ✓/.test(body)) return "ok"
+  if (/(^|\n)house rules failed:/.test(body)) return "failed"
+  return undefined
+}
+
 /** `c1→lead ✓ result ok (14s)` for an answered thread, `lead→c1 ◐ review this (8s)` for an open one. */
 export function busThreadLine(
   row: Extract<BusRow, { kind: "thread" }>,
@@ -1136,6 +1143,8 @@ export function busThreadLine(
   const mark = row.res ? (failed ? "✗ " : "✓ ") : `${ctx.frame} `
   const markFg = row.res ? (failed ? t.error : t.success) : t.spinner
   const took = formatDuration((row.res?.ts ?? ctx.now) - row.req.ts)
+  const rules = row.res ? rulesBadge(row.res.body) : undefined
+  const badge: Seg[] = rules ? [{ text: ` rules ${rules === "ok" ? "✓" : "✗"}`, fg: rules === "ok" ? t.success : t.error }] : []
   const tail = ` (${took})`
   const head: Seg[] = [
     { text: `${formatClock(m.ts, ctx.clock, ctx.now)} `, fg: t.busTime },
@@ -1145,9 +1154,9 @@ export function busThreadLine(
     { text: " " },
     { text: mark, fg: markFg },
   ]
-  const room = ctx.width - head.reduce((n, s) => n + width(s.text), 0) - width(tail)
+  const room = ctx.width - [...head, ...badge].reduce((n, s) => n + width(s.text), 0) - width(tail)
   return clipLine(
-    { segs: [...head, { text: clip(body, Math.max(4, room)), fg: row.res ? t.busBody : t.textMuted }, { text: tail, fg: t.textSubtle }] },
+    { segs: [...head, { text: clip(body, Math.max(4, room)), fg: row.res ? t.busBody : t.textMuted }, ...badge, { text: tail, fg: t.textSubtle }] },
     ctx.width,
   )
 }

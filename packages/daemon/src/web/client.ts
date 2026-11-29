@@ -524,11 +524,14 @@ export function webClient(mdToHtml, lib) {
     if (h.outcome)
       chips += `<span class="chip ${h.outcome === "ok" ? "ok" : h.outcome === "failed" ? "err" : "warn"}">${h.outcome === "ok" ? `${icon("ok", "xs")} Done` : h.outcome === "failed" ? `${icon("x", "xs")} Failed` : "Interrupted"}</span>`
     if (h.diff) chips += `<span class="chip num"><span class="plus">+${h.diff.added}</span> <span class="minus">−${h.diff.removed}</span></span>`
+    if (h.rules)
+      chips += `<span class="chip ${h.rules.ok ? "ok" : "err"}" title="${esc(h.rules.ok ? `house rules: ${h.rules.detail}` : h.rules.detail)}">${icon(h.rules.ok ? "ok" : "x", "xs")} rules</span>`
     if (h.unmerged) chips += `<span class="chip acc">${icon("merge", "xs")} to merge</span>`
     const key = `h:${it.id}`
     const long = h.text.length > 1400 || h.text.split("\n").length > 22
     const open = isOpen(key)
-    const checks = (h.checks || [])
+    const checks = (h.rules && !h.rules.ok ? [{ command: "house rules", ok: false, detail: h.rules.detail }] : [])
+      .concat(h.checks || [])
       .map(
         (c) =>
           '<div class="check ' +

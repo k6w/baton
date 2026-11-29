@@ -149,6 +149,7 @@ export function RadarView(props: RadarViewProps) {
   return (
     <Modal
       title="Conflict radar"
+      icon="radar"
       width={W()}
       height={Math.min(H(), lines().length + 3)}
       hint={props.state || !ui.client ? "↑/↓ file · enter fold · esc close" : "↑/↓ file · enter fold · s sync · m message them · esc close"}

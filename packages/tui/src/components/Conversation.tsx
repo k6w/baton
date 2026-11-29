@@ -161,6 +161,7 @@ export function ConversationView(props: ConversationViewProps) {
   return (
     <Modal
       title="Conversations"
+      icon="talk"
       width={W()}
       height={H()}
       hint={composing() ? "enter send · esc cancel" : `↑/↓ conversation · pgup/pgdn scroll${props.state || !ui.client ? "" : " · r write"} · esc close`}

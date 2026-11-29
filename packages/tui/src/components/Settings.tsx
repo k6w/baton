@@ -398,7 +398,7 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
   const H = () => Math.min(36, dims().height - 2)
   const leftW = 27
   const rightW = () => W() - leftW - 7
-  const bodyH = () => H() - 9
+  const bodyH = () => H() - 10
 
   const sectionLines = createMemo<Line[]>(() => {
     const t = ui.theme()
@@ -694,7 +694,7 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
   const rule = () => toStyled([{ segs: [{ text: "─".repeat(Math.max(0, W() - 4)), fg: ui.theme().borderSubtle }] }], W() - 4)
 
   return (
-    <Modal title="Settings" width={W()} height={H()} hint={hint()}>
+    <Modal title="Settings" icon="settings" width={W()} height={H()} hint={hint()}>
       <Show when={filter() !== null} fallback={<Txt value={toStyled(header(), W() - 4)} />}>
         <box height={1} flexDirection="row">
           <Txt value={toStyled([{ segs: [{ text: "/ ", fg: ui.theme().primary, bold: true }] }], 2)} />

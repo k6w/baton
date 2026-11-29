@@ -99,7 +99,7 @@ export function HintBar(props: { width: number }) {
     const n = urgentCount(attentionItems(ui.run))
     if (n)
       out.push(
-        { text: `⚑ ${n} need${n === 1 ? "s" : ""} you`, fg: t.warning, bold: true },
+        { text: `⚑ ${n} need${n === 1 ? "s" : ""} you`, fg: t.attention, bold: true },
         { text: ` ${key("attention.next")} `, fg: t.textMuted },
         { text: "  " },
       )

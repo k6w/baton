@@ -2,7 +2,7 @@
  * Built-in themes. Each is described by a compact palette and expanded into the full token
  * set by `paletteTheme`, so every theme gets consistent diff/state/bus/agent colors.
  */
-import type { ThemeFile, Token } from "./schema.ts"
+import type { DERIVED_TOKENS, ThemeFile, Token } from "./schema.ts"
 
 export interface Palette {
   name: string
@@ -30,6 +30,12 @@ export interface Palette {
   diffAddBg?: string
   diffDelBg?: string
   selection?: string
+  /** Focus ring (defaults to borderActive). */
+  focus?: string
+  /** "Needs you" color (defaults to yellow). */
+  attention?: string
+  /** Decoration color below the readable range (defaults to a blend of subtle and bg). */
+  faint?: string
   /** Override any token directly. */
   extra?: Partial<Record<Token, string>>
 }
@@ -84,6 +90,42 @@ export function ensureContrast(fg: string, bg: string, min: number): string {
     if (contrastRatio(c, bg) >= min) return c
   }
   return target
+}
+
+type Derived = (typeof DERIVED_TOKENS)[number]
+
+/**
+ * The semantic tokens derived from a theme's own colors: what themes written before these tokens
+ * existed (and OpenCode / base16 imports) get, and what built-in palettes start from.
+ */
+export function semanticTokens(c: {
+  appearance: "dark" | "light"
+  background: string
+  text: string
+  textSubtle: string
+  borderActive: string
+  warning: string
+  selection: string
+  diffAdded: string
+  diffRemoved: string
+  diffAddedBg: string
+  diffRemovedBg: string
+}): Record<Derived, string> {
+  const dark = c.appearance === "dark"
+  const bg = c.background === "transparent" || !c.background.startsWith("#") ? (dark ? "#101010" : "#f6f6f6") : c.background
+  const sel = c.selection.startsWith("#") ? c.selection : mix(bg, c.text, 0.15)
+  const addBg = c.diffAddedBg.startsWith("#") ? c.diffAddedBg : mix(bg, "#3fa34d", 0.3)
+  const delBg = c.diffRemovedBg.startsWith("#") ? c.diffRemovedBg : mix(bg, "#d0453f", 0.3)
+  return {
+    selectionText: ensureContrast(c.text, sel, 7),
+    // a ring or a "needs you" mark has to be seen: nudged to 3:1 against the background
+    focus: c.borderActive.startsWith("#") ? ensureContrast(c.borderActive, bg, 3) : c.borderActive,
+    attention: c.warning.startsWith("#") ? ensureContrast(c.warning, bg, 3) : c.warning,
+    textFaint: mix(bg, c.textSubtle, dark ? 0.38 : 0.34),
+    scrim: dark ? "#000000" : mix(bg, "#000000", 0.7),
+    diffAddedWord: mix(addBg, c.diffAdded, dark ? 0.3 : 0.25),
+    diffRemovedWord: mix(delBg, c.diffRemoved, dark ? 0.3 : 0.25),
+  }
 }
 
 export function paletteTheme(p: Palette): ThemeFile {
@@ -156,75 +198,98 @@ export function paletteTheme(p: Palette): ThemeFile {
     agentDroid: p.cyan,
     agentCline: p.blue,
     agentDefault: p.accent,
+    // filled in below, from the finished palette
+    selectionText: "",
+    focus: "",
+    attention: "",
+    textFaint: "",
+    scrim: "",
+    diffAddedWord: "",
+    diffRemovedWord: "",
     ...p.extra,
   }
+  const derived = semanticTokens({ ...theme, appearance: p.appearance })
+  if (p.focus) derived.focus = ensureContrast(p.focus, p.bg, 3)
+  if (p.attention) derived.attention = ensureContrast(p.attention, p.bg, 3)
+  if (p.faint) derived.textFaint = p.faint
+  for (const [k, v] of Object.entries(derived) as [Derived, string][]) if (!p.extra?.[k]) theme[k] = v
   return { name: p.name, theme }
 }
 
+// Baton's own look: warm graphite surfaces, one ember brand color for focus and the lead, calm
+// steel blue for interactive values, and status hues pulled back from neon so they read as signals.
 const BATON_DARK: Palette = {
   name: "baton",
   appearance: "dark",
-  bg: "#161a24",
-  panel: "#161a24",
-  element: "#1f2431",
-  overlay: "#232938",
-  border: "#3b4256",
-  borderActive: "#c9d1e3",
-  borderSubtle: "#2a3040",
-  text: "#dde2ee",
-  muted: "#8a92a8",
-  subtle: "#60677c", // was #5d6479, raised to 3:1 contrast
-  primary: "#d97757",
-  secondary: "#b4a5f5",
-  accent: "#7fb4ff",
-  red: "#f07a7a",
-  green: "#7fd88f",
-  yellow: "#f2c66d",
-  blue: "#7fb4ff",
-  cyan: "#7fd8e8",
-  magenta: "#c4a5f5",
-  orange: "#e8835c",
-  diffAddBg: "#1f5a2a",
-  diffDelBg: "#6b2027",
-  selection: "#2c3a5c",
+  bg: "#131519",
+  panel: "#131519",
+  element: "#1b1e24",
+  overlay: "#1c1f26",
+  border: "#2c3039",
+  borderActive: "#e0875c",
+  borderSubtle: "#22252c",
+  text: "#e7e4dd",
+  muted: "#a29e95",
+  subtle: "#716e67",
+  primary: "#e0875c",
+  secondary: "#a9b8e0",
+  accent: "#86b0d0",
+  red: "#e8736a",
+  green: "#8fc79a",
+  yellow: "#e4b866",
+  blue: "#86b0d0",
+  cyan: "#7cc4bd",
+  magenta: "#c6a0cf",
+  orange: "#e0875c",
+  diffAddBg: "#1c3a26",
+  diffDelBg: "#45201f",
+  selection: "#262b35",
+  faint: "#2f323a",
   extra: {
-    diffAdded: "#e6f6e6",
-    diffRemoved: "#fbe4e4",
-    agentClaude: "#d97757",
-    agentCodex: "#e8ebf2",
-    agentCursor: "#b4a5f5",
-    agentOpencode: "#f5c26b",
-    agentGemini: "#7fb4ff",
-    busFrom: "#7fd8c4",
-    busTo: "#f08a6c",
-    spinner: "#e8835c",
-    stateBusy: "#e8835c",
+    diffAdded: "#e1f3e3",
+    diffRemoved: "#f8e0dc",
+    agentClaude: "#e0875c",
+    agentCodex: "#e7e4dd",
+    agentCursor: "#b8a7e6",
+    agentOpencode: "#e9c46a",
+    agentGemini: "#86b0d0",
+    busFrom: "#7cc4bd",
+    busTo: "#e0875c",
+    busTime: "#716e67",
+    spinner: "#e0875c",
+    stateBusy: "#e0875c",
+    statusBar: "#16181d",
   },
 }
 
 const BATON_LIGHT: Palette = {
   name: "baton-light",
   appearance: "light",
-  bg: "#fbfaf7",
-  panel: "#f4f2ed",
-  element: "#ece9e2",
-  border: "#cfcabf",
-  borderActive: "#3a3833",
-  text: "#24221e",
-  muted: "#6f6a60",
-  primary: "#c2552e",
-  secondary: "#6b55c9",
-  accent: "#2f6fd6",
-  red: "#c33b3b",
-  green: "#2f8a3e",
-  yellow: "#a87405",
-  blue: "#2f6fd6",
-  cyan: "#127f8f",
-  magenta: "#8a4fc9",
-  orange: "#c2552e",
-  diffAddBg: "#d6f0d6",
-  diffDelBg: "#f6d6d6",
-  extra: { agentClaude: "#c2552e", agentCodex: "#24221e" },
+  bg: "#f7f5f0",
+  panel: "#f7f5f0",
+  element: "#ede9e1",
+  overlay: "#fcfbf8",
+  border: "#d6d0c4",
+  borderActive: "#bf5a2d",
+  borderSubtle: "#e5e0d6",
+  text: "#22201c",
+  muted: "#625d55",
+  subtle: "#857f75",
+  primary: "#bf5a2d",
+  secondary: "#5a62b0",
+  accent: "#2f68a3",
+  red: "#b5392f",
+  green: "#2d7a3c",
+  yellow: "#8f5f00",
+  blue: "#2f68a3",
+  cyan: "#127573",
+  magenta: "#834fae",
+  orange: "#bf5a2d",
+  diffAddBg: "#d9eed9",
+  diffDelBg: "#f6dbd6",
+  selection: "#e6dfd1",
+  faint: "#e2ddd2",
+  extra: { agentClaude: "#bf5a2d", agentCodex: "#22201c", statusBar: "#f0ede6" },
 }
 
 const P: Palette[] = [

@@ -103,7 +103,9 @@ export function LearnedView(props: { onClose: () => void }) {
 
   return (
     <Modal
-      title={`Learned from your corrections (${rules().length})`}
+      title="Learned from your corrections"
+      icon="learned"
+      context={`${rules().length}`}
       width={W()}
       height={Math.min(dims().height - 4, Math.max(8, lines().length + 3))}
       hint="↑/↓ select · u undo · esc close"

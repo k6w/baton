@@ -114,8 +114,8 @@ export function AgentCard(props: { agentId: string; width: number; height: numbe
   const borderColor = () => {
     const t = ui.theme()
     const a = agent()
-    if (props.focused) return ui.prefs.brand_borders && look() ? look()!.color : t.borderActive
-    if (a?.status === "awaiting_approval") return t.stateWaiting
+    if (props.focused) return ui.prefs.brand_borders && look() ? look()!.color : t.focus
+    if (a?.status === "awaiting_approval") return t.attention
     if (a?.status === "error") return t.stateError
     if (a?.status === "exited") return t.borderSubtle
     // brand borders: each card glows in its agent's color (dimmer when not focused)

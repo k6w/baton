@@ -12,7 +12,7 @@ import type { AgentView } from "@batonsh/protocol"
 import { mix, type ResolvedTheme } from "@batonsh/themes"
 import { highlightCode, langFromPath } from "./highlight.ts"
 import { renderMarkdown } from "./markdown.ts"
-import { mixHex, pairChangedLines, type WordSpan, wordDiff } from "./word-diff.ts"
+import { pairChangedLines, type WordSpan, wordDiff } from "./word-diff.ts"
 
 export interface Seg {
   text: string
@@ -789,8 +789,8 @@ function renderTool(it: Extract<FeedItem, { kind: "tool" }>, ctx: RenderCtx, out
 
   // diffs
   let diffShown = 0
-  const strongAdd = mixHex(t.diffAddedBg, t.diffAdded, 0.3)
-  const strongDel = mixHex(t.diffRemovedBg, t.diffRemoved, 0.3)
+  const strongAdd = t.diffAddedWord
+  const strongDel = t.diffRemovedWord
   const fileHeaders = maxDiff > 0 && (!ctx.compact || it.diffs.length > 1)
   for (const d of it.diffs) {
     if (diffShown >= maxDiff) break

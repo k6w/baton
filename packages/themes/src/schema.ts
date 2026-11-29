@@ -26,6 +26,17 @@ export const TOKENS = [
   "borderActive",
   "borderSubtle",
   "selection",
+  // semantic chrome (derived from the theme's own colors when a theme file leaves them out)
+  /** Text on a selected row. */
+  "selectionText",
+  /** The ring around the focused pane or overlay. */
+  "focus",
+  /** Something waits on you: questions, approvals, plans. */
+  "attention",
+  /** Decoration below the readable range: the logo watermark, rules, ghost text. */
+  "textFaint",
+  /** What overlays dim the screen behind them with (blended, not painted solid). */
+  "scrim",
   // diff
   "diffAdded",
   "diffRemoved",
@@ -35,6 +46,9 @@ export const TOKENS = [
   "diffLineNumber",
   "diffAddedLineNumberBg",
   "diffRemovedLineNumberBg",
+  /** Background behind the changed words inside a changed line. */
+  "diffAddedWord",
+  "diffRemovedWord",
   // baton: agent states
   "stateIdle",
   "stateBusy",
@@ -94,6 +108,17 @@ export interface ThemeFile {
 
 /** Fully resolved theme: every token is a concrete "#rrggbb" or "transparent". */
 export type ResolvedTheme = Record<Token, string> & { name: string; appearance: "dark" | "light" }
+
+/** Semantic tokens a theme file may leave out: each is derived from the theme's own colors. */
+export const DERIVED_TOKENS = [
+  "selectionText",
+  "focus",
+  "attention",
+  "textFaint",
+  "scrim",
+  "diffAddedWord",
+  "diffRemovedWord",
+] as const satisfies readonly Token[]
 
 /** Syntax tokens and the core token each one falls back to when a theme file leaves it out. */
 export const SYNTAX_FALLBACK: Record<

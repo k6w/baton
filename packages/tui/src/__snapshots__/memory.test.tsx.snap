@@ -6,7 +6,8 @@ exports[`memory view: per-agent totals, sparkline, top processes, machine free/t
                                                                                                               
                                                                                                               
                                                                                                               
-  ╭─ Memory ───────────────────────────────────────────────────────────────────────────────────────────────╮  
+  ╭─ @ Memory ─────────────────────────────────────────────────────────────────────────────────────────────╮  
+  │                                                                                                        │  
   │ machine 5.0 GB free of 14 GB  ·  baton 2.3 GB (daemon 120 MB)  ·  new agents wait below 1.5 GB         │  
   │                                                                                                        │  
   │ ▸ codex-1   1.9 GB          ▅▇█  busy  5 processes                                                     │  
@@ -17,8 +18,7 @@ exports[`memory view: per-agent totals, sparkline, top processes, machine free/t
   │   claude-2  300 MB            █  ready                                                                 │  
   │     claude  300 MB  pid 5500  agent CLI                                                                │  
   │   sleepy         —               sleeping                                                              │  
-  │                                                                                                        │  
-  ╰──────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯  
+  ╰─ esc close ────────────────────────────────────────────────────────────────────────────────────────────╯  
                                                                                                               
                                                                                                               
                                                                                                               

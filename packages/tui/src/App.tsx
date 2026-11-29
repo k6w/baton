@@ -1166,6 +1166,16 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
   // ───────────────────────────── view ─────────────────────────────
 
   const inputFocused = () => ui.focus().kind === "input" && !ui.zoomed()
+  /** A click on the lead pane works like one on an agent card: select it; a second click within 400 ms zooms. */
+  let lastLeadClick = 0
+  const leadClick = () => {
+    const id = leadId()
+    if (!id) return
+    const now = Date.now()
+    if (now - lastLeadClick < 400) ui.setZoomed(id)
+    else ui.setFocus({ kind: "agent", agentId: id })
+    lastLeadClick = now
+  }
 
   return (
     <box width={dims().width} height={dims().height} flexDirection="column" backgroundColor={ui.theme().background}>
@@ -1181,6 +1191,8 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
             selected={!!leadId() && ui.focus().kind === "agent" && (ui.focus() as { agentId: string }).agentId === leadId()}
             onSubmit={submit}
             slim={!!frame().slim}
+            onPaneClick={leadClick}
+            onInputClick={() => ui.setFocus({ kind: "input" })}
           />
           <Show when={frame().grid.h > 0 && frame().grid.w > 0}>
             <Switch>

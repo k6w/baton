@@ -9,6 +9,7 @@ import { isAbsolute, join, relative } from "node:path"
 
 import type { FeedItem } from "@batonsh/kernel"
 import { collapseEchoes, displayStatus, formatCost } from "@batonsh/kernel"
+import { mix } from "@batonsh/themes"
 import type { KeyEvent, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { useRenderer } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js"
@@ -24,6 +25,7 @@ import { clip, type Line, renderFeed, type Seg, statusLine, width as sw } from "
 import { busyTargets, directMessages, lastQueued, pendingSends, type SendView, sentLines } from "../outbox.ts"
 import { PasteStore } from "../paste.ts"
 import { Frame, innerSize } from "../ui/Frame.tsx"
+import { watermark } from "../ui/logo.ts"
 import { keyChar, MessageInput, setMessage } from "../ui/MessageInput.tsx"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
@@ -71,6 +73,10 @@ export interface OrchestratorProps {
   onSubmit: (text: string, opts?: { plain?: boolean }) => void
   /** Swarm layout: a single prompt row instead of a full pane. */
   slim?: boolean
+  /** A click on the pane (not its input): select it like an agent card; a double click zooms. */
+  onPaneClick?: () => void
+  /** A click on the input: back to typing. */
+  onInputClick?: () => void
 }
 
 /** Shown beside the input while the message's target is working. */
@@ -189,6 +195,10 @@ export function Orchestrator(props: OrchestratorProps) {
   })
 
   const inner = () => innerSize(props.width, props.height, ui.prefs.border, 1, ui.prefs.frame)
+  const typingRing = () => {
+    const t = ui.theme()
+    return t.focus.startsWith("#") && t.border.startsWith("#") ? mix(t.focus, t.border, 0.45) : t.focus
+  }
 
   const suggestions = createMemo<Completion[]>(() => {
     ui.version()
@@ -316,7 +326,11 @@ export function Orchestrator(props: OrchestratorProps) {
     const last = lastQueued(mine)
     for (const v of mine) lines.push(...sentLines(v, width, t, { last: v === last, me: ui.me }))
     // empty lead pane: what to do, plus a rotating tip (TIPS in Learn.tsx)
-    if (thread().length === 0 && mine.length === 0) lines.push(...emptyPaneLines(ui, width, tipAt(ui.tipStart, ui.now())))
+    if (thread().length === 0 && mine.length === 0) {
+      lines.push(...emptyPaneLines(ui, width, tipAt(ui.tipStart, ui.now())))
+      // and the wordmark, faint, in the room left under them (gone with the first message)
+      lines.push(...watermark(t, width, bodyRows() - lines.length))
+    }
     return lines
   })
 
@@ -796,7 +810,16 @@ export function Orchestrator(props: OrchestratorProps) {
   }
 
   const inputEl = () => (
-    <box height={inputRows()} flexDirection="row">
+    // biome-ignore lint/a11y/noStaticElementInteractions: terminal UI, not DOM — a click on the input means "type here"
+    <box
+      height={inputRows()}
+      flexDirection="row"
+      onMouseDown={(e: { stopPropagation: () => void }) => {
+        // the input is where you type: a click there never selects the pane
+        e.stopPropagation()
+        props.onInputClick?.()
+      }}
+    >
       <Txt value={prompt()} width={promptW()} />
       <MessageInput
         ref={(r) => {
@@ -909,7 +932,8 @@ export function Orchestrator(props: OrchestratorProps) {
         width={props.width}
         height={props.height}
         border={ui.prefs.border}
-        borderColor={props.selected ? ui.theme().borderActive : yolo() ? ui.theme().error : props.focused ? ui.theme().borderActive : ui.theme().border}
+        // selected like a card: the full focus ring; typing: a softer one, so the lead doesn't shout all day
+        borderColor={props.selected ? ui.theme().focus : yolo() ? ui.theme().error : props.focused ? typingRing() : ui.theme().border}
         focused={props.focused || !!props.selected}
         accent={yolo() ? ui.theme().error : ui.theme().primary}
         icon={{ text: orch() ? agentLook(ui, orch()!).glyph : "✱", fg: ui.theme().primary, bold: true }}
@@ -918,9 +942,10 @@ export function Orchestrator(props: OrchestratorProps) {
           { text: "orchestrator", fg: ui.theme().text, bold: true },
           // what this conversation is about (run.title)
           ...(runTitle() && props.width > 40 ? [{ text: `  ${clip(runTitle(), Math.max(10, props.width - 44))}`, fg: ui.theme().textMuted }] : []),
-          ...(props.selected ? [{ text: "  selected · z zoom · esc type", fg: ui.theme().textMuted }] : []),
+          ...(props.selected ? [{ text: "  selected · z zoom · esc to type", fg: ui.theme().textMuted }] : []),
         ]}
         right={headerRight()}
+        onMouseDown={props.onPaneClick}
       >
         <scrollbox
           ref={(r: ScrollBoxRenderable) => {

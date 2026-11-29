@@ -46,7 +46,7 @@ export function DigestCard(props: DigestCardProps) {
     return out
   })
   return (
-    <Modal title="While you were away" width={W} height={lines().length + 3} hint={items().length ? "1-9 jump · enter close" : "enter close"}>
+    <Modal title="While you were away" icon="digest" width={W} height={lines().length + 3} hint={items().length ? "1-9 jump · enter close" : "enter close"}>
       <Txt value={toStyled(lines(), W - 4)} />
     </Modal>
   )

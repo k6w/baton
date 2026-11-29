@@ -74,7 +74,7 @@ export function LayoutPicker(props: { onClose: () => void; onPick: (name: string
   })
 
   return (
-    <Modal title="Layout presets" width={W()} height={H()} hint="↑↓ choose · enter use · /layout save <name> · esc">
+    <Modal title="Layout presets" icon="layout" width={W()} height={H()} hint="↑↓ choose · enter use · esc close · /layout save <name> saves yours">
       <Txt value={toStyled(lines(), W() - 4)} />
     </Modal>
   )

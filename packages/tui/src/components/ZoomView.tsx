@@ -268,7 +268,7 @@ export function ZoomView(props: { agentId: string; width: number; height: number
       width={props.width}
       height={props.height}
       border={ui.prefs.border}
-      borderColor={ui.theme().borderActive}
+      borderColor={ui.theme().focus}
       focused
       accent={look()?.color}
       icon={look() ? { text: look()!.glyph, fg: look()!.color, bold: true } : undefined}

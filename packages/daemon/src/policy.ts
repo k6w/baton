@@ -112,7 +112,8 @@ export class PolicyEngine {
 ${r.detail ?? ""}`)
   }
 
-  decide(r: PolicyRequest): Decision {
+  /** `autonomy`: decide as if the run were at that level (previews); default the current one. */
+  decide(r: PolicyRequest, autonomy: Autonomy = this.autonomy): Decision {
     // read-only agents never edit, whatever the autonomy or their remembered answers
     if (this.readOnly.has(r.agentId) && (r.kind === "edit" || r.kind === "delete" || r.kind === "move")) return "deny"
     // global input injection: the user's deny rules still deny, everything else asks (even yolo)
@@ -123,13 +124,13 @@ ${r.detail ?? ""}`)
     // the user's explicit rules win over anything remembered from a past click;
     // in yolo only deny rules still count (nothing asks)
     for (const rule of this.rules) {
-      if (this.autonomy === "yolo" && rule.action !== "deny") continue
+      if (autonomy === "yolo" && rule.action !== "deny") continue
       if (this.match(rule, r)) return rule.action
     }
-    if (this.autonomy === "yolo") return "allow"
+    if (autonomy === "yolo") return "allow"
     const mem = this.remembered.get(this.key(r))
     if (mem) return mem
-    const preset = this.autonomy === "normal" ? this.preset : AUTONOMY_PRESET[this.autonomy]
+    const preset = autonomy === "normal" ? this.preset : AUTONOMY_PRESET[autonomy]
     for (const rule of [...BUILTIN_RULES, ...PRESETS[preset]]) if (this.match(rule, r)) return rule.action
     return "ask"
   }

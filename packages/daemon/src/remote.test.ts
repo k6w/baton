@@ -5,7 +5,18 @@ import { join } from "node:path"
 import { stateDir } from "@batonsh/kernel"
 import { BatonClient } from "@batonsh/sdk"
 import { type Daemon, startDaemon } from "./daemon.ts"
-import { approvalLinks, ensureRemote, qrLines, type RemoteServer, remoteDevices, remotePairing, remoteSecrets, revokeRemote, stopRemote } from "./remote.ts"
+import {
+  approvalLinks,
+  ensureRemote,
+  qrLines,
+  questionLinks,
+  type RemoteServer,
+  remoteDevices,
+  remotePairing,
+  remoteSecrets,
+  revokeRemote,
+  stopRemote,
+} from "./remote.ts"
 import { DeviceStore, deviceName, deviceStore, PAIR_MAX_FAILURES } from "./remote-devices.ts"
 import { FILES_LIMIT, rankFiles, safeRelative } from "./remote-files.ts"
 import { postWebhook } from "./remote-notify.ts"
@@ -134,6 +145,141 @@ describe("web view", () => {
     expect(await post.text()).toContain("Allowed")
     expect(d.runtime.state.approvals.has("rq2")).toBe(false)
     d.runtime.config.remote.public_url = undefined
+  })
+
+  test("one-tap links: single use, expiring, bound to the request; already answered elsewhere", async () => {
+    d.runtime.config.remote.public_url = "https://baton.example.ts.net/"
+    const w = [...d.runtime.agents.values()].find((a) => a.info.name === "w")!
+    const local = (u: string) => u.replace("https://baton.example.ts.net", base())
+    const ask = (requestId: string) =>
+      d.runtime.emit(
+        {
+          type: "permission.requested",
+          data: { requestId, title: `Edit(${requestId})`, kind: "edit", options: [{ optionId: "y", name: "Allow", kind: "allow_once" }] },
+        },
+        w.info.agentId,
+      )
+    ask("rq10")
+    ask("rq11")
+    const l10 = approvalLinks(d.runtime, w.info.agentId, "rq10")!
+    // a link for one request doesn't answer another
+    const wrong = local(l10.deny).replace("/rq10/", "/rq11/")
+    expect((await fetch(wrong, { method: "POST" })).status).toBe(403)
+    expect(d.runtime.state.approvals.has("rq11")).toBe(true)
+    // expired: minted 20 minutes ago
+    const old = approvalLinks(d.runtime, w.info.agentId, "rq11", Date.now() - 20 * 60_000)!
+    const expired = await fetch(local(old.allow), { method: "POST" })
+    expect(expired.status).toBe(410)
+    expect(d.runtime.state.approvals.has("rq11")).toBe(true)
+    // single use: the second tap (either answer) says already answered
+    expect(await (await fetch(local(l10.deny), { method: "POST" })).text()).toContain("Denied")
+    expect(await (await fetch(local(l10.allow), { method: "POST" })).text()).toContain("Already answered")
+    expect(await (await fetch(local(l10.allow))).text()).toContain("Already answered")
+    // answered in the web view first: the notification's link knows
+    const l11 = approvalLinks(d.runtime, w.info.agentId, "rq11")!
+    await api("/api/respond", { agentId: w.info.agentId, requestId: "rq11", decision: "deny" })
+    expect(await (await fetch(local(l11.allow), { method: "POST" })).text()).toContain("Already answered")
+    d.runtime.config.remote.public_url = undefined
+  })
+
+  test("a question answered from a notification button", async () => {
+    d.runtime.config.remote.public_url = "https://baton.example.ts.net/"
+    const w = [...d.runtime.agents.values()].find((a) => a.info.name === "w")!
+    const local = (u: string) => u.replace("https://baton.example.ts.net", base())
+    const questions = [
+      {
+        question: "Which DB?",
+        header: "DB",
+        multiSelect: false,
+        options: [
+          { label: "Postgres", description: "" },
+          { label: "SQLite", description: "" },
+        ],
+      },
+    ]
+    d.runtime.emit({ type: "question.requested", data: { requestId: "q1", questions } }, w.info.agentId)
+    const links = questionLinks(d.runtime, d.runtime.state.questions.get("q1")!)!
+    expect(links.open).toBe("https://baton.example.ts.net/#/inbox/q1")
+    expect(links.options.map((o) => o.label)).toEqual(["Postgres", "SQLite"])
+    // an approval link's signature doesn't work as an answer
+    expect((await fetch(local(links.options[1]!.url).replace("/ans/", "/act/").replace("/1?", "/allow?"), { method: "POST" })).status).toBe(403)
+    const confirm = await (await fetch(local(links.options[1]!.url))).text()
+    expect(confirm).toContain("Answer: SQLite")
+    expect(d.runtime.state.questions.has("q1")).toBe(true)
+    expect(await (await fetch(local(links.options[1]!.url), { method: "POST" })).text()).toContain("Answered")
+    expect(d.runtime.state.questions.has("q1")).toBe(false)
+    expect(await (await fetch(local(links.options[0]!.url), { method: "POST" })).text()).toContain("Already answered")
+    // several choices: no one-tap answers, only Open
+    d.runtime.emit({ type: "question.requested", data: { requestId: "q2", questions: [{ ...questions[0]!, multiSelect: true }] } }, w.info.agentId)
+    expect(questionLinks(d.runtime, d.runtime.state.questions.get("q2")!)!.options).toEqual([])
+    await d.runtime.answerQuestion(w.info.agentId, "q2", null)
+    d.runtime.config.remote.public_url = undefined
+  })
+
+  test("question and approval notifications reach ntfy with the command and option buttons", async () => {
+    const got: { headers: Headers; body: string }[] = []
+    const hook = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: async (req) => {
+        got.push({ headers: req.headers, body: await req.text() })
+        return new Response(null, { status: 204 })
+      },
+    })
+    const cfg = d.runtime.config.notify
+    const saved = { webhook: cfg.webhook, format: cfg.webhook_format, events: cfg.events }
+    const w = [...d.runtime.agents.values()].find((a) => a.info.name === "w")!
+    try {
+      d.runtime.config.remote.public_url = "https://baton.example.ts.net/"
+      cfg.webhook = `http://127.0.0.1:${hook.port}/`
+      cfg.webhook_format = "ntfy"
+      cfg.events = ["approval", "question"]
+      const command = Array.from({ length: 30 }, (_, i) => `step ${i}`).join("\n")
+      d.runtime.emit(
+        { type: "permission.requested", data: { requestId: "rq20", title: "Bash(step 0 (+29 lines))", kind: "execute", command, cwd: "/w", options: [] } },
+        w.info.agentId,
+      )
+      d.runtime.emit(
+        {
+          type: "question.requested",
+          data: {
+            requestId: "q20",
+            questions: [
+              {
+                question: "Ship it?",
+                header: "",
+                multiSelect: false,
+                options: [
+                  { label: "Yes", description: "" },
+                  { label: "Later", description: "" },
+                ],
+              },
+            ],
+          },
+        },
+        w.info.agentId,
+      )
+      for (let i = 0; i < 100 && got.length < 2; i++) await Bun.sleep(10)
+      const ap = got.find((g) => g.body.includes("step 0"))!
+      expect(ap.body).toContain("step 24")
+      expect(ap.body).not.toContain("step 25")
+      expect(ap.body).toContain("…+5 lines")
+      expect(ap.body).toContain("in /w")
+      expect(ap.headers.get("click")).toBe("https://baton.example.ts.net/#/inbox/rq20")
+      const q = got.find((g) => g.body.includes("Ship it?"))!
+      const actions = q.headers.get("actions") ?? ""
+      expect(actions).toContain("http, Yes, https://baton.example.ts.net/ans/")
+      expect(actions).toContain("http, Later, ")
+      expect(actions).toContain("view, Open, https://baton.example.ts.net/#/inbox/q20")
+      await d.runtime.resolvePermission(w.info.agentId, "rq20", null, "user")
+      await d.runtime.answerQuestion(w.info.agentId, "q20", null)
+    } finally {
+      cfg.webhook = saved.webhook
+      cfg.webhook_format = saved.format
+      cfg.events = saved.events
+      d.runtime.config.remote.public_url = undefined
+      hook.stop(true)
+    }
   })
 
   test("the confirm page shows the whole command and cwd, escaped", async () => {

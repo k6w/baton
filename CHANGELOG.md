@@ -14,6 +14,11 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
   projected past what's left needs your inbox OK to raise the budget, and `/budget <usd>` sets it for the run.
   The costs overlay shows spend per tier, and `{budget}` shows spent / budget and what's left.
 
+**Answer from push notifications**
+- Questions reach ntfy / Slack / webhooks too, with their options as one-tap answer buttons (up to three) and Open
+  for the rest; approvals show the full command (redacted, clipped with "…+N lines") and its folder, and the confirm
+  page shows agent, reason, command and folder before Allow. One-tap links expire after 15 minutes, work once, and
+  say "Already answered" when the request was answered elsewhere. See "Answer from a notification" in docs/remote.md.
 **Diff comments to the worker**
 - Comment on lines of a worker's diff and send them all as one steering message: in the TUI diff view
   `c` on a line or a `shift+↑/↓` range, `C` sends (with an optional overall note), `r` resolves; in the web

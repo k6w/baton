@@ -235,7 +235,10 @@ Adapter checklist (`packages/adapters/testkit` has `startHarness` and a shared `
 | `list_agents()` | everyone | names, adapters, status, label, progress and cost of every agent |
 | `report_progress(percent, note?)` | everyone | shown on the agent's card and in the bus |
 | `spawn_agent(adapter, task?, label?, model?, role?, count?)` | orchestrator (and workers if `budget.max_depth > 0`) | its results flow back to the spawner |
-| `wait_for_results(agents?, timeout_s?)` | orchestrator | blocks until the given workers report |
+| `wait_for_results(agents?, timeout_s?)` | orchestrator | blocks until the given workers report; a long result comes clipped (head and tail) with `… N chars omitted — read_result("w") for the full text` |
+| `read_result(agent, part?)` | everyone | a worker's full result (its latest, or a `result_id`), in ~20k-char parts ("part N of M") so no client cuts it |
+| `read_message(id, part?)` | everyone | the full text of any bus message that was clipped (its id is in the "chars omitted" note) |
+| `submit_report(title, markdown)`, `read_report(id?)` | everyone / orchestrator | hand back a long report; the lead reads it page by page |
 | `plan_tasks(tasks)`, `update_task(id, state)` | orchestrator | the task plan (waits for approval when `plan_approval` is set) |
 | `pick_agent(task, candidates?)` | orchestrator | ranks installed agents by their track record in this project on that kind of task and by cost per success; suggests a model tier |
 | `get_diff(agent)`, `merge(agent)`, `sync(agent)`, `request_review(agent, reviewer?)` | orchestrator | review and land worker branches |

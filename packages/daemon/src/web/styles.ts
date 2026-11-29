@@ -441,6 +441,9 @@ button.task { width: 100%; border: 0; background: transparent; text-align: left;
 .field { width: 100%; height: 44px; padding: 0 12px; border-radius: var(--r); border: 0; background: var(--bg-sunken); box-shadow: var(--well), 0 0 0 1px var(--border-2); outline: 0; font-size: 16px; }
 .field:focus { box-shadow: var(--well), 0 0 0 1px rgba(255,123,58,.5), 0 0 0 4px rgba(255,123,58,.08); }
 .dlg .acts { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; flex-wrap: wrap; }
+.dlg.full { width: min(920px, 100%); max-height: 88vh; display: flex; flex-direction: column; }
+.dlg.full .full-b { overflow: auto; flex: 1; min-height: 0; padding-right: 4px; }
+.ho-full { display: flex; align-items: center; gap: 10px; padding: 6px 12px 10px; font-size: 12.5px; }
 .toasts { position: fixed; right: 18px; bottom: 18px; display: grid; gap: 8px; z-index: 30; pointer-events: none; }
 .toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; max-width: min(440px, calc(100vw - 36px)); padding: 10px 14px; border-radius: var(--r); font-size: 13px;
   background: var(--bg-overlay); box-shadow: var(--shadow-float); overflow-wrap: anywhere; }

@@ -40,6 +40,7 @@ export const LOCAL_COMMANDS: Record<string, string> = {
   costs: "/costs — spend per agent and vendor",
   timeline: "/timeline — the team on a timeline: turns, tools, approvals, messages, merges (alt+l)",
   talk: "/talk [agent] — conversations between agents, unanswered requests first (alt+c)",
+  result: "/result [agent] — a worker's full result (the card shows its head and tail; alt+o)",
   radar: "/radar — conflict radar: files by agent, red where worktrees collide (alt+r)",
   mem: "/mem — memory per agent: RAM, biggest processes, sleep / end / stop (alt+m)",
   takeover: "/takeover <agent> — drive a worker in its own CLI; ctrl+] hands it back (T on a card)",

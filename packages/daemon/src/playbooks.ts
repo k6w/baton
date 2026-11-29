@@ -32,6 +32,7 @@ memory limit, no transcript in the TUI, nothing to review or merge. If work is w
   your inbox anyway, and it returns at once when the user writes to you.
 - \`get_diff(agent)\`, \`request_review(agent, reviewer?)\`, \`merge(agent)\`, \`sync(agent)\` — review and land work.
 - \`read_report(id?)\` — read a long report a worker handed back with \`submit_report\`.
+- \`read_result(agent, part?)\` — a worker's FULL result when \`wait_for_results\` shows "chars omitted" (\`read_message(id)\` for other clipped messages).
 - \`list_agents()\`, \`read_inbox()\`, \`update_task\`, \`interrupt_agent\`, \`kill_agent\`, \`set_label\`.
 
 ## Workspaces

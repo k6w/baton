@@ -200,6 +200,11 @@ export function startControlServer(
       const r = await rt.registry.modelInfo(rt.config.agents[p.adapter]?.adapter ?? p.adapter)
       return r.details.length ? r : { models: r.models }
     },
+    "bus.full": (p) => {
+      const r = rt.fullText(p)
+      if (!r) throw new Error(`no stored text for ${p.resultId ?? p.messageId ?? "that message"}`)
+      return r
+    },
     "bus.send": (p) => ({ messageId: rt.send({ from: p.from ?? "user", to: p.to, body: p.body, kind: p.kind, delivery: p.delivery }) }),
     "permission.respond": async (p, conn) => {
       await rt.resolvePermission(p.agentId, p.requestId, p.optionId, "user", conn.user)

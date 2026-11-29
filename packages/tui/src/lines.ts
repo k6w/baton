@@ -463,6 +463,20 @@ export function renderItem(it: FeedItem, ctx: RenderCtx, out: Line[], nextTs?: n
       const headW = head.reduce((n, s) => n + width(s.text), 0)
       const body = wrap(it.body.split("\n")[0] ?? "", Math.max(8, w - headW))
       out.push({ segs: [...head, { text: body[0] ?? "", fg: t.textMuted }] })
+      // the bus clipped it: say so, and how to open the whole text
+      if (it.omitted)
+        out.push({
+          segs: [
+            { text: "  ", fg: t.textMuted },
+            {
+              text: clip(
+                `… ${it.omitted.toLocaleString("en-US")} chars clipped — ${it.resultId ? `/result ${from.name} (alt+o)` : "ctrl+p › Open full message"} opens the full text`,
+                w - 2,
+              ),
+              fg: t.textSubtle,
+            },
+          ],
+        })
       return
     }
     case "question": {

@@ -5,6 +5,7 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+<<<<<<< ours
 **Agent self-test**
 - `baton selftest [agent…]` shows which agent integrations still work after a CLI update: detect, a free
   session start, and with `--real` a small real task under a cost cap. It remembers the last good version
@@ -20,6 +21,10 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 - `baton team export <name> [-o file]` writes a saved team as one portable JSON file (its roles, skills
   as pinned git sources or embedded text, and agent profiles, with env values, keys and tokens redacted);
   `baton team import <file>` shows what it adds, asks, and installs the skills the same locked, trusted way.
+=======
+**Full results, never clipped away**
+- Every worker result (and every bus message too long for `bus.max_body`) is stored whole under `.baton/full/<run>/`. A clipped result keeps its head and tail and says how much was cut: `… 12,340 chars omitted — read_result("claude-5") for the full text`. New bus tools: `read_result(agent, part?)` and `read_message(id, part?)` return the full text in ~20k-char parts ("part N of M"). In the TUI, `/result [agent]` (alt+o, or the palette) opens a result in full. In the web view, clipped cards get **Open full result**. New control method: `bus.full`.
+>>>>>>> theirs
 
 **House rules**
 - `[rules]` in `.baton/config.toml`: a formatter, checks, commit-message regexes (`commit_forbid`,

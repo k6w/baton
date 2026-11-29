@@ -92,6 +92,7 @@ The `?` overlay lists your current bindings and flags any conflicts.
 | `talk.open` (conversations between agents) | `alt+c` (`/talk [agent]`); `b` on a card opens that agent's | global, grid |
 | `radar.open` (conflict radar) | `alt+r` (`/radar`) | global |
 | `mem.open` (memory per agent) | `alt+m` (`/mem`) | global |
+| `result.open` (a worker's full result: the focused one's, else the newest) | `alt+o` (`/result [agent]`) | global |
 | `pane.takeover` (take the wheel of the focused worker) | `shift+t` (`/takeover <agent>`) | grid |
 | `digest.open` (while you were away, last 30 min) | (unbound; `/away [minutes]`) | global |
 

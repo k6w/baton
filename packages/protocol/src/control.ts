@@ -157,6 +157,10 @@ export interface BusMessageView {
   delivered?: boolean
   /** The message this one answers, when the sender said so. */
   replyTo?: string
+  /** A worker result's stored full text (`bus.full`). */
+  resultId?: string
+  /** Characters cut out of `body`: `bus.full` returns the whole text. */
+  omitted?: number
 }
 
 export interface Snapshot {
@@ -375,6 +379,8 @@ export interface ControlMethods {
   "workspace.merge": { params: { agentId: string }; result: { status: string; files: string[]; detail?: string } }
   "workspace.sync": { params: { agentId: string }; result: { clean: boolean; conflicts: string[] } }
   "workspace.diff": { params: { agentId: string; paths?: string[] }; result: { patch: string } }
+  /** The full text of a bus message the bus clipped (a long result, a long message). */
+  "bus.full": { params: { messageId?: string; resultId?: string }; result: { text: string; resultId?: string; omitted?: number } }
   /**
    * Reject one hunk of a worker's changes: reverse-apply it in the worker's worktree. `file` and
    * `hunkIndex` address it in the `workspace.diff` patch; `expect` (the hunk's body lines as shown)

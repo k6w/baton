@@ -158,12 +158,68 @@ export class CdpConnection {
     })
   }
 
+  /** Close the socket; pending commands fail now (not when their timeouts run out). Idempotent. */
   close() {
-    this.closed = true
+    if (!this.closed) this.onClose()
+    this.listeners.clear()
     try {
       this.ws.close()
     } catch {}
   }
+}
+
+/** Resolve after `ms` (false) or when `p` settles first (true): never waits longer than `ms`. */
+export async function within(p: Promise<unknown>, ms: number): Promise<boolean> {
+  let t: ReturnType<typeof setTimeout> | undefined
+  const timer = new Promise<false>((r) => {
+    t = setTimeout(() => r(false), ms)
+  })
+  try {
+    return await Promise.race([
+      p.then(
+        () => true,
+        () => true,
+      ),
+      timer,
+    ])
+  } finally {
+    clearTimeout(t)
+  }
+}
+
+/**
+ * Signal a process and, on POSIX, its whole process group (it was started as a group leader), so
+ * helpers it spawned (renderers, crash handlers, a shell's children) go too.
+ */
+export function signalTree(proc: { pid: number; kill(sig?: number | NodeJS.Signals): void }, sig: NodeJS.Signals, group: boolean): void {
+  if (group && process.platform !== "win32") {
+    try {
+      process.kill(-proc.pid, sig)
+    } catch {}
+  }
+  try {
+    proc.kill(sig)
+  } catch {}
+}
+
+/**
+ * Stop a process for sure, in bounded time: SIGTERM, then SIGKILL if it is still there after
+ * `graceMs`. Resolves whether it exited (false only if even SIGKILL didn't take within `graceMs`).
+ */
+export async function stopProcess(
+  proc: { pid: number; exited: Promise<unknown>; kill(sig?: number | NodeJS.Signals): void },
+  opts: { graceMs?: number; group?: boolean } = {},
+): Promise<boolean> {
+  const grace = opts.graceMs ?? 2000
+  const group = opts.group ?? false
+  signalTree(proc, "SIGTERM", group)
+  if (await within(proc.exited, grace)) {
+    // the leader is gone; make sure nothing in its group lingers
+    if (group) signalTree(proc, "SIGKILL", group)
+    return true
+  }
+  signalTree(proc, "SIGKILL", group)
+  return within(proc.exited, grace)
 }
 
 /** A headless browser process with its CDP connection. */
@@ -204,36 +260,48 @@ export async function launchBrowser(exe: string, opts: { timeoutMs?: number } = 
       "--disable-default-apps",
       "--mute-audio",
       "--hide-scrollbars",
+      // macOS: never touch the real keychain (a locked or prompting keychain stalls the browser on CI)
+      "--use-mock-keychain",
+      "--password-store=basic",
+      "--disable-breakpad",
+      "--noerrdialogs",
       ...noSandboxArgs(),
       "about:blank",
     ],
-    { stdin: "ignore", stdout: "ignore", stderr: "pipe", windowsHide: true },
+    // POSIX: its own process group, so closing it takes every helper process with it
+    { stdin: "ignore", stdout: "ignore", stderr: "pipe", windowsHide: true, detached: process.platform !== "win32" },
   )
-  const cleanup = async () => {
-    try {
-      proc.kill()
-    } catch {}
-    await Promise.race([proc.exited, Bun.sleep(5000)])
-    for (let i = 0; i < 5; i++) {
-      try {
-        rmSync(profile, { recursive: true, force: true })
-        break
-      } catch {
-        await Bun.sleep(200)
+  const reader = proc.stderr.getReader()
+  let cleaning: Promise<void> | undefined
+  // bounded whatever the browser does: SIGTERM, SIGKILL after 2 s, stop reading its stderr, drop the profile
+  const cleanup = () =>
+    (cleaning ??= (async () => {
+      await stopProcess(proc, { graceMs: 2000, group: process.platform !== "win32" })
+      void reader.cancel().catch(() => {})
+      for (let i = 0; i < 5; i++) {
+        try {
+          rmSync(profile, { recursive: true, force: true })
+          break
+        } catch {
+          await Bun.sleep(200)
+        }
       }
-    }
-  }
+    })())
   try {
-    const wsUrl = await readDevtoolsUrl(proc.stderr, opts.timeoutMs ?? 20_000)
+    const wsUrl = await readDevtoolsUrl(reader, opts.timeoutMs ?? 20_000)
     const cdp = await CdpConnection.connect(wsUrl)
+    let closing: Promise<void> | undefined
     return {
       exe,
       cdp,
       pid: proc.pid,
-      async close() {
-        await cdp.send("Browser.close", {}, undefined, 3000).catch(() => {})
-        cdp.close()
-        await cleanup()
+      close() {
+        closing ??= (async () => {
+          if (!cdp.closed) await cdp.send("Browser.close", {}, undefined, 2000).catch(() => {})
+          cdp.close()
+          await cleanup()
+        })()
+        return closing
       },
     }
   } catch (e) {
@@ -242,8 +310,7 @@ export async function launchBrowser(exe: string, opts: { timeoutMs?: number } = 
   }
 }
 
-async function readDevtoolsUrl(stderr: ReadableStream<Uint8Array>, timeoutMs: number): Promise<string> {
-  const reader = stderr.getReader()
+async function readDevtoolsUrl(reader: { read(): Promise<{ done: boolean; value?: Uint8Array }> }, timeoutMs: number): Promise<string> {
   const dec = new TextDecoder()
   let buf = ""
   const deadline = Date.now() + timeoutMs
@@ -264,6 +331,5 @@ async function readDevtoolsUrl(stderr: ReadableStream<Uint8Array>, timeoutMs: nu
       }
     }
   } catch {}
-  reader.releaseLock()
   throw new Error(`the browser did not start${buf.trim() ? `: ${buf.trim().split("\n").slice(-3).join(" ")}` : ""}`)
 }

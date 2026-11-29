@@ -9,7 +9,12 @@ import { outputPath, urlRefusal } from "./sandbox.ts"
 import { frameHtml, TermSession } from "./term.ts"
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "baton-screen-")))
-afterAll(() => rmSync(root, { recursive: true, force: true }))
+// Windows may still hold a just-closed program's files for a moment: retry, and never fail the run over a temp dir
+afterAll(() => {
+  try {
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  } catch {}
+})
 
 const PNG = [0x89, 0x50, 0x4e, 0x47]
 const isPng = (p: string) => existsSync(p) && [...readFileSync(p).subarray(0, 4)].every((b, i) => b === PNG[i])

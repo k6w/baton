@@ -31,6 +31,8 @@ export class BrowserPage {
   private viewport = DEFAULT_VIEWPORT
   /** Requests the sandbox blocked since the last open (shown to the agent). */
   blocked: string[] = []
+  /** Set by close(): a launch still in flight is closed when it lands, never kept. */
+  private disposed = false
 
   constructor(private sb: BrowserSandbox) {}
 
@@ -54,8 +56,32 @@ export class BrowserPage {
       throw new Error(
         "no Chromium-family browser found (Edge, Chrome, Chromium or playwright's). Install one, or set [screen] browser / BATON_BROWSER to its executable",
       )
-    this.browser = await launchBrowser(exe)
-    const cdp = this.browser.cdp
+    // a half-set-up browser (its connection dropped) is closed before a new one starts
+    if (this.browser) {
+      const old = this.browser
+      this.browser = undefined
+      this.sessionId = undefined
+      await old.close()
+    }
+    const launched = await launchBrowser(exe)
+    if (this.disposed) {
+      await launched.close()
+      throw new Error("the browser was closed")
+    }
+    this.browser = launched
+    try {
+      await this.attach(launched.cdp)
+    } catch (e) {
+      if (this.browser === launched) {
+        this.browser = undefined
+        this.sessionId = undefined
+      }
+      await launched.close()
+      throw e
+    }
+  }
+
+  private async attach(cdp: CdpConnection): Promise<void> {
     const { targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", { url: "about:blank" })
     const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true })
     this.sessionId = sessionId
@@ -198,6 +224,7 @@ export class BrowserPage {
   }
 
   async close(): Promise<void> {
+    this.disposed = true
     const b = this.browser
     this.browser = undefined
     this.sessionId = undefined

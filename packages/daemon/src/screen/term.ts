@@ -2,6 +2,7 @@
  * An off-screen terminal: a program in its own pseudo-terminal (ConPTY on Windows), its output fed
  * through a VT emulator. Keys go only to that pseudo-terminal; nothing ever reaches a real window.
  */
+import { signalTree, stopProcess } from "./cdp.ts"
 import { type Cell, encodeKeys, VtScreen } from "./vt.ts"
 
 export interface TermOptions {
@@ -14,7 +15,7 @@ export interface TermOptions {
 
 type PtyChild = {
   terminal?: { write(d: string | Uint8Array): number; resize(c: number, r: number): void; close(): void }
-  kill(signal?: string | number): void
+  kill(signal?: number | NodeJS.Signals): void
   exited: Promise<number>
   pid: number
 }
@@ -105,23 +106,34 @@ export class TermSession {
     return opts.waitFor ? this.screen.text().includes(opts.waitFor) : true
   }
 
+  /** Kill now, without waiting (the program's whole pseudo-terminal session on POSIX). */
   kill() {
-    try {
-      this.child.kill()
-    } catch {}
-    setTimeout(() => {
-      try {
-        this.child.terminal?.close()
-      } catch {}
-    }, 200)
+    signalTree(this.child, "SIGKILL", true)
+    this.closeTerminal()
   }
 
-  async close(): Promise<void> {
-    this.kill()
-    await Promise.race([this.child.exited, Bun.sleep(3000)])
+  private terminalClosed = false
+  private closeTerminal() {
+    if (this.terminalClosed) return
+    this.terminalClosed = true
     try {
       this.child.terminal?.close()
     } catch {}
+  }
+
+  private closing?: Promise<void>
+  /**
+   * Stop the program and close its pseudo-terminal, in bounded time (idempotent): SIGTERM to its
+   * session, SIGKILL after a grace period, and the terminal is closed only once it is gone (or given up on).
+   */
+  close(): Promise<void> {
+    this.closing ??= (async () => {
+      // the program is the session leader of its pseudo-terminal: signal the whole group (shell + children)
+      if (this.running) await stopProcess(this.child, { graceMs: 1500, group: true })
+      else signalTree(this.child, "SIGKILL", true)
+      this.closeTerminal()
+    })()
+    return this.closing
   }
 }
 

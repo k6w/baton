@@ -49,6 +49,45 @@ sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` for it (its updater opens a console wind
 `.exe` behind an npm `.cmd` shim when it can find one, and moves a stream-json CLI's system prompt into the first
 message when the command line can't carry it.
 
+### Checking your agents
+
+Agent CLIs update often, and an update can change the output Baton reads. `baton selftest` tells you which
+integrations still work:
+
+```sh
+baton selftest                 # every installed agent, free
+baton selftest claude codex    # just these
+baton selftest --real          # also a small real task (spends tokens, asks first)
+baton selftest --json          # the report as JSON, for scripts
+```
+
+For each agent it checks:
+
+| Column | What it checks |
+|---|---|
+| detect | The CLI is installed, its version, and whether it's signed in. |
+| contract | A session starts in a throwaway git repo and stays up. No prompt is sent, so it costs nothing. Simulated agents (`mock`) also run a whole turn for free, checked against the event contract. |
+| real | Only with `--real`. The agent creates `hello.txt` containing `hi` and runs a command that lists it. The file must exist and the edit must come with a diff. The turn's events are also checked against the event contract: turn started and completed, busy then ready, tool calls with titles, a diff for the edit, and usage. |
+
+`--real` prints an estimate and the cost cap before it starts, and asks unless you pass `--yes`. The cap is
+$0.25 per agent (`--cap 0.10` changes it). A turn that goes over the cap, or doesn't finish within four
+minutes, is stopped. Agents on a subscription spend from its quota instead. Agents that aren't signed in are
+skipped, and Baton never signs you in or out.
+
+Baton remembers the last version that passed each agent (in `selftest.json` in the state directory). When a
+check fails after an update, the notes say `broke since <version>`. `baton selftest` exits with code 1 when
+an agent is broken. The generic `acp`, `a2a` and `exec` adapters only run what your config points them at,
+so they're tested only when you name them. `[agents.<id>]` entries named after their adapter (for example
+`[agents.claude] command = "…"`) are used.
+
+In the app, `/selftest [agent…]` runs the same checks in the background and posts the table as a note. A
+broken agent turns it into an error note, which sends a desktop notification (the `error` notification
+kind). To check every morning:
+
+```text
+/schedule "every day 9:00" /selftest
+```
+
 ### What each adapter maps
 
 All adapters emit the same events:

@@ -47,6 +47,7 @@ The exit code is `0` when the run finished cleanly and `1` when it failed or tim
 |---|---|
 | `baton doctor` | Check everything: your terminal, every agent (installed? signed in?), your config, the daemon. Start here when something's off. |
 | `baton agents` | List the agent tools Baton found, with versions and sign-in status. |
+| `baton selftest [agent…]` | Check which agent integrations still work, for example after a CLI update. It's free by default: each session starts and no prompt is sent. `--real` adds a small real task (it prints an estimate and the cap first, `--cap <usd>` sets the cap), and `--json` prints the report. Failures say `broke since <version>` ([checking your agents](agents.md#checking-your-agents)). |
 | `baton login [agent]` | Run an agent's own sign-in (`baton login claude`, `baton login codex`, …). Without a name, it shows who needs one. Baton never sees your credentials. |
 
 ## Roles, skills and notes
@@ -137,6 +138,7 @@ Type `/` in the message box for the full list, with completion. A few that have 
 | `/ask-all [--agents a,b] [--fresh n] <question>` | Ask every live worker the same read-only question; the answers come back side by side ([running a team](orchestration.md#poll-the-team)). |
 | `/schedule "<when>" <command>` · `list` · `cancel <id>` | Run a command later or on repeat: `"every weekday 9:00"`, `every 30m`, `"in 20m"` or a cron line ([schedules](orchestration.md#scheduled-and-chained-runs)). |
 | `/after <agent> <command>` | Run a command once that agent next reports. |
+| `/selftest [agent…] [--real]` | Run `baton selftest` in the background. The table arrives as a note, and a broken agent sends a desktop notification. `/schedule "every day 9:00" /selftest` checks every morning. |
 | `/team save <name>` · `/team <name> [task]` | Save the running workers as a team, or start a saved one. |
 | `/doctor` · `/init` | The `baton doctor` checks in a modal (Enter on a problem runs or copies its fix); project setup, shown as a diff to keep or discard. |
 | `/vim` · `/verbose` · `/todos` | Vim modes in the message box; the verbose transcript (<kbd>ctrl</kbd>+<kbd>o</kbd>); every agent's todo list (<kbd>alt</kbd>+<kbd>t</kbd>). |

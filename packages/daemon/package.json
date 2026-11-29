@@ -22,7 +22,8 @@
     "qrcode-generator": "1.4.4",
     "zod": "4.6.5",
     "@batonsh/adapter-native": "workspace:*",
-    "@batonsh/adapter-a2a": "workspace:*"
+    "@batonsh/adapter-a2a": "workspace:*",
+    "@batonsh/adapter-testkit": "workspace:*"
   },
   "devDependencies": {
     "@batonsh/sdk": "workspace:*"

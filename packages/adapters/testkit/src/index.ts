@@ -112,6 +112,47 @@ export async function startHarness(adapter: AgentAdapter, cfg: Partial<SessionCo
   return h
 }
 
+/** What `checkEventContract` found: failures break the contract, warnings are worth a look. */
+export interface ContractResult {
+  failures: string[]
+  warnings: string[]
+}
+
+/**
+ * The event contract every adapter's turn must keep, checked over the events it emitted: a turn
+ * starts and completes, the agent goes busy and back to ready, tool calls carry a title, an edit
+ * comes with a diff and usage is reported. Shared by the live contract suite and `baton selftest`.
+ */
+export function checkEventContract(events: readonly AgentEvent[], want: { tool?: boolean; edit?: boolean; usage?: boolean } = {}): ContractResult {
+  const failures: string[] = []
+  const warnings: string[] = []
+  const of = <T extends EventType>(type: T) => events.filter((e) => e.type === type) as Extract<AgentEvent, { type: T }>[]
+  if (!of("turn.started").length) failures.push("no turn.started")
+  if (!of("turn.completed").length)
+    failures.push(of("turn.interrupted").length ? "the turn was interrupted, never completed" : "no turn.completed (the turn never finished)")
+  const statuses = of("agent.status").map((e) => e.data.status)
+  const busyAt = statuses.indexOf("busy")
+  if (busyAt < 0) warnings.push("never reported status busy")
+  else if (!statuses.slice(busyAt + 1).includes("ready")) warnings.push("didn't go back to ready after the turn")
+  if (statuses.includes("error")) failures.push("reported status error")
+  const fatal = of("error").find((e) => e.data.fatal)
+  if (fatal) failures.push(`fatal error: ${fatal.data.message.split("\n")[0]}`)
+  const calls = of("tool.call")
+  if (want.tool || want.edit) {
+    if (!calls.length) failures.push("no tool.call")
+    else if (!calls.some((c) => c.data.title.trim())) failures.push("tool calls have no title")
+  }
+  if (want.edit) {
+    const diffs = of("tool.update")
+      .flatMap((e) => e.data.content ?? [])
+      .filter((c) => c.type === "diff")
+    if (!diffs.length) failures.push("an edit came without a diff")
+    if (!calls.some((c) => c.data.kind === "edit")) warnings.push("no tool call of kind edit")
+  }
+  if (want.usage && !of("usage.updated").length) warnings.push("no usage.updated")
+  return { failures, warnings }
+}
+
 export const LIVE = process.env.BATON_LIVE === "1"
 
 /**
@@ -167,11 +208,7 @@ export function contractSuite(
           t.expect(content).toContain("the quick brown fox")
           const edits = h.ofType("tool.call").filter((e) => e.data.kind === "edit")
           t.expect(edits.length).toBeGreaterThan(0)
-          const diffs = h
-            .ofType("tool.update")
-            .flatMap((e) => e.data.content ?? [])
-            .filter((c) => c.type === "diff")
-          t.expect(diffs.length).toBeGreaterThan(0)
+          t.expect(checkEventContract(h.events, { edit: true }).failures).toEqual([])
         } finally {
           await h.close()
         }

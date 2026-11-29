@@ -574,6 +574,8 @@ export function notableEvent(e: BatonEvent, run: RunState, me?: string): { text:
       return { text: `Budget exceeded (${e.data.scope}) — interrupted`, level: "error" }
     case "error":
       return e.data.fatal ? { text: `${name}: ${e.data.message}`, level: "error" } : undefined
+    case "orch.note":
+      return e.data.level === "error" ? { text: e.data.text.split("\n")[0] ?? "", level: "error" } : undefined
     case "log":
       return e.data.level === "warn" && /^(config|plugin)\b/.test(e.data.message) ? { text: e.data.message, level: "warn" } : undefined
     case "agent.exited":

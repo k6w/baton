@@ -73,6 +73,7 @@ export const REMOTE_COMMANDS: Record<string, string> = {
   label: "/label <agent> <text>",
   rename: "/rename <agent> <new-name>",
   agents: "/agents — installed adapters + auth",
+  selftest: "/selftest [agent…] [--real] — which agent integrations still work (free; table as a note)",
   merge: "/merge <agent|all> — land worktree changes",
   sync: "/sync <agent>",
   undo: "/undo [agent] — undo the last merge",

@@ -12,7 +12,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -31,8 +31,8 @@ jobs:
       - run: bunx tsc -p tsconfig.json --noEmit
       - run: bunx biome check .
       - run: bun run test:ci
-        # a full run takes ~1 minute; anything longer is a hang, not a slow test
-        timeout-minutes: 8
+        # ~1550 tests: 3-7 minutes on the hosted runners (Windows slowest); test:ci reruns failures alone on top
+        timeout-minutes: 15
       - run: bun packages/daemon/scripts/check-inproc.ts
         timeout-minutes: 2
       - run: bun scripts/build.ts

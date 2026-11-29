@@ -286,3 +286,15 @@ export function expandPastes(text: string, pastes: { n: number; text: string }[]
     return p ? p.text : whole
   })
 }
+
+/**
+ * Which tab of the phone's tab bar is lit for a route: an agent's page sits under Agents, a
+ * diff review under Changes, and Activity (and the open run sheet) under Run, which holds them.
+ */
+export function tabFor(route: string, menu: boolean): string {
+  if (menu) return "run"
+  if (route === "agent") return "agents"
+  if (route === "diff") return "changes"
+  if (route === "activity") return "run"
+  return route
+}

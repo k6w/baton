@@ -4,10 +4,12 @@
  * The web view's behaviour. Plain DOM, no framework: a render function builds HTML strings,
  * and a keyed patch only replaces what changed, so live updates (a few a second) never reset
  * scrolling, text selection or what you've expanded.
- * `lib` brings the pure helpers from ./compose.ts: fuzzyMatch, highlight and the paste chips.
+ * `lib` brings the pure helpers from ./compose.ts: fuzzyMatch, highlight, the paste chips and tabFor.
  */
 export function webClient(mdToHtml, lib) {
   const doc = document
+  /** Baton's mark, as the page drew it in the sidebar (the gate screens replace the page). */
+  const MARK = doc.querySelector(".mark")?.innerHTML || ""
   const $ = (id) => doc.getElementById(id)
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c])
   const icon = (name, cls) => `<svg class="i${cls ? ` ${cls}` : ""}"><use href="#i-${name}"/></svg>`
@@ -99,7 +101,7 @@ export function webClient(mdToHtml, lib) {
     )
 
   function gate(title, body) {
-    doc.body.innerHTML = `<div class="gate"><div class="card"><div class="mark">b</div><h3 style="margin:0 0 6px">${title}</h3><p class="dim" style="margin:0">${body}</p></div></div>`
+    doc.body.innerHTML = `<div class="gate"><div class="card"><div class="mark">${MARK}</div><h3 style="margin:0 0 6px">${title}</h3><p class="dim" style="margin:0">${body}</p></div></div>`
   }
 
   // ── state ──
@@ -170,9 +172,23 @@ export function webClient(mdToHtml, lib) {
     const k = Object.keys(COLORS).find((c) => String(adapter || "").indexOf(c) === 0)
     return COLORS[k] || "#8fa3bf"
   }
-  const face = (a, lead) => {
-    const n = lead ? "L" : (a?.name ? a.name[0] : "?").toUpperCase()
-    return `<span class="face" style="background:${lead ? "linear-gradient(180deg,#ff9a5c,#ff6f2a)" : color(a?.adapter)}">${esc(n)}</span>`
+  /** Two letters per adapter (simulated agents take their persona from their name, like claude-1). */
+  const ABBR = { claude: "Cl", codex: "Cx", gemini: "Ge", opencode: "Oc", cursor: "Cu", copilot: "Co", goose: "Go", qwen: "Qw", amp: "Am", kimi: "Ki" }
+  const kindOf = (a) => {
+    const src = a?.adapter === "mock" ? a?.name : a?.adapter
+    return Object.keys(ABBR).find((c) => String(src || "").indexOf(c) === 0) || ""
+  }
+  /**
+   * An agent's mark: its adapter's two letters in the adapter's colour (the lead gets the baton),
+   * with its live status as a dot on the corner. It always sits next to the agent's name.
+   */
+  const face = (a, lead, size) => {
+    const isLead = lead || a?.lead
+    const k = kindOf(a)
+    const st = a?.question ? "q" : a?.status || ""
+    const inner = isLead ? MARK : esc(k ? ABBR[k] : (a?.name || "?").slice(0, 2))
+    const tip = isLead ? "lead" : [a?.adapter, a?.model].filter(Boolean).join(" · ")
+    return `<span class="am${isLead ? " lead" : ""}${size ? ` ${size}` : ""}" style="--c:${isLead ? "var(--accent)" : color(k || a?.adapter)}" title="${esc(tip)}" aria-hidden="true">${inner}${st ? `<i class="led ${esc(st)}"></i>` : ""}</span>`
   }
 
   // ── time ──
@@ -213,17 +229,6 @@ export function webClient(mdToHtml, lib) {
     if (!e || e.ms == null) return ""
     const m = Math.round(Math.max(0, e.ms - (now() - (S.view?.now ?? now()))) / 60000)
     return m < 1 ? "<1m" : m < 60 ? `~${m}m` : `~${Math.floor(m / 60)}h ${m % 60}m`
-  }
-  /** Spend rate and projected total (against the budget when there is one), for the run summaries. */
-  function forecastKv(v) {
-    const f = v.forecast
-    if (!f) return ""
-    return (
-      (f.spendPerHour > 0 ? `<dt>Spend rate</dt><dd>${money(f.spendPerHour)}/h</dd>` : "") +
-      (f.projectedUsd > v.totals.costUsd
-        ? `<dt>Projected</dt><dd${f.budgetProjected > 1 ? ' class="minus"' : ""}>${money(f.projectedUsd)}${f.budgetUsd ? ` of ${money(f.budgetUsd)}` : ""}</dd>`
-        : "")
-    )
   }
 
   // ── routes: #/inbox · #/lead · #/agents · #/agent/<id> · #/activity · #/changes ──
@@ -361,10 +366,23 @@ export function webClient(mdToHtml, lib) {
     el._h = it.h
     return el
   }
-  function patch(box, items) {
+  const calm = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  /** Watching through a read-only share link (the page marks it on <html>). */
+  const watching = () => doc.documentElement.classList.contains("ro")
+  /**
+   * Keyed patch. With `anim`, rows that are new to this list come in with a short stagger
+   * (`.enter`, timed by --i), and cards that go away fade out before their gap closes
+   * (`.leaving`). Rows that only changed are swapped in place, never re-animated.
+   */
+  function patch(box, items, anim) {
     const old = new Map()
-    for (let c = box.firstElementChild; c; c = c.nextElementSibling) old.set(c.getAttribute("data-k"), c)
+    for (let c = box.firstElementChild; c; c = c.nextElementSibling) if (!c.classList.contains("leaving")) old.set(c.getAttribute("data-k"), c)
+    const skip = (el) => {
+      while (el?.classList.contains("leaving")) el = el.nextElementSibling
+      return el
+    }
     let prev = null
+    let fresh = 0
     for (let i = 0; i < items.length; i++) {
       const it = items[i]
       let el = old.get(it.k)
@@ -376,14 +394,40 @@ export function webClient(mdToHtml, lib) {
           el.replaceWith(n)
           el = n
         }
-      } else el = make(it)
-      const want = prev ? prev.nextElementSibling : box.firstElementChild
+      } else {
+        el = make(it)
+        if (anim) enter(el, fresh++)
+      }
+      const want = skip(prev ? prev.nextElementSibling : box.firstElementChild)
       if (el !== want) box.insertBefore(el, want)
       prev = el
     }
     old.forEach((el) => {
-      el.remove()
+      if (anim && el.matches(".card") && !calm()) leave(el)
+      else el.remove()
     })
+  }
+  /** A new row: rise and fade in, a beat after the one before it (the first five, then together). */
+  function enter(el, n) {
+    el.classList.add("enter")
+    el.style.setProperty("--i", String(Math.min(n, 5)))
+    setTimeout(() => {
+      el.classList.remove("enter")
+      el.style.removeProperty("--i")
+    }, 700)
+  }
+  /** A row that went away: it fades where it is while the space it took closes. */
+  function leave(el) {
+    el.removeAttribute("data-k")
+    el.style.height = `${el.offsetHeight}px`
+    el.classList.add("leaving")
+    void el.offsetHeight
+    el.style.height = "0px"
+    el.style.marginTop = "0px"
+    el.style.marginBottom = "0px"
+    el.style.paddingTop = "0px"
+    el.style.paddingBottom = "0px"
+    setTimeout(() => el.remove(), 420)
   }
 
   // ── what's what ──
@@ -413,12 +457,12 @@ export function webClient(mdToHtml, lib) {
   }
 
   // ── conversation ──
-  const TK = { read: "read", edit: "edit", delete: "delete", move: "edit", search: "search", execute: "run", think: "think", fetch: "fetch", other: "tool" }
+  const TK = { read: "read", edit: "edit", delete: "delete", move: "edit", search: "search", execute: "term", think: "think", fetch: "fetch", other: "tool" }
   function toolIcon(t) {
     if (t.coord)
       return t.verb === "Message" ? "msg" : t.verb === "Wait for results" || t.verb === "Check inbox" ? "wait" : t.verb === "Merge" ? "merge" : "agents"
     const byVerb = {
-      Run: "run",
+      Run: "term",
       Read: "read",
       Edit: "edit",
       Write: "write",
@@ -432,13 +476,14 @@ export function webClient(mdToHtml, lib) {
     return byVerb[t.verb] || TK[t.tk] || "tool"
   }
   const unesc = (s) => s.replace(/&(amp|lt|gt|quot|#39);/g, (_m, e) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[e])
+  /** Markdown, with each code block under a header: its language and a Copy button. */
   function md(text) {
-    return mdToHtml(text)
-      .replace(
-        /<pre data-lang="([\w+#.-]+)"><code>([\s\S]*?)<\/code>/g,
-        (_m, lang, body) => `<pre data-lang="${lang}"><code>${lib.highlight(unesc(body), lang)}</code>`,
-      )
-      .replace(/<\/code><\/pre>/g, `</code><button class="btn sm icon copy" data-copy-pre title="Copy" type="button">${icon("copy", "xs")}</button></pre>`)
+    return mdToHtml(text).replace(
+      /<pre(?: data-lang="([^"]*)")?><code>([\s\S]*?)<\/code><\/pre>/g,
+      (_m, lang, body) =>
+        `<div class="code"><div class="code-h"><span>${lang || "text"}</span><button class="btn sm ghost copy" data-copy-pre type="button" aria-label="Copy code">${icon("copy", "xs")}Copy</button></div>` +
+        `<pre${lang ? ` data-lang="${lang}"` : ""}><code>${lang ? lib.highlight(unesc(body), unesc(lang)) : body}</code></pre></div>`,
+    )
   }
   function isOpen(key, dflt) {
     if (S.open.has(key)) return true
@@ -575,6 +620,8 @@ export function webClient(mdToHtml, lib) {
   function handoff(it, to) {
     const h = it.h
     const kinds = { result: "Result", message: "Message", chat: "Message", request: "Request", reply: "Reply", system: "Baton" }
+    // results and requests carry work; messages, chat and Baton's own notes are the run's background
+    const quiet = h.kind !== "result" && h.kind !== "request"
     let chips = ""
     if (h.outcome)
       chips += `<span class="chip ${h.outcome === "ok" ? "ok" : h.outcome === "failed" ? "err" : "warn"}">${h.outcome === "ok" ? `${icon("ok", "xs")} Done` : h.outcome === "failed" ? `${icon("x", "xs")} Failed` : "Interrupted"}</span>`
@@ -584,7 +631,15 @@ export function webClient(mdToHtml, lib) {
     if (h.unmerged) chips += `<span class="chip acc">${icon("merge", "xs")} to merge</span>`
     const key = `h:${it.id}`
     const long = h.text.length > 1400 || h.text.split("\n").length > 22
-    const open = isOpen(key)
+    const open = isOpen(key, quiet && S.verbose)
+    // chat between agents and Baton's notes: one muted line (who, to whom, how it starts) that opens in place
+    if (quiet && !open && !it.full)
+      return (
+        `<div class="ho quiet line ${esc(h.kind)}"><button type="button" class="ho-line" data-toggle="${esc(key)}" aria-expanded="false" title="Show the whole message">` +
+        icon(h.kind === "system" ? "info" : "msg", "xs") +
+        `<b>${esc(h.from)}</b>${to ? `<span class="arrow">→</span><b>${esc(to)}</b>` : ""}` +
+        `<span class="pv">${esc(h.text.replace(/\s+/g, " ").slice(0, 220))}</span>${stamp(it.ts)}</button></div>`
+      )
     const checks = (h.rules && !h.rules.ok ? [{ command: "house rules", ok: false, detail: h.rules.detail }] : [])
       .concat(h.checks || [])
       .map(
@@ -602,6 +657,7 @@ export function webClient(mdToHtml, lib) {
       .join("")
     return (
       '<div class="ho ' +
+      (quiet ? "quiet " : "") +
       esc(h.kind) +
       " " +
       esc(h.outcome || "") +
@@ -617,6 +673,9 @@ export function webClient(mdToHtml, lib) {
       '<span class="chips">' +
       chips +
       stamp(it.ts) +
+      (quiet && !it.full
+        ? `<button class="btn sm ghost icon fold" type="button" data-toggle="${esc(key)}" aria-expanded="true" aria-label="Fold to one line">${icon("chev", "xs chev")}</button>`
+        : "") +
       "</span></div>" +
       (h.text
         ? `<div class="ho-b"><div class="msg md${long && !open ? " clamp" : ""}">${md(h.text)}</div>${long ? `<button class="btn sm ghost more" type="button" data-toggle="${esc(key)}" aria-expanded="${open}">${open ? "Show less" : "Show all"}</button>` : ""}</div>`
@@ -641,7 +700,7 @@ export function webClient(mdToHtml, lib) {
           `<div class="msg md full-b">${md(r.text)}</div>` +
           '<div class="acts"><button class="btn ghost" type="button" data-full-copy>Copy</button><button class="btn pri" type="button" data-x>Close</button></div></div></div>'
         const shut = () => {
-          layer.innerHTML = ""
+          closeLayer()
           doc.removeEventListener("keydown", onKey)
         }
         const onKey = (e) => {
@@ -723,7 +782,7 @@ export function webClient(mdToHtml, lib) {
       } else if (it.k === "question") {
         const open = it.open && S.view.attention.some((a) => a.requestId === it.id)
         h = open
-          ? `<div class="qhead">${icon("alert", "sm")}<b>${esc(owner?.lead ? "The lead" : owner?.name || "The agent")} asks you</b></div>${questionCard(it.id, owner?.id, it.questions, owner?.name)}`
+          ? `<div class="qhead">${icon("ask", "sm")}<b>${esc(owner?.lead ? "The lead" : owner?.name || "The agent")} asks you</b></div>${questionCard(it.id, owner?.id, it.questions, owner?.name)}`
           : questionDone(it)
         head = true
       } else if (it.k === "error") h = `<div class="alert err">${icon("alert", "sm")}<div>${esc(it.text)}</div></div>`
@@ -888,6 +947,7 @@ export function webClient(mdToHtml, lib) {
 
   // ── views ──
   /** An empty view: what belongs here, and the one thing you can do about it. */
+  const SKEL_CARD = '<div class="sk"><i class="w1"></i><i class="w2"></i><i class="w4"></i><i class="w3"></i></div>'
   const EMPTY = (ic, title, body, action) => [
     {
       k: "empty",
@@ -964,6 +1024,32 @@ export function webClient(mdToHtml, lib) {
     store.set("dismissed", Array.from(S.dismissed).slice(-500))
     render()
   }
+  /** What each kind of inbox item asks of you, said after the agent's name. */
+  const ASKS = {
+    question: "is asking you",
+    approval: "needs your approval",
+    plan: "proposes a plan",
+    ready: "is ready to merge",
+    failed: "failed",
+    conflict: "has a conflict",
+    merge: "couldn't merge",
+    budget: "hit the budget",
+    stalled: "looks stalled",
+    looping: "seems to be looping",
+    scope: "went out of scope",
+    learn: "noticed a correction",
+    spec: "proposes a spec to build to",
+  }
+  /** An inbox card's header: who (mark with live status, name), what they want, the kind and when. */
+  function cardHead(a, mark) {
+    const ag = a.agentId ? agentById(a.agentId) : a.kind === "plan" || a.kind === "spec" ? S.view.lead : null
+    const who = ag ? (ag.lead ? "The lead" : ag.name) : a.agent || "Baton"
+    return (
+      `<div class="ih">${ag ? face(ag, ag.lead) : `<span class="am sys" aria-hidden="true">${mark || icon("alert", "xs")}</span>`}` +
+      `<span class="iw"><b>${esc(who)}</b> <span>${esc(ASKS[a.kind] || KIND[a.kind] || a.kind)}</span></span>` +
+      `<span class="ik k-${esc(a.kind)}">${a.kind === "question" ? icon("ask", "xs") : mark || ""}${esc(a.toolKind || KIND[a.kind] || a.kind)}</span>${stamp(a.ts)}</div>`
+    )
+  }
   const RED = {
     red: ["ok", "Red ✓ — the tests fail before any work"],
     passed: ["err", "The tests already PASS — they test nothing new"],
@@ -971,7 +1057,7 @@ export function webClient(mdToHtml, lib) {
     skipped: ["", "Red run skipped"],
   }
   /** Spec-first: SPEC.md rendered, the test files (collapsible, highlighted), the red run, one decision. */
-  function specCardHtml(sp, i, sel) {
+  function specCardHtml(sp, i, sel, item) {
     const r = sp.red ? RED[sp.red.status] || RED.skipped : null
     const red = r
       ? `<div class="spec-red"><span class="led ${r[0]}"></span><b>${esc(r[1])}</b>${sp.red.note && sp.red.status !== "red" ? ` <span class="muted">${esc(sp.red.note)}</span>` : ""}` +
@@ -993,8 +1079,8 @@ export function webClient(mdToHtml, lib) {
       })
       .join("")
     return (
-      `<article class="card spec${sel ? " sel" : ""}" aria-label="Spec proposed"><div class="card-k k-spec"><span class="led warn"></span>Spec<span class="ago">lead</span></div>` +
-      "<h3>The lead proposes a spec and its acceptance tests</h3>" +
+      `<article class="card spec${sel ? " sel" : ""}" data-kind="spec" aria-label="Spec proposed">${cardHead(item || { kind: "spec" }, icon("plan", "xs"))}` +
+      "<h3>A spec and its acceptance tests</h3>" +
       red +
       `<div class="spec-cmd">Acceptance <code>${esc(sp.command)}</code></div>` +
       `<div class="msg md spec-md">${md(sp.markdown)}</div>` +
@@ -1018,16 +1104,14 @@ export function webClient(mdToHtml, lib) {
       )
     const firstApproval = items.findIndex((x) => x.a.kind === "approval")
     const problems = items.filter((x) => DISMISSABLE[x.a.kind])
-    const head =
-      `<div class="h2"><h2>${plural(items.length, "item")}</h2><span class="line"></span>` +
+    // the header already says how many need you: a row here only when there's something to do with them
+    const tools =
       (problems.length > 1 ? `<button class="btn sm ghost" type="button" data-dismiss-all>Dismiss ${plural(problems.length, "problem")}</button>` : "") +
-      restore +
-      "</div>"
-    const learned = '<div class="acts"><button class="btn sm ghost" type="button" data-learned>Learned from your corrections…</button></div>'
-    return [
-      { k: "h", h: head },
-      { k: "learned", h: learned },
-    ].concat(
+      restore
+    // corrections Baton can learn from are a click away; the count is in the header already
+    const learned = '<button class="btn sm ghost" type="button" data-learned>Learned from your corrections…</button>'
+    const head = [{ k: "h", h: `<div class="h2 tools-row">${tools}${learned}</div>` }]
+    return head.concat(
       items.map((x, n) => {
         const a = x.a
         const i = x.i
@@ -1037,12 +1121,11 @@ export function webClient(mdToHtml, lib) {
           return {
             k: `a:${a.requestId}`,
             h:
-              `<article class="card q${n === 0 ? " sel" : ""}" aria-label="Question from ${esc(a.agent || "an agent")}"><div class="card-k k-question"><span class="led q"></span>Question` +
-              `<span class="ago">${a.agent ? `${esc(a.agent)} · ` : ""}${stamp(a.ts)}</span></div>` +
-              `<h3>${esc(a.agent || "An agent")} asks you</h3>${questionCard(a.requestId, a.agentId, a.questions, a.agent)}</article>`,
+              `<article class="card q${n === 0 ? " sel" : ""}" data-kind="question" aria-label="Question from ${esc(a.agent || "an agent")}">${cardHead(a)}` +
+              `${questionCard(a.requestId, a.agentId, a.questions, a.agent)}</article>`,
           }
         }
-        if (a.kind === "spec" && S.view.spec && S.view.spec.status === "proposed") return { k: "a:spec", h: specCardHtml(S.view.spec, i, n === 0) }
+        if (a.kind === "spec" && S.view.spec && S.view.spec.status === "proposed") return { k: "a:spec", h: specCardHtml(S.view.spec, i, n === 0, a) }
         if (a.kind === "leftovers" && a.batchId) return { k: `lo:${a.batchId}`, h: leftoverCard(a, i, n === 0) }
         if (a.kind === "approval") {
           const always = (a.options || []).filter((o) => o.kind === "allow_always")
@@ -1060,8 +1143,7 @@ export function webClient(mdToHtml, lib) {
           return {
             k: `a:${a.requestId}:${text.length}`,
             h:
-              `<article class="card learn${n === 0 ? " sel" : ""}" aria-label="Turn this into a rule: ${esc(text)}"><div class="card-k k-learn"><span class="led"></span>Learn from this` +
-              `<span class="ago">${a.agent ? `${esc(a.agent)} · ` : ""}${stamp(a.ts)}</span></div>` +
+              `<article class="card learn${n === 0 ? " sel" : ""}" data-kind="learn" aria-label="Turn this into a rule: ${esc(text)}">${cardHead(a, icon("plan", "xs"))}` +
               `<h3>Turn this into a rule?</h3><div class="well"><b>${esc(text)}</b></div>` +
               `<p class="dim">${esc(src.context || src.kind || "")}: “${esc(src.quote || "")}”${a.learn.by ? ` · reworded by ${esc(a.learn.by)}` : ""}</p>` +
               '<div class="acts">' +
@@ -1085,24 +1167,15 @@ export function webClient(mdToHtml, lib) {
           a.kind === "plan" && S.view.tasks.length
             ? `<div class="well">${S.view.tasks.map((t, k) => `${k + 1}. ${esc(t.title)}${t.owner ? `  → ${esc(t.owner)}` : ""}`).join("\n")}</div>`
             : ""
-        const led =
-          a.kind === "ready"
-            ? "ok"
-            : a.kind === "plan"
-              ? ""
-              : DISMISSABLE[a.kind] && a.kind !== "failed" && a.kind !== "merge" && a.kind !== "conflict"
-                ? "warn"
-                : a.kind === "approval"
-                  ? "warn"
-                  : "err"
+        // each kind has its own mark, in its colour (the card-k class): what it is before you read it
+        const KICON = { approval: "check", plan: "plan", ready: "merge", stalled: "wait", looping: "activity", budget: "bolt" }
+        const mark = icon(KICON[a.kind] || "alert", "xs")
         // approvals read "claude-1: Bash(…)": the agent is shown next to the time already
         const title = a.kind === "approval" ? a.title.replace(/^[^:]+:\s*/, "") : a.title
         return {
           k: `a:${a.requestId || (a.kind === "plan" ? "plan" : dkey(a))}`,
           h:
-            `<article class="card${n === firstApproval ? " sel" : ""}" aria-label="${esc(KIND[a.kind] || a.kind)}: ${esc(title)}"><div class="card-k k-${esc(a.kind)}"><span class="led ${led}"></span>${esc(KIND[a.kind] || a.kind)}` +
-            (a.toolKind ? ` <span class="chip">${esc(a.toolKind)}</span>` : "") +
-            `<span class="ago">${a.agent ? `${esc(a.agent)} · ` : ""}${stamp(a.ts)}</span></div><h3>${esc(title)}</h3>` +
+            `<article class="card${n === 0 ? " sel" : ""}" data-kind="${esc(a.kind)}" aria-label="${esc(KIND[a.kind] || a.kind)}: ${esc(title)}">${cardHead(a, mark)}<h3>${esc(title)}</h3>` +
             (a.detail ? `<div class="well">${esc(a.detail)}</div>` : "") +
             tasks +
             (acts ? `<div class="acts">${acts}</div>` : "") +
@@ -1130,7 +1203,7 @@ export function webClient(mdToHtml, lib) {
     const hint = queued ? `Sent when ${esc(reader)} finishes this turn` : `${esc(reader)} reads it at its next step`
     return (
       `<div class="prompt pending" data-mode="${queued ? "queue" : "steer"}">` +
-      `<div class="ph"><b>${esc(who)}</b>${to}<span class="pstate">${queued ? icon("wait", "xs") : icon("send", "xs")}${label}</span></div>` +
+      `<div class="ph"><b>${esc(who)}</b>${to}<span class="pstate">${queued ? icon("wait", "xs") : icon("steer", "xs")}${label}</span></div>` +
       `<div class="pt">${esc(p.text)}</div>` +
       `<div class="pa"><span class="hint">${hint}</span>` +
       (p.held
@@ -1379,7 +1452,7 @@ export function webClient(mdToHtml, lib) {
         ? `<div class="ac-top">${face(a)}<b>${esc(a.name)}</b><span class="st">${state}${review}</span></div>`
         : `<div class="card-k">${icon("changes", "sm")} ${esc(ws.mode === "worktree" ? "worktree" : "shared")} ${state}${review}</div>`) +
       '<div class="ac-meta">' +
-      (ws.branch ? `${icon("changes", "xs")}<span title="${esc(ws.branch)}">${esc(ws.branch)}</span> · ` : "") +
+      (ws.branch ? `${icon("branch", "xs")}<span title="${esc(ws.branch)}">${esc(ws.branch)}</span> · ` : "") +
       plural(ws.files.length, "file") +
       ' · <span class="plus">+' +
       ws.added +
@@ -1501,8 +1574,26 @@ export function webClient(mdToHtml, lib) {
           `<button class="btn sm pri" type="button" data-rvsend="${esc(id)}"${pending ? "" : " disabled"}>Send to ${esc(a.name)}</button></div>`,
       },
     ]
+    // a share link watches the run but can't read file contents: say so instead of an error
+    if (st.patch == null && st.err && watching())
+      return out.concat(
+        EMPTY(
+          "changes",
+          "Diffs aren't part of this link",
+          `A read-only link shows what ${esc(a.name)} is doing, not its files. Whoever shared it can review the diff.`,
+          `<button class="btn" type="button" data-go="changes">${icon("changes", "sm")} Back to changes</button>`,
+        ),
+      )
     if (st.err) out.push({ k: "rv-e", h: `<div class="alert err">${icon("alert", "sm")}<div>${esc(st.err)}</div></div>` })
-    if (st.patch == null) return out.concat([{ k: "rv-l", h: '<div class="dim">Loading the diff…</div>' }])
+    // still loading (an error leaves the alert above instead of a skeleton that never resolves)
+    if (st.patch == null && st.err) return out
+    if (st.patch == null)
+      return out.concat([
+        {
+          k: "rv-l",
+          h: '<div class="card rv-file" aria-busy="true"><div class="diff-h"><span class="path">Loading the diff…</span></div><div class="skel lines" style="padding:12px 14px"><i class="w3"></i><i class="w4"></i><i class="w2"></i><i class="w5"></i><i class="w4"></i><i class="w1"></i></div></div>',
+        },
+      ])
     if (!st.lines.length && !st.comments.length) return out.concat([{ k: "rv-0", h: `<div class="dim">${esc(a.name)} has no unmerged changes.</div>` }])
     if (st.truncated) out.push({ k: "rv-tr", h: '<div class="dim">The diff is long: showing its first part.</div>' })
     const placed = new Set()
@@ -1612,58 +1703,61 @@ export function webClient(mdToHtml, lib) {
     }
   })
 
-  // ── inspector ──
+  // ── inspector: a summary of the run, or of the agent you're reading ──
+  /** One section of the inspector: a small heading, then its body. */
+  const sect = (title, body, cls) => `<section class="insp-s${cls ? ` ${cls}` : ""}"><h4>${title}</h4>${body}</section>`
+  /** An agent as one row: mark, name, what it's doing; its context window on the right. */
+  function agentRow(x) {
+    const line = x.question
+      ? "waiting for your answer"
+      : x.status === "busy"
+        ? x.activity || "working"
+        : x.status === "awaiting_approval"
+          ? "needs your approval"
+          : statusText(x)
+    return (
+      `<button type="button" class="arow" data-agent="${esc(x.id)}">${face(x, x.lead)}<span class="ar-t"><b>${esc(x.lead ? "Lead" : x.name)}</b><small>${esc(line)}</small></span>` +
+      (x.context != null ? contextGauge(x.context, true) : `<span class="num faint">${money(x.cost || 0)}</span>`) +
+      "</button>"
+    )
+  }
   function inspector() {
     const r = S.route
     const a = r.name === "agent" ? agentById(r.id) : r.name === "lead" ? S.view.lead : null
     if (a) return agentDetails(a)
     const v = S.view
-    const t = v.totals
-    const live = agentsAll().filter((x) => x.status !== "exited").length
+    const all = agentsAll()
+    const by = (f) => all.filter(f).length
+    const states = [
+      [by((x) => x.status === "busy" || x.status === "starting"), "working"],
+      [by((x) => x.question || x.status === "awaiting_approval"), "waiting for you"],
+      [by((x) => x.status === "ready" || x.status === "sleeping"), "idle"],
+      [by((x) => x.status === "error"), "failed"],
+    ].filter((x) => x[0])
+    const done = v.tasks.filter((t) => t.state === "completed").length
+    const plan = v.tasks.length
+      ? `<div class="big"><b class="num">${done}<small>/${v.tasks.length}</small></b><span>tasks done${v.plan ? ` · plan ${esc(v.plan.status)}` : ""}</span></div>${meter(done / v.tasks.length)}`
+      : ""
+    const tw = withChanges()
     return (
-      '<div class="insp-s"><h4>' +
-      icon("activity", "xs") +
-      ' This run</h4><dl class="kv num"><dt>Agents running</dt><dd>' +
-      live +
-      "</dd><dt>Cost</dt><dd>" +
-      money(t.costUsd) +
-      "</dd>" +
-      forecastKv(v) +
-      "<dt>Tokens</dt><dd>" +
-      count(t.input + t.output) +
-      "</dd><dt>Tool calls</dt><dd>" +
-      count(t.toolCalls) +
-      '</dd><dt>Lines</dt><dd><span class="plus">+' +
-      count(t.added) +
-      '</span> <span class="minus">−' +
-      count(t.removed) +
-      "</span></dd><dt>Autonomy</dt><dd>" +
-      esc(v.autonomy) +
-      "</dd></dl></div>" +
-      (v.tasks.length ? `<div class="insp-s"><h4>${icon("plan", "xs")} Plan</h4><div class="tasks">${v.tasks.map(taskRow).join("")}</div></div>` : "") +
-      (withChanges().length
-        ? '<div class="insp-s"><h4>' +
-          icon("changes", "xs") +
-          " To merge</h4>" +
-          withChanges()
-            .map(
-              (x) =>
-                '<button type="button" class="task" data-agent="' +
-                esc(x.id) +
-                '"><span class="led ' +
-                esc(x.status) +
-                '" style="margin-top:6px"></span><div class="tb2">' +
-                esc(x.name) +
-                '<small class="num">' +
-                plural(x.workspace.files.length, "file") +
-                " · +" +
-                x.workspace.added +
-                " −" +
-                x.workspace.removed +
-                "</small></div></button>",
-            )
-            .join("") +
-          "</div>"
+      sect(
+        "This run",
+        plan +
+          `<p class="states">${states.map((x) => `<span><b class="num">${x[0]}</b> ${x[1]}</span>`).join("") || "No agents yet"}</p>` +
+          (v.tasks.length ? `<div class="tasks">${v.tasks.map(taskRow).join("")}</div>` : ""),
+      ) +
+      sect("Cost so far", spendBlock(v.totals, v.forecast), "spend-s") +
+      (all.length ? sect(`Agents <span class="num faint">${all.length}</span>`, `<div class="arows">${all.map(agentRow).join("")}</div>`) : "") +
+      (tw.length
+        ? sect(
+            "To merge",
+            tw
+              .map(
+                (x) =>
+                  `<button type="button" class="arow" data-agent="${esc(x.id)}">${face(x)}<span class="ar-t"><b>${esc(x.name)}</b><small class="num">${plural(x.workspace.files.length, "file")}</small></span><span class="num"><span class="plus">+${x.workspace.added}</span> <span class="minus">−${x.workspace.removed}</span></span></button>`,
+              )
+              .join(""),
+          )
         : "") +
       memorySection()
     )
@@ -1735,40 +1829,43 @@ export function webClient(mdToHtml, lib) {
   }
   setInterval(pollMemory, 10_000)
   setTimeout(pollMemory, 1500)
+  /** The agent you're reading: what it's doing, how far along, what it costs and what it touched. */
   function agentDetails(a) {
     const row = (k, v) => (v == null || v === "" ? "" : `<dt>${k}</dt><dd title="${esc(v)}">${esc(v)}</dd>`)
+    const live = a.status === "busy" || a.status === "starting"
+    const ws = a.workspace
+    const ctx =
+      a.context != null
+        ? (() => {
+            const pc = Math.round(a.context * 100)
+            return `<div class="ctxbar${pc >= 90 ? " err" : pc >= 75 ? " warn" : ""}"><div class="cb-h"><span>Context window</span><b class="num">${pc}%</b></div><div class="meter" role="meter" aria-label="Context window" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pc}"><i style="width:${pc}%"></i></div></div>`
+          })()
+        : ""
     return (
-      '<div class="insp-s"><h4><span class="led ' +
-      esc(a.status) +
-      '"></span> ' +
-      esc(statusText(a)) +
-      (a.turnStartedAt && a.status === "busy" ? ` · ${since(a.turnStartedAt)}` : "") +
-      "</h4>" +
-      (a.detail ? `<div class="dim" style="font-size:12.5px;margin-bottom:12px;overflow-wrap:anywhere">${esc(a.detail)}</div>` : "") +
-      '<dl class="kv num">' +
-      row("Agent", a.adapter) +
-      row("Model", a.model) +
-      row("Role", a.role) +
-      row("Task", a.label && a.label !== a.name && a.label !== "orchestrator" ? a.label : "") +
-      row("Approval", a.approval) +
-      row("Access", a.access) +
-      (a.startedAt && a.status !== "exited" ? `<dt>Running for</dt><dd>${since(a.startedAt)}</dd>` : "") +
-      row("Tool calls", count(a.toolCalls)) +
-      row("Tokens", a.tokens ? count(a.tokens) : "") +
-      row("Cost", a.cost ? money(a.cost) : "") +
-      (a.context != null ? `<dt>Context</dt><dd>${contextGauge(a.context, true)}</dd>` : "") +
-      "</dl>" +
+      `<section class="insp-s who-s"><div class="ah">${face(a, a.lead, "lg")}<div><b>${esc(a.lead ? "Lead" : a.name)}</b><small>${esc([a.adapter, a.model].filter(Boolean).join(" · "))}</small></div></div>` +
+      `<p class="now${live ? " live" : ""}">${live ? '<span class="spin"></span>' : `<span class="led ${esc(a.question ? "q" : a.status)}"></span>`}<span>${esc(a.question ? "Waiting for your answer" : live ? a.activity || "Working" : statusText(a))}</span>${a.turnStartedAt && live ? since(a.turnStartedAt, "faint num") : ""}</p>` +
+      (a.detail ? `<p class="dim det">${esc(a.detail)}</p>` : "") +
       (a.progress != null ? meter(a.progress) : "") +
+      `<div class="stat3"><div><b class="num">${money(a.cost || 0)}</b><span>cost</span></div><div><b class="num">${a.tokens ? count(a.tokens) : "—"}</b><span>tokens</span></div><div><b class="num">${count(a.toolCalls)}</b><span>tool calls</span></div></div>` +
+      ctx +
       '<div class="acts">' +
       (a.status === "busy" || a.status === "awaiting_approval"
         ? `<button class="btn sm" type="button" data-int="${esc(a.id)}">${icon("stop", "xs")} Interrupt ${a.lead ? "lead" : esc(a.name)}</button>`
         : "") +
-      (a.lead || a.status === "exited" ? "" : `<button class="btn sm bad" type="button" data-kill="${esc(a.id)}">Stop ${esc(a.name)}</button>`) +
-      "</div></div>" +
-      (a.todos?.length ? `<div class="insp-s">${todoList(a.todos, `todo-i:${a.id}`)}</div>` : "") +
-      (a.workspace && (a.workspace.files.length || a.workspace.mode === "worktree")
-        ? `<div class="insp-s"><h4>${icon("changes", "xs")} Changes</h4>${workspaceBlock(a, false)}</div>`
-        : "")
+      (a.lead || a.status === "exited" ? "" : `<button class="btn sm ghost bad" type="button" data-kill="${esc(a.id)}">Stop ${esc(a.name)}</button>`) +
+      "</div></section>" +
+      (a.todos?.length ? `<section class="insp-s">${todoList(a.todos, `todo-i:${a.id}`)}</section>` : "") +
+      (ws && (ws.files.length || ws.mode === "worktree") ? sect(`${icon("changes", "xs")} Files touched`, workspaceBlock(a, false)) : "") +
+      sect(
+        "Details",
+        '<dl class="kv num">' +
+          row("Role", a.role) +
+          row("Task", a.label && a.label !== a.name && a.label !== "orchestrator" ? a.label : "") +
+          row("Approval", a.approval) +
+          row("Access", a.access) +
+          (a.startedAt && a.status !== "exited" ? `<dt>Running for</dt><dd>${since(a.startedAt)}</dd>` : "") +
+          "</dl>",
+      )
     )
   }
 
@@ -1792,7 +1889,7 @@ export function webClient(mdToHtml, lib) {
     $("conn").title = S.conn === "live" ? "Connected to Baton" : connWord
     setHTML(
       $("proj"),
-      `<div class="pn">${esc(v.project || "project")}</div>${v.title ? `<div class="pt" title="${esc(v.title)}">${esc(v.title)}</div>` : ""}<div class="pb">${icon("changes", "xs")}<span>${esc(v.branch || "no branch")}</span></div>`,
+      `<div class="pn">${esc(v.project || "project")}</div>${v.title ? `<div class="pt" title="${esc(v.title)}">${esc(v.title)}</div>` : ""}<div class="pb">${icon("branch", "xs")}<span>${esc(v.branch || "no branch")}</span></div>`,
     )
     setHTML(
       $("auto"),
@@ -1801,6 +1898,17 @@ export function webClient(mdToHtml, lib) {
           `<button type="button" role="radio" aria-checked="${v.autonomy === l[0]}" data-mode="${l[0]}" title="${esc(l[2])}" class="${v.autonomy === l[0] ? `on ${l[0]}` : ""}">${l[1]}</button>`,
       ).join(""),
     )
+    // one thumb slides to the level (a pseudo-element of the track, so it survives the redraw)
+    $("auto").style.setProperty(
+      "--auto-i",
+      String(
+        Math.max(
+          0,
+          LEVELS.findIndex((l) => l[0] === v.autonomy),
+        ),
+      ),
+    )
+    $("auto").setAttribute("data-level", v.autonomy || "normal")
     const n = needs()
     const lead = v.lead
     const nav = [
@@ -1819,60 +1927,46 @@ export function webClient(mdToHtml, lib) {
         )
         .join(""),
     )
+    // the highlight slides to the current view; on an agent's or a diff's page it rests on Agents / Changes
+    const navAt = nav.findIndex((x) => x[0] === (r === "agent" ? "agents" : r === "diff" ? "changes" : r))
+    $("nav").style.setProperty("--nav-i", String(Math.max(0, navAt)))
+    $("nav").toggleAttribute("data-none", navAt < 0 || r === "agent")
     const list = v.agents.slice().sort((x, y) => (ORDER[x.status] ?? 9) - (ORDER[y.status] ?? 9) || x.name.localeCompare(y.name))
     setHTML(
       $("agentsNav"),
       list.length
         ? list
             .map((a) => {
-              const line =
-                a.status === "busy"
-                  ? a.activity || a.detail || "working"
-                  : a.question
-                    ? "question"
-                    : a.status === "awaiting_approval"
-                      ? "needs approval"
-                      : a.detail || statusText(a)
+              const live = a.status === "busy" || a.status === "starting"
+              const line = live
+                ? a.activity || a.detail || "working"
+                : a.question
+                  ? "waiting for your answer"
+                  : a.status === "awaiting_approval"
+                    ? "needs your approval"
+                    : a.detail || statusText(a)
+              const on = S.route.name === "agent" && S.route.id === a.id
               return (
-                '<button type="button" class="agent-link' +
-                (S.route.name === "agent" && S.route.id === a.id ? ' on" aria-current="page' : "") +
-                '" title="' +
-                esc(`${a.name} · ${statusText(a)} — ${line}`) +
-                '" data-agent="' +
-                esc(a.id) +
-                '"><span class="led ' +
-                esc(a.status) +
-                '"></span><span class="al"><span class="an"><b>' +
-                esc(a.name) +
-                "</b><small>" +
-                esc(a.model || a.adapter) +
-                '</small></span><span class="ad">' +
-                esc(line) +
-                "</span></span>" +
-                (a.turnStartedAt && a.status === "busy" ? since(a.turnStartedAt, "tick num") : "") +
-                "</button>"
+                `<button type="button" class="agent-link${live ? " live" : ""}${a.question || a.status === "awaiting_approval" ? " wants" : ""}${on ? " on" : ""}"${on ? ' aria-current="page"' : ""} title="${esc(`${a.name} · ${statusText(a)} — ${line}`)}" data-agent="${esc(a.id)}">` +
+                face(a) +
+                `<span class="al"><span class="an"><b>${esc(a.name)}</b><small>${esc(a.model || a.adapter)}</small>${a.turnStartedAt && live ? since(a.turnStartedAt, "tick num") : ""}</span>` +
+                `<span class="ad">${esc(line)}</span>` +
+                (a.progress != null && live
+                  ? `<span class="ap" aria-hidden="true"><i style="width:${Math.round(Math.max(0, Math.min(1, a.progress)) * 100)}%"></i></span>`
+                  : "") +
+                "</span></button>"
               )
             })
             .join("")
         : '<div class="faint" style="padding:6px 12px;font-size:12.5px">No agents yet</div>',
     )
     const t = v.totals
+    const f = v.forecast
     setHTML(
       $("foot"),
       `<button class="vswitch" type="button" role="switch" aria-checked="${S.verbose}" data-verbose><span class="track" aria-hidden="true"><i></i></span><span>Show thoughts and full tool output</span></button>` +
-        '<dl class="runline"><dt>Cost</dt><dd>' +
-        money(t.costUsd) +
-        "</dd>" +
-        forecastKv(v) +
-        "<dt>Tokens</dt><dd>" +
-        count(t.input + t.output) +
-        "</dd><dt>Tool calls</dt><dd>" +
-        count(t.toolCalls) +
-        '</dd><dt>Lines</dt><dd><span class="plus">+' +
-        count(t.added) +
-        '</span> <span class="minus">−' +
-        count(t.removed) +
-        '</span></dd></dl><div class="viewers">' +
+        spendBlock(t, f) +
+        '<div class="viewers">' +
         '<span class="avatar" title="you">' +
         esc((S.me || "w")[0].toUpperCase()) +
         "</span>" +
@@ -1882,15 +1976,69 @@ export function webClient(mdToHtml, lib) {
           .join("") +
         "<span>" +
         esc(lib.watchersText(v.watchers || others.map((n) => ({ name: n })), S.me, 2)) +
-        '</span><button class="btn sm ghost icon" style="margin-left:auto" data-palette type="button" title="Commands (Ctrl+K)" aria-label="Open command menu">' +
+        '</span><button class="btn sm ghost icon mob-only" style="margin-left:auto" data-palette type="button" title="Commands (Ctrl+K)" aria-label="Open command menu">' +
         icon("cmd", "xs") +
         "</button></div>",
     )
   }
+  /** What the run has cost: the figure first, then its pace and where it's heading; the rest in a row. */
+  function spendBlock(t, f) {
+    const pace = [
+      f?.spendPerHour > 0 ? `${money(f.spendPerHour)}/h` : "",
+      f?.projectedUsd > t.costUsd ? `~${money(f.projectedUsd)}${f.budgetUsd ? ` of ${money(f.budgetUsd)}` : ""} by the end` : "",
+    ].filter(Boolean)
+    const budget = f?.budgetUsd ? Math.min(1, t.costUsd / f.budgetUsd) : null
+    return (
+      `<div class="spend"><div class="sp-h"><span>Spent</span><b class="num">${money(t.costUsd)}</b></div>` +
+      (pace.length ? `<div class="sp-s num${f?.budgetProjected > 1 ? " over" : ""}">${esc(pace.join(" · "))}</div>` : "") +
+      (budget != null
+        ? `<div class="meter${budget >= 1 ? " over" : ""}" role="meter" aria-label="Budget used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(budget * 100)}"><i style="width:${Math.round(budget * 100)}%"></i></div>`
+        : "") +
+      `<div class="stat3"><div><b class="num">${count(t.input + t.output)}</b><span>tokens</span></div><div><b class="num">${count(t.toolCalls)}</b><span>tool calls</span></div>` +
+      `<div><b class="num"><span class="plus">+${count(t.added)}</span> <span class="minus">−${count(t.removed)}</span></b><span>lines</span></div></div></div>`
+    )
+  }
+  /**
+   * The run header (wide screens): which run this is, its branch, what the lead is doing, and the
+   * autonomy control, above every view. The autonomy switch is one element that moves between here
+   * and the phone's run sheet, so its sliding thumb keeps working in both.
+   */
+  function runhead() {
+    const v = S.view
+    const lead = v.lead
+    const leadLine = lead
+      ? `<button type="button" class="rh-lead${lead.status === "busy" || lead.status === "starting" ? " live" : ""}" data-go="lead" title="Open the lead's conversation">${face(lead, true)}<span><b>Lead</b> ${esc(lead.question ? "waiting for your answer" : lead.status === "busy" ? lead.activity || "working" : statusText(lead))}</span>${lead.turnStartedAt && lead.status === "busy" ? since(lead.turnStartedAt, "faint num") : ""}</button>`
+      : ""
+    setHTML(
+      $("rhrun"),
+      `<span class="rh-p"><b>${esc(v.project || "project")}</b>${v.title ? `<span class="rh-t" title="${esc(v.title)}">${esc(v.title)}</span>` : ""}<span class="rh-b">${icon("branch", "xs")}${esc(v.branch || "no branch")}</span></span>${leadLine}`,
+    )
+  }
+  /** What the View menu in the run header holds: how much of each conversation to show. */
+  function viewMenu() {
+    const sw = (on, attr, label, hint) =>
+      `<button class="vswitch" type="button" role="menuitemcheckbox" aria-checked="${on}" ${attr}><span class="track" aria-hidden="true"><i></i></span><span><b>${label}</b><small>${hint}</small></span></button>`
+    setHTML(
+      $("vmenu"),
+      sw(S.verbose, "data-verbose", "Thoughts and full tool output", "every thought open, every tool call expanded") +
+        sw(S.coord, "data-coordsw", "Coordination calls", "messages, waits and merges between agents") +
+        sw(true, "data-foldall", "Fold chat to one line", "open any message to read it in full"),
+    )
+    $("vmenu").hidden = !S.viewMenu
+    doc.querySelector("[data-viewmenu]")?.setAttribute("aria-expanded", String(!!S.viewMenu))
+  }
+  /** The autonomy switch lives in the run header on wide screens, in the run sheet on phones. */
+  function placeAuto() {
+    const want = phone() ? $("autoSlot") : $("rhctl")
+    if ($("auto").parentElement !== want) want.prepend($("auto"))
+  }
+  window.matchMedia("(max-width: 820px)").addEventListener("change", () => {
+    placeAuto()
+    if (S.view) render()
+  })
   function bar() {
     const r = S.route
     const v = S.view
-    const menu = `<button class="btn ghost icon back" data-menu type="button" aria-label="Open menu" aria-expanded="${S.menu}">${icon("menu")}</button>`
     const back = (to) => `<button class="btn ghost icon back" data-go="${to}" type="button" aria-label="Back to ${to}">${icon("back")}</button>`
     // on a phone the switch lives in the menu: say so up here when it isn't the default
     const mode =
@@ -1917,19 +2065,17 @@ export function webClient(mdToHtml, lib) {
         icon(S.details ? "msg" : "info", "sm") +
         "</button>"
       return (
-        (r.name === "agent" ? back("agents") : menu) +
-        face(a, a.lead) +
+        (r.name === "agent" ? back("agents") : "") +
+        face(a, a.lead, "lg") +
         '<div class="titles"><h1><span title="' +
         esc(a.lead ? "Lead" : a.name) +
         '">' +
         esc(a.lead ? "Lead" : a.name) +
         "</span>" +
-        // the lead's header says what the conversation is about
-        (a.lead && v.title ? `<span class="desk-only" style="font-weight:400;color:var(--fg-muted)"> · ${esc(v.title)}</span>` : "") +
-        '</h1><span class="sub"><span class="led ' +
-        esc(a.status) +
-        '" style="margin-right:6px"></span>' +
-        esc(statusText(a)) +
+        // what the conversation is about: the run's title, in the run header (wide) and here on phones
+        (a.lead && v.title ? `<span class="htitle mob-only"> · ${esc(v.title)}</span>` : "") +
+        '</h1><span class="sub">' +
+        esc(a.question ? "waiting for your answer" : a.status === "busy" ? a.activity || statusText(a) : statusText(a)) +
         (a.turnStartedAt && a.status === "busy" ? ` · ${since(a.turnStartedAt)}` : "") +
         '<span class="desk-only"> · ' +
         esc([a.adapter, a.model].filter(Boolean).join(" · ")) +
@@ -1944,34 +2090,143 @@ export function webClient(mdToHtml, lib) {
       agents: ["Agents", plural(v.agents.length, "agent")],
       activity: ["Activity", "The plan and what agents tell each other"],
       changes: ["Changes", "Work waiting in worktrees"],
-      diff: ["Review", "Tap a line to comment on it"],
+      diff: ["Review", watching() ? "Their unmerged changes" : "Tap a line to comment on it"],
     }
     const t = T[r.name] || ["", ""]
-    return `${menu}<div class="titles"><h1><span>${t[0]}</span></h1><span class="sub">${esc(t[1])}</span></div><div class="acts">${lib.readOnlyBadge(v.access, Date.now() + S.skew)}${mode}<button class="btn sm ghost" data-palette type="button" aria-label="Open command menu" aria-keyshortcuts="Control+K">${icon("cmd", "xs")} <kbd>Ctrl K</kbd></button></div>`
+    return `${r.name === "diff" ? back("changes") : ""}<div class="titles"><h1><span>${t[0]}</span></h1><span class="sub">${esc(t[1])}</span></div><div class="acts">${lib.readOnlyBadge(v.access, Date.now() + S.skew)}${mode}</div>`
   }
+  /**
+   * The phone's tab bar: Inbox, Lead, Agents, Changes, and Run (the sheet with autonomy, Activity,
+   * every agent and the run's numbers). Built once and updated in place, so the sliding capsule
+   * and the badges keep their elements (and can move instead of reappearing).
+   */
+  const TABS = [
+    ["inbox", "inbox", "Inbox"],
+    ["lead", "lead", "Lead"],
+    ["agents", "agents", "Agents"],
+    ["changes", "changes", "Changes"],
+    ["run", "run", "Run"],
+  ]
   function tabbar() {
-    const r = S.route.name
-    const n = needs()
-    const c = withChanges().length
-    return [
-      ["inbox", "inbox", "Inbox", n, ""],
-      ["lead", "lead", "Lead", 0, ""],
-      ["agents", "agents", "Agents", 0, ""],
-      ["activity", "activity", "Activity", 0, ""],
-      ["changes", "changes", "Changes", c, " quiet"],
-    ]
-      .map((x) => {
-        const on = r === x[0] || (x[0] === "agents" && r === "agent") || (x[0] === "changes" && r === "diff")
-        const label = x[3] ? `${x[2]}, ${x[3]} ${x[0] === "inbox" ? "waiting" : "to merge"}` : x[2]
-        return `<button type="button" data-go="${x[0]}" class="${on ? "on" : ""}"${on ? ' aria-current="page"' : ""} aria-label="${label}">${icon(x[1])}<span>${x[2]}</span>${x[3] ? `<span class="dot num${x[4]}" aria-hidden="true">${x[3]}</span>` : ""}</button>`
-      })
-      .join("")
+    const bar = $("tabbar")
+    if (!bar.firstElementChild)
+      bar.innerHTML = TABS.map(
+        (x) =>
+          `<button type="button" ${x[0] === "run" ? 'data-menu aria-haspopup="dialog"' : `data-go="${x[0]}"`} data-tab="${x[0]}">${icon(x[1])}<span>${x[2]}</span>` +
+          (x[0] === "inbox" || x[0] === "changes" ? `<span class="dot num${x[0] === "changes" ? " quiet" : ""}" data-n="0" aria-hidden="true"></span>` : "") +
+          "</button>",
+      ).join("")
+    const cur = lib.tabFor(S.route.name, S.menu)
+    const counts = { inbox: needs(), changes: withChanges().length }
+    let at = -1
+    TABS.forEach((x, i) => {
+      const b = bar.querySelector(`[data-tab="${x[0]}"]`)
+      const on = x[0] === cur
+      if (on) at = i
+      b.classList.toggle("on", on)
+      if (x[0] === "run") b.setAttribute("aria-expanded", String(S.menu))
+      if (on && x[0] !== "run") b.setAttribute("aria-current", "page")
+      else b.removeAttribute("aria-current")
+      const n = counts[x[0]]
+      const label = n ? `${x[2]}, ${n} ${x[0] === "inbox" ? "waiting" : "to merge"}` : x[0] === "run" ? "Run: autonomy, activity, all agents" : x[2]
+      b.setAttribute("aria-label", label)
+      const dot = b.querySelector(".dot")
+      if (dot) {
+        const was = Number(dot.getAttribute("data-n"))
+        if (was !== n) {
+          dot.textContent = n ? String(n) : ""
+          dot.setAttribute("data-n", String(n))
+          if (n > was) bump(dot)
+        }
+      }
+    })
+    bar.style.setProperty("--tab-i", String(Math.max(0, at)))
+    bar.toggleAttribute("data-none", at < 0)
+  }
+  /**
+   * The run sheet (phones): the sidebar slides up over a dimmed page. Opening moves focus into it
+   * and closing hands focus back to the Run tab; tapping the dimmed page or dragging the sheet
+   * down closes it. On wider screens the sidebar is always there and this only keeps the class.
+   */
+  const phone = () => window.matchMedia("(max-width: 820px)").matches
+  function menuSheet() {
+    const app = $("app")
+    const was = app.classList.contains("menu")
+    app.classList.toggle("menu", S.menu)
+    if (was === S.menu || !phone()) return
+    const side = $("side")
+    side.setAttribute("role", S.menu ? "dialog" : "complementary")
+    if (S.menu) {
+      side.setAttribute("aria-modal", "true")
+      side.scrollTop = 0
+      setTimeout(() => side.querySelector(".brand .close")?.focus({ preventScroll: true }), 60)
+    } else {
+      side.removeAttribute("aria-modal")
+      if (side.contains(doc.activeElement)) $("tabbar").querySelector('[data-tab="run"]')?.focus({ preventScroll: true })
+    }
+  }
+  function closeMenu() {
+    if (!S.menu) return
+    S.menu = false
+    render()
+  }
+  // the dimmed page around the sheet is the sheet's own scrim (a pseudo-element of .app)
+  $("app").addEventListener("click", (e) => {
+    if (S.menu && e.target === e.currentTarget) closeMenu()
+  })
+  // drag the sheet down by its top (handle and brand row) to close it
+  ;(() => {
+    const side = $("side")
+    let y0 = -1
+    let dy = 0
+    let t0 = 0
+    side.addEventListener(
+      "touchstart",
+      (e) => {
+        if (!S.menu || !phone() || side.scrollTop > 0) return
+        const top = side.getBoundingClientRect().top
+        if (e.touches[0].clientY - top > 64) return
+        y0 = e.touches[0].clientY
+        dy = 0
+        t0 = performance.now()
+        side.classList.add("dragging")
+      },
+      { passive: true },
+    )
+    side.addEventListener(
+      "touchmove",
+      (e) => {
+        if (y0 < 0) return
+        // follows the finger 1:1 downwards; upwards it resists
+        const d = e.touches[0].clientY - y0
+        dy = d > 0 ? d : d / 6
+        side.style.translate = `0 ${dy}px`
+      },
+      { passive: true },
+    )
+    const end = () => {
+      if (y0 < 0) return
+      y0 = -1
+      side.classList.remove("dragging")
+      side.style.translate = ""
+      // far enough, or a quick flick down
+      if (dy > 90 || (dy > 24 && dy / Math.max(1, performance.now() - t0) > 0.6)) closeMenu()
+    }
+    side.addEventListener("touchend", end)
+    side.addEventListener("touchcancel", end)
+  })()
+  /** A count went up: its badge bumps once (a one-shot keyframe, restarted each time). */
+  function bump(el) {
+    el.classList.remove("bump")
+    void el.offsetWidth
+    el.classList.add("bump")
   }
 
   // ── render ──
   function render(routeChanged) {
     if (!S.view) {
-      setHTML($("content"), '<div class="empty"><div class="ei"><span class="spin"></span></div><b>Connecting to Baton…</b></div>')
+      // where the inbox will be: skeleton cards, and the words for screen readers
+      setHTML($("content"), `<div class="skel" aria-busy="true">${SKEL_CARD.repeat(3)}<span class="sr">Connecting to Baton…</span></div>`)
       return
     }
     if (!S.route.name) S.route = { name: defaultRoute(), id: "" }
@@ -1985,8 +2240,11 @@ export function webClient(mdToHtml, lib) {
     const sc = $("scroll")
     const nearBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 120
     sidebar()
+    runhead()
+    viewMenu()
+    placeAuto()
     setHTML($("bar"), bar())
-    setHTML($("tabbar"), tabbar())
+    tabbar()
     setHTML(
       $("banner"),
       (S.conn === "offline" ? '<div class="banner"><span class="spin"></span> Lost the connection to Baton — reconnecting…</div>' : "") +
@@ -2011,14 +2269,17 @@ export function webClient(mdToHtml, lib) {
     else if (r.name === "diff") items = diffView(r.id)
     else items = inboxView()
     const content = $("content")
-    if (content.getAttribute("data-route") !== r.name + r.id) {
+    const switched = content.getAttribute("data-route") !== r.name + r.id
+    if (switched) {
       content.innerHTML = ""
       content.setAttribute("data-route", r.name + r.id)
     }
     content.className = `content${a && !S.details ? " conv" : ""}`
-    patch(content, items)
+    $("app").setAttribute("data-view", a && !S.details ? "conv" : "page")
+    // a new view is just there; on a view you're watching, new rows come in one by one
+    patch(content, items, !switched)
     setHTML($("insp"), inspector())
-    $("app").classList.toggle("menu", S.menu)
+    menuSheet()
     target()
     const small = window.innerWidth < 820
     $("text").placeholder =
@@ -2056,6 +2317,7 @@ export function webClient(mdToHtml, lib) {
         b.classList.toggle("on", on)
         b.setAttribute("aria-pressed", on ? "true" : "false")
       })
+      dlv.style.setProperty("--dlv-i", String(Math.max(0, ["auto", "steer", "queue"].indexOf(S.delivery))))
     }
     setHTML(
       $("to"),
@@ -2080,13 +2342,35 @@ export function webClient(mdToHtml, lib) {
     el.className = `toast${kind ? ` ${kind}` : ""}`
     if (kind === "err") el.setAttribute("role", "alert")
     el.innerHTML = `${kind === "err" ? icon("alert", "sm") : icon("ok", "sm")}<span>${esc(text)}</span>`
-    $("toasts").appendChild(el)
-    setTimeout(
-      () => {
-        el.remove()
-      },
-      kind === "err" ? 6000 : 3200,
-    )
+    const box = $("toasts")
+    box.appendChild(el)
+    // at most three at once: the oldest makes room
+    const live = box.querySelectorAll(".toast:not(.out)")
+    if (live.length > 3) dropToast(live[0])
+    setTimeout(() => dropToast(el), kind === "err" ? 6000 : 3200)
+  }
+  /** A toast leaves faster than it came: it fades, shrinks a touch and blurs, then it's removed. */
+  function dropToast(el) {
+    if (!el.isConnected || el.classList.contains("out")) return
+    el.classList.add("out")
+    setTimeout(() => el.remove(), calm() ? 0 : 200)
+  }
+  /** Is a dialog or the command menu up (and not already on its way out)? */
+  const layerOpen = () => !!$("layer").querySelector(".scrim:not(.out)")
+  /** Close the dialog or command menu: the panel fades, then it's removed (at once from the keyboard). */
+  function closeLayer(now) {
+    const sc = $("layer").querySelector(".scrim:not(.out)")
+    if (!sc) return
+    if (now || calm()) return sc.remove()
+    sc.classList.add("out")
+    setTimeout(() => sc.remove(), 180)
+  }
+  /** Keyboard-driven changes happen at once: no sliding highlight for that frame. */
+  function instantly(fn) {
+    const root = doc.documentElement
+    root.classList.add("no-motion")
+    fn()
+    requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove("no-motion")))
   }
   function copy(text) {
     const done = () => {
@@ -2282,7 +2566,7 @@ export function webClient(mdToHtml, lib) {
       "</button></div></form></div>"
     const f = layer.querySelector("form")
     const close = () => {
-      layer.innerHTML = ""
+      closeLayer()
     }
     f.onsubmit = (e) => {
       e.preventDefault()
@@ -2382,6 +2666,20 @@ export function webClient(mdToHtml, lib) {
     )
   })
 
+  // the View menu closes on a click anywhere else, and on Escape
+  doc.addEventListener("pointerdown", (e) => {
+    if (S.viewMenu && !e.target.closest?.("#vmenu, [data-viewmenu]")) {
+      S.viewMenu = false
+      viewMenu()
+    }
+  })
+  doc.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && S.viewMenu) {
+      S.viewMenu = false
+      viewMenu()
+      doc.querySelector("[data-viewmenu]")?.focus()
+    }
+  })
   doc.addEventListener("click", (e) => {
     const t = e.target.closest("button, a, [data-agent], [data-go]")
     if (!t) return
@@ -2399,7 +2697,7 @@ export function webClient(mdToHtml, lib) {
       toast("Showing coordination calls · hide them from the command menu")
       return render()
     }
-    if (d.copyPre !== undefined) return copy(t.closest("pre").querySelector("code").textContent)
+    if (d.copyPre !== undefined) return copy(t.closest(".code").querySelector("code").textContent)
     if (d.copy) {
       const r = S.route
       const owner = r.name === "agent" ? r.id : r.name === "lead" ? S.view.lead?.id : ""
@@ -2482,6 +2780,22 @@ export function webClient(mdToHtml, lib) {
     }
     if (t.hasAttribute("data-palette")) return viewOnly ? undefined : palette()
     if (t.hasAttribute("data-learned")) return viewOnly ? undefined : learnedList()
+    if (t.hasAttribute("data-viewmenu")) {
+      S.viewMenu = !S.viewMenu
+      return viewMenu()
+    }
+    if (t.hasAttribute("data-coordsw")) {
+      S.coord = !S.coord
+      store.set("coord", S.coord)
+      return render()
+    }
+    if (t.hasAttribute("data-foldall")) {
+      // back to one line each: forget which notes were opened by hand
+      for (const k of Array.from(S.open)) if (k.indexOf("h:") === 0) S.open.delete(k)
+      store.set("open", Array.from(S.open).slice(-300))
+      S.viewMenu = false
+      return render()
+    }
     if (t.hasAttribute("data-verbose")) return setVerbose(!S.verbose)
     if (t.hasAttribute("data-dismiss-all"))
       return dismiss(
@@ -3071,7 +3385,7 @@ export function webClient(mdToHtml, lib) {
       "",
     ])
     items.push(["You", `Change your name (${S.me || "web"})`, "agents", askName, "shown to others watching"])
-    items.push(["You", "Paired devices", "link", devices, "see who can reach this run, rename or sign them out"])
+    items.push(["You", "Paired devices", "device", devices, "see who can reach this run, rename or sign them out"])
     // one heading per group, in the order groups first appear
     const groups = []
     items.forEach((x) => {
@@ -3089,7 +3403,7 @@ export function webClient(mdToHtml, lib) {
     const input = layer.querySelector("input")
     const list = layer.querySelector(".pal-l")
     const close = () => {
-      layer.innerHTML = ""
+      closeLayer()
     }
     const draw = () => {
       const q = input.value.toLowerCase().trim()
@@ -3146,12 +3460,12 @@ export function webClient(mdToHtml, lib) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault()
       if (viewOnly) return
-      if ($("layer").innerHTML) $("layer").innerHTML = ""
+      if (layerOpen()) closeLayer(true)
       else palette()
       return
     }
-    if (e.key === "Escape" && $("layer").innerHTML) {
-      $("layer").innerHTML = ""
+    if (e.key === "Escape" && layerOpen()) {
+      closeLayer(true)
       return
     }
     if (e.key === "Escape" && S.menu) {
@@ -3159,10 +3473,10 @@ export function webClient(mdToHtml, lib) {
       return render()
     }
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(doc.activeElement?.tagName)
-    if (typing || e.ctrlKey || e.metaKey || e.altKey || $("layer").innerHTML || !S.view) return
+    if (typing || e.ctrlKey || e.metaKey || e.altKey || layerOpen() || !S.view) return
     const k = e.key.toLowerCase()
     const nav = { i: "inbox", l: "lead", a: "agents", t: "activity", c: "changes" }
-    if (nav[k]) return go(nav[k])
+    if (nav[k]) return instantly(() => go(nav[k]))
     if (k === "/" || k === "m") {
       e.preventDefault()
       return text.focus()

@@ -139,6 +139,7 @@ const KIND_LABEL: Record<AttentionKind, string> = {
   conflict: "conflict",
   merge: "merge failed",
   budget: "budget",
+  leftovers: "left running",
   stalled: "stuck?",
   looping: "looping?",
   scope: "out of scope",

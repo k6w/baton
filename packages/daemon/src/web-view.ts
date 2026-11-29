@@ -444,6 +444,8 @@ export function buildView(s: RunState, opts: ViewOptions = {}) {
   return {
     v: 2,
     project: s.projectName,
+    /** What the run is about (run.title). */
+    ...(s.title ? { title: s.title } : {}),
     branch: s.branch,
     autonomy: s.autonomy,
     mode: s.mode,

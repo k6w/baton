@@ -1102,6 +1102,20 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
         }),
     )
 
+    server.registerTool(
+      "set_title",
+      {
+        description:
+          'Name this conversation once you understand the task: a short title (≤ 60 chars, e.g. "Fix the login redirect loop") shown in the history list, the header and the terminal tab. A name the user gave stays.',
+        inputSchema: { text: z.string() },
+      },
+      (a) =>
+        guard(() => {
+          const title = rt.setTitle(a.text, "lead")
+          return ok(rt.state.titleBy === "user" ? `the user named this run "${title}"; it stays` : `title: ${title}`)
+        }),
+    )
+
     // ───────────── shipping: PRs and the merge train (gh) ─────────────
     server.registerTool(
       "ship",

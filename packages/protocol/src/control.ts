@@ -193,6 +193,8 @@ export interface Snapshot {
   autonomy?: "normal" | "ask" | "auto" | "yolo"
   /** The run budget set for this run (budget.set), when one was. */
   budgetUsd?: number
+  /** What the run is about (run.title). */
+  title?: string
   orchestratorId?: string
   agents: AgentView[]
   tasks: TaskView[]
@@ -501,6 +503,8 @@ export interface ControlMethods {
         /** The name the user gave the run, if any. */
         name?: string
         pinned?: boolean
+        /** Its lead was still up when it ended (plain `baton` continues it). */
+        unfinished?: boolean
       }[]
     }
   }

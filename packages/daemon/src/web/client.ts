@@ -1729,7 +1729,7 @@ export function webClient(mdToHtml, lib) {
     $("conn").title = S.conn === "live" ? "Connected to Baton" : connWord
     setHTML(
       $("proj"),
-      `<div class="pn">${esc(v.project || "project")}</div><div class="pb">${icon("changes", "xs")}<span>${esc(v.branch || "no branch")}</span></div>`,
+      `<div class="pn">${esc(v.project || "project")}</div>${v.title ? `<div class="pt" title="${esc(v.title)}">${esc(v.title)}</div>` : ""}<div class="pb">${icon("changes", "xs")}<span>${esc(v.branch || "no branch")}</span></div>`,
     )
     setHTML(
       $("auto"),
@@ -1860,7 +1860,10 @@ export function webClient(mdToHtml, lib) {
         esc(a.lead ? "Lead" : a.name) +
         '">' +
         esc(a.lead ? "Lead" : a.name) +
-        '</span></h1><span class="sub"><span class="led ' +
+        "</span>" +
+        // the lead's header says what the conversation is about
+        (a.lead && v.title ? `<span class="desk-only" style="font-weight:400;color:var(--fg-muted)"> · ${esc(v.title)}</span>` : "") +
+        '</h1><span class="sub"><span class="led ' +
         esc(a.status) +
         '" style="margin-right:6px"></span>' +
         esc(statusText(a)) +
@@ -1911,7 +1914,7 @@ export function webClient(mdToHtml, lib) {
     if (!S.route.name) S.route = { name: defaultRoute(), id: "" }
     // the tab says when something needs you
     const n = needs()
-    doc.title = `${n ? `(${n}) ` : ""}${S.view.project ? `${S.view.project} · ` : ""}baton`
+    doc.title = `${n ? `(${n}) ` : ""}${S.view.title ? `${S.view.title} · ` : ""}${S.view.project ? `${S.view.project} · ` : ""}baton`
     if (n > S.announced) setHTML($("announce"), `${plural(n, "thing")} need${n === 1 ? "s" : ""} you`)
     S.announced = n
     let r = S.route

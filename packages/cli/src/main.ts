@@ -52,6 +52,7 @@ import {
 import { availableMemory, BATON_VERSION, CONTROL_PROTOCOL_VERSION, ControlErrorCode, REQUIRED_PARAMS } from "@batonsh/protocol"
 import { BatonClient, connect, daemonListening, discoverSocket, waitForDaemonGone } from "@batonsh/sdk"
 import { listThemes, loadTheme } from "@batonsh/themes"
+import { lastRun, runLabel, runToContinue } from "./continue.ts"
 import { memoryCheck, strayHomeBaton } from "./doctor.ts"
 import { runHeadless } from "./headless.ts"
 import { ask, detectAgents, initProject, isInitialized } from "./init.ts"
@@ -260,7 +261,20 @@ async function cmdStart(args: Args) {
   await applyAutonomyFlag(client, args.flags)
   // --continue: the last run · --resume <run>: that one · --resume alone: pick from the list
   // (after an upgrade restart, the run that was just stopped)
-  const resume = args.flags.continue || (upgraded && args.flags.resume === undefined) ? "last" : args.flags.resume
+  let resume = args.flags.continue || (upgraded && args.flags.resume === undefined) ? "last" : args.flags.resume
+  const task = args._.slice(0).join(" ").trim()
+  // re-launched by an update restart (see startTui): say so once (that daemon resumes its run itself)
+  const updated = process.env.BATON_UPDATE_NOTICE
+  delete process.env.BATON_UPDATE_NOTICE
+  let notice = updated
+  // plain `baton`: a run left with its lead up continues (its lead remembers the conversation)
+  if (resume === undefined && !task && !args.flags.new && !args.flags.attach && !updated) {
+    const run = runToContinue((await client.call("runs.list", { limit: 50 })).runs)
+    if (run) {
+      resume = run.runId
+      notice = `continuing "${runLabel(run)}" · baton --new starts a fresh conversation`
+    }
+  }
   let runError: unknown
   let resumed: Promise<unknown> = Promise.resolve()
   if (typeof resume === "string") {
@@ -268,12 +282,8 @@ async function cmdStart(args: Args) {
     // agents come back while the screen is up (each shows up as it starts)
     resumed = client.call("run.resume", { runId: run.runId }).catch((e) => (runError = e))
   }
-  const task = args._.slice(0).join(" ").trim()
   // a task goes to the resumed lead, not to a fresh one started for it meanwhile
   if (task) void resumed.then(() => client.submit(task).catch((e) => (runError = e)))
-  // re-launched by an update restart (see startTui): say so once
-  const notice = process.env.BATON_UPDATE_NOTICE
-  delete process.env.BATON_UPDATE_NOTICE
   await startTui(client, root, args.flags, { overlay: resume === true ? "history" : undefined, notice })
   if (runError) console.error(c.red(`baton: ${runError instanceof Error ? runError.message : runError}`))
   // what the daemon's daily check found (no network here)
@@ -329,7 +339,7 @@ function lockHeld(lock: string): boolean {
 async function findRun(client: BatonClient, want: string) {
   const runs = (await client.call("runs.list", { limit: 200 })).runs
   // "last": the latest run that had agents (`baton history` and the like start empty ones)
-  const run = want === "last" ? runs.find((r) => !r.current && r.agents > 0) : runs.find((r) => r.runId === want || r.runId.endsWith(want))
+  const run = want === "last" ? lastRun(runs) : runs.find((r) => r.runId === want || r.runId.endsWith(want))
   if (!run) throw new Error(want === "last" ? "no past runs to continue yet" : `no run ${want} (baton history lists them)`)
   return run
 }
@@ -1182,9 +1192,10 @@ async function cmdHistory() {
   const { runs } = await c.call("runs.list", { limit: 50 })
   for (const r of runs)
     console.log(
-      `${r.current ? c_.green("●") : " "} ${c_.dim(r.runId)}  ${new Date(r.startedAt).toLocaleString().padEnd(22)} ${String(r.agents).padStart(2)} agents  ${`+${r.added} −${r.removed}`.padEnd(12)} ${r.title}`,
+      `${r.current ? c_.green("●") : r.unfinished ? c_.yellow("◐") : " "} ${c_.dim(r.runId)}  ${new Date(r.startedAt).toLocaleString().padEnd(22)} ${String(r.agents).padStart(2)} agents  ${`+${r.added} −${r.removed}`.padEnd(12)} ${c_.bold(runLabel(r))}${r.name && r.title !== r.name ? c_.dim(`  ${r.title}`) : ""}`,
     )
   if (!runs.length) console.log(c_.dim("no runs yet"))
+  else if (runs.some((r) => r.unfinished)) console.log(c_.dim("◐ left with its lead up: `baton` continues the latest one (--new for a fresh conversation)"))
   c.close()
 }
 
@@ -1207,6 +1218,7 @@ ${b("Examples")}
   baton                                   ${d("start (or re-attach) in this project; sets it up on first run")}
   baton "add tests for src/auth.ts"       ${d("start with a task for the orchestrator")}
   baton --continue                        ${d("bring back the agents that were running when you left")}
+  baton --new                             ${d("start a fresh conversation (plain `baton` continues a run left with its lead up)")}
   baton demo                              ${d("see it work with simulated agents (no tokens)")}
   baton --yolo                            ${d("every agent acts without asking (no sandbox) — shift+tab in the app cycles")}
   baton run "update the changelog" --approve all --json   ${d("headless, for scripts/CI")}
@@ -1240,6 +1252,7 @@ ${b("Commands")}
 
 ${b("Flags")}
   -c/--continue  resume the last run's agents     --resume [run]  pick a past run to resume (or give its id)
+  --new  a fresh conversation (plain "baton" continues a run left with its lead up)
   --theme <name>  --layout <grid|list|focus|swarm|wide>  --orchestrator <adapter>  --autonomy <normal|ask|auto|yolo>  --yolo
   -y/--yes  --help  --version
 
@@ -1413,7 +1426,7 @@ async function main() {
     case "export":
       return cmdExport(sub)
     case "attach":
-      return cmdStart(sub)
+      return cmdStart({ ...sub, flags: { ...sub.flags, attach: true } })
     case "help":
       return help()
     default:

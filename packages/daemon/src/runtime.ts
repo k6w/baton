@@ -7,6 +7,7 @@
 import { totalmem as osTotalmem } from "node:os"
 import {
   type BatonConfig,
+  cleanTitle,
   EventStore,
   gitInfo,
   HOUSE_STYLE,
@@ -20,6 +21,7 @@ import {
   readSkill,
   resolveSecret,
   type Skill,
+  titleFromTask,
 } from "@batonsh/kernel"
 import {
   type AdapterCapabilities,
@@ -873,18 +875,12 @@ export class Runtime {
   private freshSession(rt: AgentRuntime, wanted: string | undefined, from: { runId: string; agentId: string }) {
     const got = rt.session?.resumeId()
     if (wanted && rt.caps.resume && got === wanted) return
-    if (rt.info.isOrchestrator) return
     rt.restoreBrief = from
-    this.emit(
-      {
-        type: "orch.note",
-        data: {
-          level: "info",
-          text: `${rt.info.name} started a fresh session (${wanted ? "its session could not be resumed" : "no session to resume"}): its next message comes with its latest checkpoint, worktree state and original task`,
-        },
-      },
-      rt.info.agentId,
-    )
+    // the lead's pane is where you'd type "continue": say plainly that this is a new conversation
+    const text = rt.info.isOrchestrator
+      ? `The lead's earlier ${rt.adapter.displayName ?? rt.info.adapter} session ${wanted ? "could not be resumed (it is gone, or the CLI started a new one)" : "had no session to resume"}: this is a new conversation. Your next message comes with a brief of the earlier one, so it can carry on from there.`
+      : `${rt.info.name} started a fresh session (${wanted ? "its session could not be resumed" : "no session to resume"}): its next message comes with its latest checkpoint, worktree state and original task`
+    this.emit({ type: "orch.note", data: { level: rt.info.isOrchestrator ? "warn" : "info", text } }, rt.info.agentId)
   }
 
   /** Resume a sleeping agent's session (once, however many callers need it). */
@@ -1330,7 +1326,7 @@ export class Runtime {
   private leadStarting?: Promise<AgentInfo>
 
   /** Start the lead, unless one is running or already starting (then that one). */
-  async spawnLead(params: SpawnParams & { resumeId?: string }): Promise<AgentRuntime> {
+  async spawnLead(params: SpawnParams & { resumeId?: string; restore?: { runId: string; agentId: string } }): Promise<AgentRuntime> {
     for (;;) {
       const existing = this.orchestrator()
       if (existing) return existing
@@ -1650,6 +1646,8 @@ export class Runtime {
     const idle = !rt.busy && !rt.finishing && !waiting
     // a steer asked of an agent that can't take one waits for its turn to end, and says so
     const mode: UserInput["mode"] = waiting ? "steer" : opts.mode === "queue" || !canSteer ? "queue" : "steer"
+    // the run is named after the first thing asked of it
+    if (!this.state.title) this.setTitle(titleFromTask(text), "auto")
     const input: UserInput = { inputId: newId("in"), text, mode, handed: false, ...(opts.who ? { author: opts.who } : {}) }
     rt.inputs.push(input)
     this.emit({ type: "input.pending", data: { inputId: input.inputId, text, mode, ...(opts.who ? { author: opts.who } : {}) } }, agentId)
@@ -2518,6 +2516,20 @@ export class Runtime {
    * until restarted (`pending`) — Baton's policy still auto-decides what they ask. Pending
    * approvals are re-decided under the new level.
    */
+  /**
+   * Set what the run is about (run.title). A name the user gave wins over the lead's and the
+   * automatic one; an automatic title never replaces another. Returns the title in effect.
+   */
+  setTitle(text: string, by: "auto" | "lead" | "resume" | "user"): string {
+    const title = cleanTitle(text)
+    const cur = this.state.titleBy
+    if (!title || title === this.state.title) return this.state.title
+    if (by === "auto" && this.state.title) return this.state.title
+    if (cur === "user" && by !== "user") return this.state.title
+    this.emit({ type: "run.title", data: { title, by } })
+    return title
+  }
+
   async setAutonomy(mode: Autonomy): Promise<{ mode: Autonomy; live: string[]; pending: string[] }> {
     const live: string[] = []
     const pending: string[] = []

@@ -25,6 +25,14 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
   for the wrong reason are flagged) and shows spec, tests and red run in one inbox card (TUI and web): approve,
   request changes, or edit `SPEC.md` in `$EDITOR`. Approved tests are committed, become every worker's acceptance
   check and are protected by `forbid_paths`; `check_spec()` reports green. See "Spec-first" in the workspace docs.
+**Resume continues the conversation; run titles**
+- Reopening Baton in a project whose last run was left with its lead up continues that run (`baton --new` for a
+  fresh one), and resuming a run now always brings the lead back with that run's own session: before, a lead
+  that was already up (a second resume, or one you had typed to) kept its conversation while the old transcript
+  was only shown above it, so "continue" landed in a new chat. A lead whose session can't be resumed says so in
+  its pane and gets a brief of the earlier conversation. Every run gets a title from its first task (the lead can
+  refine it with `set_title`), shown in the history list, the lead pane, the terminal tab, the web view,
+  `baton history` and exports.
 **Diff comments to the worker**
 - Comment on lines of a worker's diff and send them all as one steering message: in the TUI diff view
   `c` on a line or a `shift+↑/↓` range, `C` sends (with an optional overall note), `r` resolves; in the web

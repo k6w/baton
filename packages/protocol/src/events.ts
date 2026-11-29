@@ -461,6 +461,11 @@ export const EventSchemas = {
   "orch.mode": z.object({ mode: z.string() }),
   /** Run-wide autonomy level (applies to every agent, including ones already running). */
   "run.autonomy": z.object({ mode: z.enum(["normal", "ask", "auto", "yolo"]) }),
+  /**
+   * What the run is about: `auto` from the first task, `lead` refined by the lead (set_title),
+   * `resume` carried over from the run it continues, `user` a name the user gave it.
+   */
+  "run.title": z.object({ title: z.string(), by: z.enum(["auto", "lead", "resume", "user"]) }),
   /** Who is watching this run (TUIs, web views, scripts). */
   "run.presence": z.object({ viewers: z.array(z.object({ name: z.string(), via: z.string(), readOnly: z.boolean().optional() })) }),
   /** A named person sent text to an agent (shared runs): attributes that agent's next turn. */

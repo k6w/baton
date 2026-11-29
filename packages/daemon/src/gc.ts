@@ -4,8 +4,8 @@
  * content equals its recorded base — nothing uncommitted, nothing unmerged; anything else (or
  * anything that can't be checked) is kept and reported.
  */
-import { existsSync, rmdirSync } from "node:fs"
-import { dirname, join, relative, resolve } from "node:path"
+import { existsSync, realpathSync, rmdirSync } from "node:fs"
+import { basename, dirname, join, relative, resolve } from "node:path"
 import { diffStat, git, repoPrefix, snapshotTree } from "./git.ts"
 
 export interface GcItem {
@@ -54,8 +54,22 @@ interface WorktreeEntry {
   prunable: boolean
 }
 
+/** Absolute path with symlinks resolved (macOS reports /var/… as /private/var/…), case-folded on Windows. */
 const normalize = (p: string) => {
-  const r = resolve(p)
+  let r = resolve(p)
+  // a path that no longer exists: resolve its nearest existing ancestor and re-append the rest
+  const rest: string[] = []
+  for (let dir = r; ; ) {
+    try {
+      r = join(realpathSync.native(dir), ...rest.reverse())
+      break
+    } catch {
+      const parent = dirname(dir)
+      if (parent === dir) break
+      rest.push(basename(dir))
+      dir = parent
+    }
+  }
   return process.platform === "win32" ? r.toLowerCase() : r
 }
 const isUnder = (p: string, dir: string) => {

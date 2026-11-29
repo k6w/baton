@@ -76,6 +76,28 @@ With `orchestrator.plan_approval = true`, `plan_tasks` waits for you:
 - `/plan approve` lets the orchestrator dispatch.
 - `/plan reject <why>` sends your notes back so it revises the plan.
 
+## Flaky tests
+
+Under load (several workers plus a full `bun test`) tests that pass alone can time out. `bun run test:ci`
+runs the suite, reruns every failing test file alone, and labels each failure **FLAKY** (passed alone) or
+**FAILING** (failed alone too). It exits non-zero only for FAILING tests (`--strict` also fails on flaky
+ones), writes `.baton/test-report.json`, and keeps a count of flaky tests in `.baton/flaky-history.json`.
+Pass-through args go to `bun test`: `bun run test:ci packages/kernel`.
+
+Give workers the same behaviour by wrapping the acceptance check:
+
+```toml
+acceptance = "bun run test:ci"
+```
+
+For other test runners, name the command and a per-file rerun (`{file}` is replaced by the failing file):
+
+```
+bun scripts/test-flaky.ts --cmd "pytest -q" --rerun "pytest -q {file}"
+```
+
+Failures are recognised from `(fail) name` or TAP `not ok N - name` lines.
+
 ## Undo and cleanup
 
 `/undo` (or `u` in Changes) takes a merge back off the branch while it is still the tip. The undo record is

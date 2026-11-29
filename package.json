@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "bun run packages/cli/src/main.ts",
     "test": "bun test",
+    "test:ci": "bun scripts/test-flaky.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "biome check .",
     "format": "biome format --write .",

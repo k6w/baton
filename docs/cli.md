@@ -20,6 +20,7 @@ Options for `baton` and `baton demo`:
 | `--autonomy <normal\|auto\|yolo\|ask>` | Start with this autonomy level for every agent. `--yolo` is short for `--autonomy yolo`. |
 | `--theme <name>` · `--layout <grid\|list\|focus\|swarm\|wide>` | Looks for this session (saved settings are untouched). |
 | `-c`, `--continue` | Bring back the agents that were running when the last run ended. |
+| `--new` | Start a fresh conversation. Without it, plain `baton` (no task) continues the last run if its lead was still up when you left: the lead comes back with its own session, so typing "continue" continues. |
 | `--resume [run]` | The same for a given run (an id, or its end, from `baton history`); alone, it opens the list to pick from. |
 | `-y`, `--yes` | Accept setup defaults without asking. |
 
@@ -72,7 +73,7 @@ In the app: `/features [name on|off]`, `/roles`, `/skills [add <source> · confi
 
 | Command | What it does |
 |---|---|
-| `baton history` | List past runs in this project. In the app, History (<kbd>ctrl</kbd>+<kbd>r</kbd> from the grid, or `/resume`) resumes one; `/` there searches by task, run name, agent or date, `n` names a run and `P` pins it to the top. |
+| `baton history` | List past runs in this project, each with its title (or the name you gave it); ◐ marks runs left with their lead up. In the app, History (<kbd>ctrl</kbd>+<kbd>r</kbd> from the grid, or `/resume`) resumes one; `/` there searches by task, run name, agent or date, `n` names a run and `P` pins it to the top. |
 | `baton resume [run]` | Resume a run: the agents that were still running when it ended come back with their conversations. The last run by default. |
 | `baton compact` | Shrink this project's event log (`.baton/state.db`). Logs from before 0.3.7 are compacted once automatically. Stop the daemon first (`baton stop`). |
 | `baton replay [run]` | Play a run back like a video: <kbd>space</kbd> pause, <kbd>,</kbd> <kbd>.</kbd> jump between moments, <kbd>-</kbd> <kbd>+</kbd> speed. |

@@ -51,6 +51,7 @@ import { CHORD_PENDING, type KeyContext } from "./keymap.ts"
 import { applyLayoutPreset, currentPreset, cycleLayoutPreset, deleteLayoutPreset, presetNames, saveLayoutPreset } from "./layout-presets.ts"
 import { MemoryPoller, memoryInUse } from "./memory.ts"
 import { loadOnboarding, saveOnboarding } from "./onboarding.ts"
+import { tabTitle } from "./run-title.ts"
 import type { Prefs } from "./state.ts"
 import { buildSystemTheme } from "./system-theme.ts"
 
@@ -354,13 +355,13 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
     }
   }
 
-  // terminal tab title: "⚑ 2 baton · project"
+  // terminal tab title: "⚑ 2 baton · project · what the run is about"
   let lastTitle = ""
   createEffect(() => {
     ui.version()
     if (!ui.config.ui.tab_title) return
     const n = urgentCount(attentionItems(ui.run))
-    const title = `${n ? `⚑${n} ` : ""}baton · ${ui.run.projectName || "project"}`
+    const title = tabTitle({ urgent: n, projectName: ui.run.projectName, title: ui.run.title })
     if (title !== lastTitle) {
       lastTitle = title
       // must not run inside a render phase (OpenTUI session control) — defer to the next tick

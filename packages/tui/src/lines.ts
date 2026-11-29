@@ -224,7 +224,7 @@ function batonToolTitle(item: Extract<FeedItem, { kind: "tool" }>): { name: stri
   const isBaton = /^(mcp__baton__|baton[._ -])/.test(item.name) || /^baton[ .]/.test(item.title)
   if (!isBaton) return undefined
   const input = (item.input ?? {}) as Record<string, unknown>
-  const tool = /send_message|spawn_agent|wait_for_results|list_agents|read_inbox|report_progress|interrupt_agent|kill_agent|set_label/.exec(
+  const tool = /send_message|spawn_agent|wait_for_results|list_agents|read_inbox|report_progress|interrupt_agent|kill_agent|set_label|set_title/.exec(
     `${n} ${item.title}`,
   )?.[0]
   const extra: string[] = []
@@ -252,6 +252,8 @@ function batonToolTitle(item: Extract<FeedItem, { kind: "tool" }>): { name: stri
       return { name: "Kill", args: String(input.name ?? ""), extra }
     case "set_label":
       return { name: "Label", args: `${input.name ?? ""}: ${input.label ?? ""}`, extra }
+    case "set_title":
+      return { name: "Title", args: String(input.text ?? ""), extra }
     default:
       return undefined
   }

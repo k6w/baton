@@ -41,6 +41,7 @@ memory limit, no transcript in the TUI, nothing to review or merge. If work is w
 - \`list_agents()\`, \`read_inbox()\`, \`update_task\`, \`interrupt_agent\`, \`kill_agent\`, \`set_label\`.
 - \`propose_rule(text, target?)\` — when the user corrects the team, Baton offers to save it as a rule; reword it so it
   holds next time (general, the project's real names). The user confirms.
+- \`set_title(text)\` — once you understand the task, name the conversation (≤ 60 chars) so the user can find it later.
 
 ## Workspaces
 Every worker edits its **own git worktree** (a private copy of the project, including the user's uncommitted changes).

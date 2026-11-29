@@ -110,6 +110,9 @@ export class RunState {
   projectName = ""
   branch: string | undefined
   mode = "orchestrator"
+  /** What the run is about (run.title): from the first task, the lead or the user. */
+  title = ""
+  titleBy?: "auto" | "lead" | "resume" | "user"
   /** Run-wide autonomy level (normal = per-agent settings). */
   autonomy: "normal" | "ask" | "auto" | "yolo" = "normal"
   /** The run budget set for this run (`/budget`, an approved raise); undefined: the config's. */
@@ -182,6 +185,7 @@ export class RunState {
     r.branch = s.branch
     r.mode = s.mode
     if (s.budgetUsd) r.budgetUsd = s.budgetUsd
+    if (s.title) r.title = s.title
     r.orchestratorId = s.orchestratorId
     for (const a of s.agents) r.agents.set(a.agentId, { ...a })
     for (const t of s.tasks) r.tasks.set(t.taskId, { ...t })
@@ -277,6 +281,10 @@ export class RunState {
         break
       case "budget.set":
         this.budgetUsd = e.data.runUsd
+        break
+      case "run.title":
+        this.title = e.data.title
+        this.titleBy = e.data.by
         break
       case "run.presence":
         this.viewers = e.data.viewers
@@ -816,6 +824,7 @@ export class RunState {
       mode: this.mode,
       autonomy: this.autonomy,
       ...(this.budgetUsd ? { budgetUsd: this.budgetUsd } : {}),
+      ...(this.title ? { title: this.title } : {}),
       orchestratorId: this.orchestratorId,
       agents: [...this.agents.values()],
       tasks: [...this.tasks.values()],

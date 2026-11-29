@@ -4,10 +4,10 @@
  * still hold unmerged work.
  */
 import { existsSync } from "node:fs"
-import { type FeedItem, formatCost, formatDuration, RunState } from "@batonsh/kernel"
+import { type FeedItem, formatCost, formatDuration, RunState, titleFromTask } from "@batonsh/kernel"
 import type { AgentInfo, BatonEvent } from "@batonsh/protocol"
 import { renderRunReport } from "./report-html.ts"
-import type { Runtime } from "./runtime.ts"
+import type { AgentRuntime, Runtime } from "./runtime.ts"
 import type { UndoEntry } from "./workspace.ts"
 
 export interface RunSummary {
@@ -29,6 +29,8 @@ export interface RunSummary {
   name?: string
   /** Pinned runs are listed first. */
   pinned?: boolean
+  /** Its lead was still up when it ended, with a conversation to resume (plain `baton` continues it). */
+  unfinished?: boolean
 }
 
 /** What the user set on a run: a name and/or a pin (kept in the store's kv table). */
@@ -59,6 +61,14 @@ export function setRunMeta(rt: Runtime, runId: string, patch: { name?: string | 
     const name = (patch.name ?? "").replace(/\s+/g, " ").trim().slice(0, 120)
     if (name) meta.name = name
     else delete meta.name
+    // the live run's header and tab follow the name (cleared: back to the task's title)
+    if (runId === rt.runId) {
+      if (name) rt.setTitle(name, "user")
+      else if (rt.state.titleBy === "user") {
+        const auto = titleFromTask(firstPrompt(rt.store.query({ runId, types: ["turn.started"] })) ?? "")
+        rt.emit({ type: "run.title", data: { title: auto, by: "auto" } })
+      }
+    }
   }
   if (patch.pinned !== undefined) {
     if (patch.pinned) meta.pinned = true
@@ -86,7 +96,25 @@ function firstPrompt(events: BatonEvent[]): string | undefined {
 }
 
 /** What a run summary is made of; everything but the tool output, so big runs stay cheap. */
-const SUMMARY_TYPES = ["run.ended", "agent.spawned", "agent.updated", "usage.updated", "tool.call", "turn.started", "workspace.merge"]
+const SUMMARY_TYPES = [
+  "run.ended",
+  "run.title",
+  "agent.spawned",
+  "agent.updated",
+  "agent.session",
+  "agent.exited",
+  "usage.updated",
+  "tool.call",
+  "turn.started",
+  "workspace.merge",
+]
+
+/** The run's title: the latest run.title, else one made from its first task. */
+export function runTitle(events: BatonEvent[]): string {
+  let title: string | undefined
+  for (const e of events) if (e.type === "run.title" && e.data.title) title = e.data.title
+  return title ?? (titleFromTask(firstPrompt(events) ?? "") || "(no task)")
+}
 
 export function summarize(rt: Runtime, runId: string): RunSummary | undefined {
   const first = rt.store.query({ runId, limit: 1 })[0]
@@ -99,7 +127,7 @@ export function summarize(rt: Runtime, runId: string): RunSummary | undefined {
     runId,
     startedAt: first.ts,
     endedAt: events.find((e) => e.type === "run.ended")?.ts,
-    title: (firstPrompt(events) ?? "(no task)").split("\n")[0]!.slice(0, 120),
+    title: runTitle(events),
     agents: st.agents.size,
     adapters: [...new Set([...st.agents.values()].map((a) => a.adapter))],
     costUsd: st.totals.costUsd,
@@ -109,6 +137,7 @@ export function summarize(rt: Runtime, runId: string): RunSummary | undefined {
     merged,
     current: runId === rt.runId,
     agentNames: [...new Set([...st.agents.values()].map((a) => a.name))],
+    ...(runId !== rt.runId && resumableAgents(events).some((r) => r.agent.info.isOrchestrator && r.agent.session) ? { unfinished: true } : {}),
   }
 }
 
@@ -123,7 +152,7 @@ export function listRunSummaries(rt: Runtime, limit = 30): RunSummary[] {
   const pinned = readJson<string[]>(rt, PINNED_KEY, []).filter((id) => !listed.has(id))
   const extra = pinned.length ? rt.store.listRuns(Number.MAX_SAFE_INTEGER).filter((r) => pinned.includes(r.runId)) : []
   for (const r of [...rows, ...extra]) {
-    const key = `summary2:${r.runId}`
+    const key = `summary3:${r.runId}`
     let s: RunSummary | undefined
     if (r.runId !== rt.runId) {
       const cached = readJson<{ lastSeq: number; summary: RunSummary } | null>(rt, key, null)
@@ -149,7 +178,7 @@ export function exportRun(rt: Runtime, runId: string, format: "md" | "jsonl" | "
   const st = fold(events)
   const s = summarize(rt, runId)
   const out: string[] = []
-  out.push(`# ${s?.title ?? runId}`, "")
+  out.push(`# ${runMeta(rt, runId).name ?? s?.title ?? runId}`, "")
   out.push(
     `- run: \`${runId}\` · started ${new Date(s?.startedAt ?? 0).toLocaleString()}${s?.endedAt ? ` · lasted ${formatDuration(s.endedAt - s.startedAt)}` : ""}`,
     `- agents: ${[...st.agents.values()].map((a) => `${a.name} (${a.adapter}${a.model ? `/${a.model}` : ""})`).join(", ")}`,
@@ -301,20 +330,18 @@ export async function resumeRun(rt: Runtime, runId: string): Promise<string[]> {
   }
   const started: string[] = []
   const ids = new Map<string, string>()
+  // the run it continues names this one (a "continue" typed next is no title)
+  const past = runMeta(rt, runId).name ?? runTitle(rt.store.query({ runId, types: ["run.title", "turn.started"] }))
+  if (past !== "(no task)") rt.setTitle(past, "resume")
   const live = new Set([...rt.agents.values()].filter((a) => !a.closing).map((a) => a.info.name.toLowerCase()))
-  for (const { oldId, agent } of resumableAgents(events)) {
+  // the lead first: a message typed meanwhile waits for it instead of starting a fresh lead
+  const resumable = resumableAgents(events).sort((x, y) => Number(!!y.agent.info.isOrchestrator) - Number(!!x.agent.info.isOrchestrator))
+  for (const { oldId, agent } of resumable) {
     const info = agent.info
     if (info.isOrchestrator) {
-      // a lead that hasn't done anything yet makes way for the resumed one (which remembers the conversation)
-      const cur = rt.orchestrator()
-      if (cur && !rt.state.feed(cur.info.agentId).items.some((it) => it.kind === "user" || it.kind === "message")) await rt.kill(cur.info.agentId)
-      const lead = rt.orchestrator()
-      if (!lead) {
-        // a lead someone else is starting right now is used instead of a second one
-        const a = await rt.spawnLead({ adapter: info.adapter, model: info.model, label: info.label, resumeId: agent.session })
-        history(oldId, a.info.agentId)
-        started.push(a.info.name)
-      } else history(oldId, lead.info.agentId)
+      const r = await resumeLead(rt, runId, oldId, agent)
+      if (!r.shown) history(oldId, r.lead.info.agentId)
+      if (r.started) started.push(r.lead.info.name)
       continue
     }
     if (live.has(info.name.toLowerCase())) continue
@@ -347,6 +374,38 @@ export async function resumeRun(rt: Runtime, runId: string): Promise<string[]> {
   return started
 }
 
+/**
+ * Bring a past run's lead back with its own conversation (native session). A lead that is
+ * already up makes way unless it is busy: showing the old transcript on a lead that has a
+ * different conversation is what made "continue" land in a new chat. A busy lead keeps its
+ * conversation and gets a brief of the resumed one with its next message.
+ */
+async function resumeLead(rt: Runtime, runId: string, oldId: string, agent: PastAgent): Promise<{ lead: AgentRuntime; started: boolean; shown?: boolean }> {
+  const info = agent.info
+  const restore = { runId, agentId: oldId }
+  const params = { adapter: info.adapter, model: info.model, label: info.label, resumeId: agent.session, restore }
+  const ours = (a: AgentRuntime) => a.restoredFrom?.runId === runId && a.restoredFrom.agentId === oldId
+  const prior = rt.orchestrator()
+  // this run is already back (resumed twice): nothing to do
+  if (prior && ours(prior)) return { lead: prior, started: false, shown: true }
+  // (a lead someone else is starting right now is waited for, not doubled)
+  const cur = await rt.spawnLead(params)
+  if (ours(cur)) return { lead: cur, started: true }
+  if (agent.session && cur.session?.resumeId() === agent.session) return { lead: cur, started: false }
+  const note = (id: string, text: string) => rt.emit({ type: "orch.note", data: { level: "info", text } }, id)
+  if (cur.busy) {
+    cur.restoreBrief = restore
+    note(cur.info.agentId, "The lead is busy, so it keeps its current conversation: its next message comes with a brief of the resumed run's conversation.")
+    return { lead: cur, started: false }
+  }
+  const talked = rt.store.query({ runId: rt.runId, agentId: cur.info.agentId, types: ["turn.started"], limit: 1 }).length > 0
+  await rt.kill(cur.info.agentId)
+  const lead = await rt.spawnLead(params)
+  if (talked && ours(lead))
+    note(lead.info.agentId, "Switched the lead to the resumed run's conversation; what you said to the lead before stays in this run's history (ctrl+r).")
+  return { lead, started: ours(lead) }
+}
+
 /** How much of each agent's earlier conversation a resume brings back. */
 const HISTORY_ITEMS = 150
 /** The events read per agent to rebuild it (its latest ones). */
@@ -371,7 +430,7 @@ function exportHtml(rt: Runtime, runId: string, events: BatonEvent[], redacted: 
   const s = summarize(rt, runId)
   return renderRunReport(events, {
     runId,
-    title: s?.title ?? runId,
+    title: runMeta(rt, runId).name ?? s?.title ?? runId,
     projectName: rt.state.projectName,
     ...(s?.startedAt ? { startedAt: s.startedAt } : {}),
     ...(s?.endedAt ? { endedAt: s.endedAt } : {}),

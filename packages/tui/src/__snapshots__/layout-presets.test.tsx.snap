@@ -1,7 +1,7 @@
 // Bun Snapshot v1, https://bun.sh/docs/test/snapshots
 
 exports[`preset default at 120x40: drawn without overlap 1`] = `
-"╭─                 ───────────────────────────────────────────────────────────────────────────                        ─╮
+"╭─                 ────────────────────────────────────────────────────────────────────────────────────               ─╮
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -45,7 +45,7 @@ exports[`preset default at 120x40: drawn without overlap 1`] = `
 `;
 
 exports[`preset review at 120x40: drawn without overlap 1`] = `
-"╭─                 ─────────────────────────────────                        ─╮╭─ ⚑       ─────────────────────        ─╮
+"╭─                 ──────────────────────────────────────────               ─╮╭─ ⚑       ─────────────────────        ─╮
 │                                                                            ││                                        │
 │                                                                            ││                                        │
 │                                                                            ││                                        │
@@ -133,7 +133,7 @@ exports[`preset watch at 120x40: drawn without overlap 1`] = `
 `;
 
 exports[`preset focus at 120x40: drawn without overlap 1`] = `
-"╭─                 ───────────────────────────────────────────────────────────────────────────                        ─╮
+"╭─                 ────────────────────────────────────────────────────────────────────────────────────               ─╮
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -177,7 +177,7 @@ exports[`preset focus at 120x40: drawn without overlap 1`] = `
 `;
 
 exports[`preset default at 80x24: drawn without overlap 1`] = `
-"╭─                 ───────────────────────────────────                        ─╮
+"╭─                 ────────────────────────────────────────────               ─╮
 │                                                                              │
 │                                                                              │
 │                                                                              │
@@ -205,7 +205,7 @@ exports[`preset default at 80x24: drawn without overlap 1`] = `
 `;
 
 exports[`preset review at 80x24: drawn without overlap 1`] = `
-"╭─                 ───────                        ─╮╭─ ⚑       ───────        ─╮
+"╭─                 ────────────────               ─╮╭─ ⚑       ───────        ─╮
 │                                                  ││                          │
 │                                                  ││                          │
 │                                                  ││                          │
@@ -261,7 +261,7 @@ exports[`preset watch at 80x24: drawn without overlap 1`] = `
 `;
 
 exports[`preset focus at 80x24: drawn without overlap 1`] = `
-"╭─                 ───────────────────────────────────                        ─╮
+"╭─                 ────────────────────────────────────────────               ─╮
 │                                                                              │
 │                                                                              │
 │                                                                              │

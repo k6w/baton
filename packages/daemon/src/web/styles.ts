@@ -531,10 +531,10 @@ button.task { width: 100%; border: 0; background: transparent; text-align: left;
   white-space: nowrap; min-width: 0; max-width: 60%; overflow: hidden; }
 .to b { color: var(--fg); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 /* steer / queue: three equal segments and one thumb that slides between them */
-.dlv { display: inline-grid; grid-template-columns: repeat(3, 1fr); height: 26px; padding: 2px; border-radius: var(--r-full); background: var(--bg-sunken); box-shadow: var(--well); position: relative; --dlv-i: 0; }
+.dlv { display: inline-grid; grid-template-columns: repeat(3, 1fr); height: 26px; padding: 2px; border-radius: var(--r-full); background: var(--bg-sunken); box-shadow: inset 0 1px 2px rgba(0,0,0,.5), 0 0 0 1px var(--border-2); position: relative; --dlv-i: 0; }
 .dlv[hidden] { display: none; }
 .dlv::before { content: ""; position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc((100% - 4px) / 3); border-radius: var(--r-full); background: var(--n-6);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,.07), 0 0 0 1px rgba(0,0,0,.4); translate: calc(var(--dlv-i) * 100%) 0; pointer-events: none; }
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.08), 0 1px 2px rgba(0,0,0,.5); translate: calc(var(--dlv-i) * 100%) 0; pointer-events: none; }
 .dlv button { position: relative; border: 0; background: transparent; color: var(--fg-muted); font: inherit; font-size: var(--t-xs); padding: 0 10px; border-radius: var(--r-full); cursor: pointer;
   transition: color var(--dur-hover); display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
 .dlv button.on { color: var(--fg); }

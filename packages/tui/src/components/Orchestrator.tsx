@@ -168,9 +168,6 @@ export function Orchestrator(props: OrchestratorProps) {
 
   const headerRight = (): Seg[] => {
     const t = ui.theme()
-    const o = orch()
-    const adapter = o?.adapter ?? ui.config.orchestrator.agent
-    const model = o?.model ?? ui.config.orchestrator.model
     const ws = workers()
     const out: Seg[] = []
     if (ui.run.tasks.size) {
@@ -182,8 +179,8 @@ export function Orchestrator(props: OrchestratorProps) {
       out.push({ text: `✓ ${done}/${ws.length}`, fg: t.success }, { text: " · ", fg: t.textMuted })
     }
     const cost = ui.run.totals.costUsd
-    if (cost > 0) out.push({ text: formatCost(cost), fg: t.textMuted }, { text: " · ", fg: t.textMuted })
-    out.push({ text: `${adapter}${model ? ` · ${model}` : ""}`, fg: t.textMuted })
+    if (cost > 0) out.push({ text: formatCost(cost), fg: t.textMuted })
+    // model and ctx are already shown in the status bar
     return out
   }
 
@@ -308,7 +305,7 @@ export function Orchestrator(props: OrchestratorProps) {
     const { width } = inner()
     const o = orch()
     const look = o ? agentLook(ui, o).look : "claude"
-    const lines: Line[] = [...infoLines()]
+    const lines: Line[] = []
     const ctx = {
       theme: t,
       width,

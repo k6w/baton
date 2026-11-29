@@ -349,7 +349,7 @@ h2:hover .anchor,h3:hover .anchor{opacity:1}
   .measures li{padding-right:0}
   .ref dt{flex-wrap:wrap}
   .shot{margin-top:40px;margin-left:calc(var(--pad)*-1);margin-right:calc(var(--pad)*-1)}
-  .shot   .shot figcaption{padding:0 var(--pad)}
+  .shot figcaption{padding:0 var(--pad)}
   .prose{font-size:16px}
   .prose h1+.lead+h2,.prose h1+h2{margin-top:1.6em}
 .prose .lead{font-size:17.5px}

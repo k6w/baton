@@ -92,6 +92,7 @@ In the app: `/features [name on|off]`, `/roles`, `/skills [add <source> · confi
 |---|---|
 | `baton ps [--json] [--root dir]` | Is Baton running in this project? Which agents? `--json` adds what needs a decision (approvals, questions, plans), for editor integrations like the Zed extension. |
 | `baton stop` | Stop Baton and every agent in this project. |
+| `baton move [dir] [--merge\|--stop]` | Move the running session to another folder (it started in the wrong one — see [troubleshooting](troubleshooting.md#daemon)). Workers are merged (`--merge`) or stopped (`--stop`) first; without either it asks. The lead, its queued messages and the plan go along. Without `dir` it moves to the repo Baton suggests. |
 | `baton gc [--dry-run]` | Remove the worktrees (and base pins) of ended runs that hold nothing unmerged. Anything with uncommitted or unmerged work, or that can't be checked, is kept and listed. `--dry-run` only reports. The daemon does the same sweep when it starts. |
 | `baton trust [--revoke]` | Allow (or take back) commands and safety changes that come from this project's `.baton/config.toml`. A cloned repo can't run anything until you do. |
 | `baton config path` | Where the config files are. |
@@ -144,6 +145,7 @@ Type `/` in the message box for the full list, with completion. A few that have 
 | `/vim` · `/verbose` · `/todos` | Vim modes in the message box; the verbose transcript (<kbd>ctrl</kbd>+<kbd>o</kbd>); every agent's todo list (<kbd>alt</kbd>+<kbd>t</kbd>). |
 | `/theme export [name]` | Write the current theme, every colour spelled out, to `.baton/themes/` to edit. |
 | `/web` | The phone and web link with its QR code, and your paired devices. |
+| `/move [folder] [--merge\|--stop]` · `/move ignore` | Move this session to another folder, like `baton move`; the screen reconnects there by itself. `/move ignore` stops the wrong-project banner for this folder. |
 
 In the message box, `!!command` runs a shell command in the project root and shows its output in the
 orchestrator pane, and `#text` adds a team note. Every key is in [keybindings](keybindings.md).

@@ -194,6 +194,10 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 - Stopping agents no longer blocks the app on Windows: process trees are killed in the background.
 - Secrets are redacted in notifications and exports. `baton export --no-redact` writes the raw run.
 - Approvals show the full command instead of a shortened title.
+- Wrong project? When Baton runs in your home folder, in a folder above the repo, or in a folder of
+  several repos, the lead pane (and the web view) says so and offers to move. `baton move <dir>` /
+  `/move <dir>` re-roots a running session: workers are merged or stopped first (you choose), then the
+  lead resumes its conversation in the new folder with its queued messages and the plan.
 
 **Changed**
 - An agent's question to you is the `question` notification kind (it was `approval`). It's in the

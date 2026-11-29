@@ -57,6 +57,7 @@ export const REQUIRED_PARAMS: Partial<Record<string, string[]>> = {
   "run.export": ["runId", "format"],
   "run.resume": ["runId"],
   "run.meta": ["runId"],
+  "project.move": ["to"],
   "events.unsubscribe": ["subscriptionId"],
   "agents.pick": ["task"],
   "agents.models": ["adapter"],
@@ -477,6 +478,23 @@ export interface ControlMethods {
   "agent.sleep": { params: { agentId: string }; result: { ok: boolean; reason?: string } }
   /** End one helper process (and its children) in an agent's tree; never the agent's own CLI (use agent.kill). */
   "process.kill": { params: { agentId: string; pid: number }; result: { ok: true; name: string } }
+  /**
+   * Is this session running in the wrong place (the home folder, a plain folder above a repo, a
+   * folder of several repos)? `cwd`: where the asking client was launched. Ignored roots say nothing.
+   */
+  "project.check": { params: { cwd?: string } | undefined; result: { warning?: WrongProjectView } }
+  /** Don't warn about this root again (remembered per root). */
+  "project.ignore": { params: Record<string, never> | undefined; result: { ok: true } }
+  /**
+   * Re-root the session in `to`: workers are merged (`workers: "merge"`) or stopped ("stop") first —
+   * without a choice and with workers running nothing happens and `workers` lists them. On ok the lead,
+   * its queued messages and the plan are handed to a daemon started in `to`, and this one stops
+   * (`daemon.closing` with reason "move" and `root`); clients reconnect there.
+   */
+  "project.move": {
+    params: { to: string; workers?: "merge" | "stop" }
+    result: { ok: boolean; to: string; workers?: string[]; error?: string }
+  }
 }
 
 /** One process in an agent's tree. */
@@ -522,6 +540,16 @@ export interface ResourcesSnapshot {
   error?: string
 }
 
+/** See `project.check`. */
+export interface WrongProjectView {
+  root: string
+  reason: "home" | "not-repo" | "many-repos"
+  guess?: string
+  repos: string[]
+  /** One line for a banner. */
+  text: string
+}
+
 export type ControlMethod = keyof ControlMethods
 export type ControlParams<M extends ControlMethod> = ControlMethods[M]["params"]
 export type ControlResult<M extends ControlMethod> = ControlMethods[M]["result"]
@@ -529,8 +557,8 @@ export type ControlResult<M extends ControlMethod> = ControlMethods[M]["result"]
 /** Daemon → client notifications. */
 export interface ControlNotifications {
   event: { subscriptionId: string; event: BatonEvent }
-  /** reason "update": a new Baton (`version`) takes over; reconnect once this daemon is gone. */
-  "daemon.closing": { reason: string; version?: string }
+  /** reason "update": a new Baton (`version`) takes over; reconnect once this daemon is gone. reason "move": the session moved to `root` (project.move); reconnect there. */
+  "daemon.closing": { reason: string; version?: string; root?: string }
   /** A subscription's replay caught up: live events follow. */
   "events.replayed": { subscriptionId: string; lastSeq: number }
 }

@@ -26,6 +26,7 @@ import {
 import { ensureA2A, stopA2A } from "./a2a-server.ts"
 import { exportRun, listRunSummaries, resumeRun, setRunMeta } from "./history.ts"
 import { handleInput } from "./input.ts"
+import { ignoreProjectWarning, moveSession, projectWarning } from "./move.ts"
 import { formatPoll, pollTeam } from "./poll.ts"
 import { listRecipes } from "./recipes.ts"
 import { ensureRemote, qrLines, remoteDevices, remotePairing, renameDevice, revokeRemote, stopRemote } from "./remote.ts"
@@ -94,7 +95,7 @@ export interface ControlLimits {
 export interface ControlServer {
   path: string
   /** Tell clients why (`daemon.closing`), then stop listening. */
-  stop(closing?: { reason: string; version?: string }): void
+  stop(closing?: { reason: string; version?: string; root?: string }): void
   clients(): number
 }
 
@@ -317,6 +318,20 @@ export function startControlServer(
       const busy = [...rt.agents.values()].filter((a) => a.busy && !a.closing).map((a) => a.info.name)
       setTimeout(() => hooks.onShutdown(update), 10)
       return update ? { ok: true, runId: rt.runId, busy } : { ok: true }
+    },
+    "project.check": (p) => {
+      const warning = projectWarning(rt, typeof p?.cwd === "string" && p.cwd ? p.cwd : undefined)
+      return warning ? { warning } : {}
+    },
+    "project.ignore": () => {
+      ignoreProjectWarning(rt)
+      return { ok: true }
+    },
+    "project.move": async (p, conn) => {
+      // moving the session is the user's call (the TUI or the CLI), never an agent's
+      if (!SHELL_CLIENTS.has(conn.client ?? ""))
+        throw new JsonRpcError(ControlErrorCode.Unavailable, "only the TUI or the CLI can move the session", { kind: "Unavailable" })
+      return moveSession(rt, { to: p.to, ...(p.workers === "merge" || p.workers === "stop" ? { workers: p.workers } : {}) })
     },
   }
 

@@ -61,8 +61,8 @@ export class BatonClient {
   daemonPid = 0
   /** The Baton version the daemon runs (an older one may still be running after an update). */
   daemonVersion = ""
-  /** Why the daemon closed the connection, as it said (`update`: a new Baton, `version`, takes over). */
-  closing?: { reason: string; version?: string }
+  /** Why the daemon closed the connection, as it said (`update`: a new Baton, `version`, takes over · `move`: the session moved to `root`). */
+  closing?: { reason: string; version?: string; root?: string }
 
   private constructor() {
     this.peer = new JsonRpcPeer((msg) => this.write(`${JSON.stringify(msg)}\n`))
@@ -78,8 +78,8 @@ export class BatonClient {
       // raced ahead of events.subscribe's response (later ones, after a resync, need nothing)
       else if (this.subscribing > 0) this.replayed.add(p.subscriptionId)
     })
-    this.peer.onNotification("daemon.closing", (p: { reason: string; version?: string }) => {
-      this.closing ??= { reason: p.reason, ...(p.version ? { version: p.version } : {}) }
+    this.peer.onNotification("daemon.closing", (p: { reason: string; version?: string; root?: string }) => {
+      this.closing ??= { reason: p.reason, ...(p.version ? { version: p.version } : {}), ...(p.root ? { root: p.root } : {}) }
       this.handleClose(p.reason)
     })
   }

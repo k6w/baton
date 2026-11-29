@@ -15,6 +15,7 @@ import { gcWorktrees } from "./gc.ts"
 import { resumeRun } from "./history.ts"
 import { startScheduler } from "./input.ts"
 import { type McpHttpServer, startMcpServer } from "./mcp.ts"
+import { resumeMoved, setMoveHandler, takeMoveBundle } from "./move.ts"
 import { loadPlugins } from "./plugins.ts"
 import { ensureRemote, stopRemote } from "./remote.ts"
 import { attachRemoteNotify } from "./remote-notify.ts"
@@ -39,6 +40,11 @@ export interface DaemonOptions {
   socketPath?: string
   /** Exit the process when the daemon stops (standalone daemon). */
   exitOnStop?: boolean
+  /**
+   * The session moved to `to` (project.move): called once this daemon has stopped and let go of its
+   * lock, to start the daemon there (the standalone daemon spawns one; clients also start it on connect).
+   */
+  onMoved?: (to: string) => void
 }
 
 export interface Daemon {
@@ -46,8 +52,8 @@ export interface Daemon {
   socketPath: string
   mcp: McpHttpServer
   control: ControlServer
-  /** `closing`: what clients are told (an update restart tells them the new version). */
-  stop(closing?: { reason: string; version?: string }): Promise<void>
+  /** `closing`: what clients are told (an update restart tells them the new version, a move the new root). */
+  stop(closing?: { reason: string; version?: string; root?: string }): Promise<void>
 }
 
 /** Unix socket paths are limited to ~104 bytes on macOS; fall back to tmp for deep projects. */
@@ -232,6 +238,11 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         } catch {}
       }
       releaseLock()
+      if (closing?.reason === "move" && closing.root) {
+        try {
+          opts.onMoved?.(closing.root)
+        } catch {}
+      }
       if (opts.exitOnStop) process.exit(0)
     },
   }
@@ -300,6 +311,14 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       )
       .catch((e) => runtime.emit({ type: "log", data: { level: "warn", message: `resume after update: ${e instanceof Error ? e.message : e}` } }))
   }
+  // project.move / `/move`: once the bundle is written, stop and let the next daemon (in `to`) take over
+  if (!opts.ephemeral) setMoveHandler(runtime, (to) => void daemon.stop({ reason: "move", root: to }))
+  // moved here from another folder (baton move): the lead, its queued messages and the plan come along
+  const moved = opts.ephemeral ? undefined : takeMoveBundle(opts.projectRoot)
+  if (moved)
+    void resumeMoved(runtime, moved).catch((e) =>
+      runtime.emit({ type: "log", data: { level: "warn", message: `resume after move: ${e instanceof Error ? e.message : e}` } }),
+    )
 
   // autostart configured agents
   for (const [name, a] of Object.entries(config.agents)) {

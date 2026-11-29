@@ -82,6 +82,25 @@ the first place: it is checked before and after the swap, and the old one is res
 Run it inside a Baton checkout, pass `--source <dir>`, or set `update.source` in your global config.
 Building needs `bun` on PATH.
 
+**Baton is running in the wrong folder**
+Baton works on the project it was started in: the nearest folder with `.git` or `.baton/config.toml`,
+walking up from where you are. Started in your home folder, or in a folder that holds several repos,
+it can't give workers worktrees of the repo you meant. Baton notices when the project is your home
+folder, a folder that isn't a git repo while the one you launched in (or its only sub-folder repo) is,
+or a folder with several repos, and the lead pane says
+`Baton is running in <folder> — wrong project? [m] move to <repo> · [i] ignore`
+(the keys work while the message box is empty; the web view shows Move and Ignore buttons).
+
+- **m** / `baton move <dir>` / `/move <dir>`: the session moves. Workers still running are merged
+  (`--merge`) or stopped (`--stop`) first — Baton asks if you didn't say. Then the daemon stops, one
+  starts in the new folder, and the lead comes back there with its conversation (a Claude session is
+  copied to the new folder so it can resume), its queued messages and the plan. The TUI reconnects by
+  itself; a web view or phone link belongs to the old folder, so open `baton web` again there.
+- **i** / `/move ignore`: Baton won't ask about that folder again.
+
+A stray `~/.baton/config.toml` used to make the home folder the project even inside a repo below it;
+`baton doctor` flags one. Settings for every project belong in `~/.config/baton/config.toml`.
+
 **Where is everything stored?**
 - `.baton/config.toml`: project settings (commit it).
 - `.baton/state.db`: the event log of every run, used by history, replay and export (ignored by git).

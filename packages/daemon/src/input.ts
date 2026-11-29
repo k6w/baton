@@ -1,4 +1,3 @@
-import { addNote, FEATURES, type FeatureKey, isFeature, readNotes, setFeature } from "@batonsh/kernel"
 /**
  * Main-input router. One line from the user can be:
  *   /command args          → daemon command (spawn, kill, mode, …)
@@ -8,9 +7,12 @@ import { addNote, FEATURES, type FeatureKey, isFeature, readNotes, setFeature } 
  *   !!command              → run a shell command in the project root (output shown to you)
  *   anything else          → the orchestrator
  */
+import { resolve } from "node:path"
+import { addNote, FEATURES, type FeatureKey, isFeature, readNotes, setFeature } from "@batonsh/kernel"
 import { runCapture, shellCommand } from "@batonsh/protocol"
 import { forgetRawConfig } from "./extra-config.ts"
 import { fetchIssue, issueTask, openPr, planPr } from "./github.ts"
+import { moveSession, projectWarning } from "./move.ts"
 import { formatPoll, startPoll } from "./poll.ts"
 import { listRecipes, renderRecipe } from "./recipes.ts"
 import { remoteInputRefusal } from "./remote-allow.ts"
@@ -91,6 +93,7 @@ export const DAEMON_COMMANDS: Record<string, string> = {
   sync: "/sync <agent> — bring the project's latest state into an agent's worktree",
   review: "/review <agent> [reviewer] — cross-vendor review of an agent's changes",
   diff: "/diff <agent> — show what an agent changed",
+  move: "/move [folder] [--merge|--stop] — move this session to another folder (wrong project?)",
   plan: "/plan approve|reject [notes] — decide on the orchestrator's proposed plan",
   recipe: "/recipe <name> <task> — run a proven multi-agent workflow (best-of-3, plan-execute, …)",
   issue: "/issue <n|url> — hand a GitHub issue to the orchestrator",
@@ -560,6 +563,21 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
         await rt.resolvePermission(p.agentId, p.requestId, opt?.optionId ?? null)
       }
       return { routedTo: [], command: cmd, output: `${cmd === "approve" ? "approved" : "denied"} ${targets.length}` }
+    }
+    case "move": {
+      // /move <folder> [--merge|--stop] (the TUI handles its own /move; this is the web view's and the CLI's).
+      // The user's call: from the terminal, or a phone allowed to by [remote] commands — never an agent's connection
+      if (opts.origin !== "remote" && !opts.shell) throw new Error("/move only works from Baton in your terminal or the web view")
+      const workers = args.includes("--merge") ? "merge" : args.includes("--stop") ? "stop" : undefined
+      const dir = args.filter((a) => a !== "--merge" && a !== "--stop").join(" ") || projectWarning(rt)?.guess
+      if (!dir) return { routedTo: [], command: cmd, output: DAEMON_COMMANDS.move }
+      const r = await moveSession(rt, { to: resolve(rt.projectRoot, dir), ...(workers ? { workers } : {}) })
+      const output = r.ok
+        ? `moving the session to ${r.to}…`
+        : r.workers?.length
+          ? `${r.error} — /move ${dir} --merge (land their work) or /move ${dir} --stop`
+          : (r.error ?? "could not move")
+      return { routedTo: [], command: cmd, output }
     }
     default:
       throw new Error(`unknown command /${cmd}`)

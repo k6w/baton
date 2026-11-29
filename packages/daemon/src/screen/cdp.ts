@@ -174,6 +174,17 @@ export interface LaunchedBrowser {
   close(): Promise<void>
 }
 
+/**
+ * Chrome's sandbox needs unprivileged user namespaces, which CI runners (Ubuntu 23.10+ AppArmor) and
+ * root don't allow — it crashes at start there. Only then, or when asked (BATON_BROWSER_NO_SANDBOX=1),
+ * run without it; the pages are local and the profile is throwaway.
+ */
+export function noSandboxArgs(env: Record<string, string | undefined> = process.env): string[] {
+  if (process.platform !== "linux") return []
+  const root = typeof process.getuid === "function" && process.getuid() === 0
+  return env.BATON_BROWSER_NO_SANDBOX === "1" || env.CI || root ? ["--no-sandbox"] : []
+}
+
 /** Start `exe` headless with a throwaway profile and connect to it. */
 export async function launchBrowser(exe: string, opts: { timeoutMs?: number } = {}): Promise<LaunchedBrowser> {
   const profile = mkdtempSync(join(tmpdir(), "baton-browser-"))
@@ -193,9 +204,10 @@ export async function launchBrowser(exe: string, opts: { timeoutMs?: number } = 
       "--disable-default-apps",
       "--mute-audio",
       "--hide-scrollbars",
+      ...noSandboxArgs(),
       "about:blank",
     ],
-    { stdin: "ignore", stdout: "ignore", stderr: "pipe" },
+    { stdin: "ignore", stdout: "ignore", stderr: "pipe", windowsHide: true },
   )
   const cleanup = async () => {
     try {

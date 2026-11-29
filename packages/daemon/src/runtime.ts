@@ -43,6 +43,7 @@ import {
   type ToolKind,
 } from "@batonsh/protocol"
 import { BackgroundJobs, NUDGE, pendingWork } from "./background.ts"
+import { Checkpoints } from "./checkpoints.ts"
 import { Collaboration } from "./collab.ts"
 import { extraBool } from "./extra-config.ts"
 import { watchForecast } from "./forecast-watch.ts"
@@ -55,6 +56,7 @@ import { readReport, reportLines, type StoredReport } from "./reports.ts"
 import { ResourceMonitor } from "./resources.ts"
 import { ReviewLoops } from "./review-loop.ts"
 import { houseRulesBlock, type Rules, rulesActive, staticRulesActive, staticViolations } from "./rules.ts"
+import { ScreenManager } from "./screen/manager.ts"
 import { noticeStaleHolds } from "./takeover.ts"
 
 export interface AgentRuntime {
@@ -157,6 +159,10 @@ export interface AgentRuntime {
   bgNudged?: boolean
   /** Why its next result is provisional (it ended its turn with work still running). */
   provisional?: string
+  /** Came back in a fresh session (no resume, or it failed): its next prompt carries this checkpoint brief. */
+  restoreBrief?: { runId: string; agentId: string }
+  /** The agent it continues (resumed from another run): read_checkpoint falls back to its checkpoints. */
+  restoredFrom?: { runId: string; agentId: string }
 }
 
 /** How often a running command's output is sent to the screen. */
@@ -340,10 +346,14 @@ export class Runtime {
   readonly collab: Collaboration
   /** Auto-review loops (author ↔ reviewer until approved). */
   readonly reviewLoops: ReviewLoops
+  /** Workers' headless browsers and off-screen terminals (screen tools). */
+  readonly screens = new ScreenManager()
   private freemem: () => number
   private totalmem: () => number
   /** Memory per agent process tree (the memory view, low-memory warnings). */
   readonly resources: ResourceMonitor
+  /** Worker checkpoints ("where I am"): prompting, automatic snapshots, the fresh-session brief. */
+  readonly checkpoints: Checkpoints
 
   constructor(opts: RuntimeOptions) {
     this.freemem = opts.freemem ?? availableMemory
@@ -373,6 +383,7 @@ export class Runtime {
     this.runId = this.store.createRun(opts.projectRoot)
     this.collab = new Collaboration(this)
     this.reviewLoops = new ReviewLoops(this)
+    this.checkpoints = new Checkpoints(this)
     const git = gitInfo(opts.projectRoot)
     this.state.projectRoot = opts.projectRoot
     this.state.projectName = opts.config.project.name ?? projectName(opts.projectRoot)
@@ -388,6 +399,7 @@ export class Runtime {
     this.watchdogTimer = setInterval(() => {
       this.watchdog()
       noticeStaleHolds(this)
+      this.checkpoints.tick()
       void this.sleepIdle()
       void this.resources.checkLow().catch(() => {})
     }, 30_000)
@@ -488,6 +500,8 @@ export class Runtime {
       resumeId?: string
       /** Re-attach an existing worktree instead of creating one. */
       adoptWorkspace?: { path: string; branch?: string; base?: string }
+      /** It continues this agent (resume): if its session starts fresh, the first prompt carries its checkpoint brief. */
+      restore?: { runId: string; agentId: string }
     },
   ): Promise<AgentInfo> {
     // a role supplies defaults (adapter, model, tier, access, acceptance, skills); explicit params win
@@ -732,6 +746,10 @@ export class Runtime {
       throw new Error(`${name} was stopped while starting`)
     }
     rt.session = session
+    if (params.restore) {
+      rt.restoredFrom = params.restore
+      this.freshSession(rt, params.resumeId, params.restore)
+    }
     // approvals answered while the adapter was starting: deliver them now that there is a session
     for (const a of rt.earlyAnswers?.splice(0) ?? []) await this.resolvePermission(agentId, a.requestId, a.optionId, a.by, a.who)
     rt.earlyAnswers = undefined
@@ -787,12 +805,34 @@ export class Runtime {
     rt.gen++
     rt.session = undefined
     rt.sleeping = { resumeId, since: now }
+    void this.screens.closeAgent(agentId)
     this.emit({ type: "agent.status", data: { status: "sleeping", detail: "idle: session closed to save memory, wakes on the next message" } }, agentId)
     const closing = Promise.race([session.close().catch(() => {}), new Promise((r) => setTimeout(r, 5000))]).then(() => {})
     rt.sleepClose = closing
     await closing
     if (rt.sleepClose === closing) rt.sleepClose = undefined
     return true
+  }
+
+  /**
+   * A session that was meant to resume `wanted` but started fresh (the adapter can't resume, the
+   * native session is gone, or it fell back to a new one): its next prompt gets the checkpoint brief.
+   */
+  private freshSession(rt: AgentRuntime, wanted: string | undefined, from: { runId: string; agentId: string }) {
+    const got = rt.session?.resumeId()
+    if (wanted && rt.caps.resume && got === wanted) return
+    if (rt.info.isOrchestrator) return
+    rt.restoreBrief = from
+    this.emit(
+      {
+        type: "orch.note",
+        data: {
+          level: "info",
+          text: `${rt.info.name} started a fresh session (${wanted ? "its session could not be resumed" : "no session to resume"}): its next message comes with its latest checkpoint, worktree state and original task`,
+        },
+      },
+      rt.info.agentId,
+    )
   }
 
   /** Resume a sleeping agent's session (once, however many callers need it). */
@@ -840,6 +880,7 @@ export class Runtime {
     }
     rt.sleeping = undefined
     rt.session = session
+    this.freshSession(rt, s.resumeId, { runId: this.runId, agentId })
     rt.idleSince = rt.lastEventAt = Date.now()
     const st = this.state.agents.get(agentId)?.status
     if (st === "starting" || st === "sleeping") this.emit({ type: "agent.status", data: { status: "ready" } }, agentId)
@@ -1014,10 +1055,12 @@ export class Runtime {
         break
       case "agent.exited":
         rt.closing = true
+        this.checkpoints.forget(agentId)
         this.collab.onEvent(rt, stored)
         void this.onExited(rt, stored.data.reason ?? (stored.data.code ? `exit code ${stored.data.code}` : "exited"))
         return
     }
+    this.checkpoints.onEvent(rt, stored)
     this.collab.onEvent(rt, stored)
   }
 
@@ -1079,6 +1122,7 @@ export class Runtime {
     rt.liveOutput.clear()
     for (const w of [...rt.waiters]) w()
     this.policy.forgetAgent(rt.info.agentId)
+    await this.screens.closeAgent(rt.info.agentId).catch(() => {})
     for (const [id, ask] of this.asks) if (ask.agentId === rt.info.agentId) void this.resolvePermission(rt.info.agentId, id, "no", "cancelled")
     for (const i of rt.inputs.splice(0))
       if (!this.closed) this.emit({ type: "input.cancelled", data: { inputId: i.inputId, reason: `${rt.info.name} exited` } }, rt.info.agentId)
@@ -1144,8 +1188,16 @@ export class Runtime {
     const fromAgent = opts.from ? this.agents.get(opts.from) : undefined
     const dispatcher = !!fromAgent && (fromAgent.info.isOrchestrator || rt.info.parentId === fromAgent.info.agentId)
     if (fromAgent && (opts.expectResult ?? dispatcher)) rt.resultTo.add(fromAgent.info.agentId)
+    // a fresh session that should have continued an earlier one: it gets where it was first
+    if (rt.restoreBrief) {
+      const from = rt.restoreBrief
+      rt.restoreBrief = undefined
+      const brief = await this.checkpoints.brief(rt, from).catch(() => undefined)
+      if (brief) text = `${brief}\n\n---\n\n${text}`
+    }
     const input = { text, from: fromAgent?.info.name ?? opts.from }
     const delivery = opts.delivery ?? "queue"
+    if (!rt.session || rt.closing) throw new Error(`agent ${agentId} is not running`)
     const session = rt.session
     rt.prompting = (rt.prompting ?? 0) + 1
     try {
@@ -1178,6 +1230,11 @@ export class Runtime {
     } catch {}
     if (this.state.agents.get(agentId)?.status !== "exited") this.emit({ type: "agent.exited", data: { code: 0, reason: "killed" } }, agentId)
     await this.onExited(rt, "killed")
+  }
+
+  /** Why a new heavy process (worker, headless browser) should wait for memory, or undefined. */
+  lowMemoryNow(): string | undefined {
+    return lowMemory(this.freemem(), this.config.resources.min_free_gib)
   }
 
   rename(agentId: string, name?: string, label?: string) {
@@ -2095,7 +2152,17 @@ export class Runtime {
     const req = { agentId: rt.info.agentId, agentName: rt.info.name, adapter: rt.info.adapter, title, kind, detail }
     const decision = this.policy.decide(req)
     if (decision === "ask") {
-      this.notifyApproval(rt, requestId, title, detail)
+      const forced = this.policy.forcedAsk(req)
+      if (forced) this.emit({ type: "orch.note", data: { level: "warn", text: `${rt.info.name} wants to run a command that ${forced}` } }, rt.info.agentId)
+      this.notifyApproval(
+        rt,
+        requestId,
+        title,
+        forced
+          ? `${detail ?? ""}
+(${forced})`.trim()
+          : detail,
+      )
       const timeout = this.config.policy.timeout_s
       if (timeout > 0) {
         setTimeout(() => {
@@ -2366,6 +2433,7 @@ export class Runtime {
     // what was still running is what resuming this run brings back (agents killed earlier stay gone)
     const agents = [...this.agents.values()].filter((a) => !a.closing).map((a) => a.info.agentId)
     await Promise.all([...this.agents.keys()].map((id) => this.kill(id)))
+    await this.screens.closeAll()
     this.emit({ type: "run.ended", data: { reason: "shutdown", agents } })
     this.closed = true
     this.store.close()

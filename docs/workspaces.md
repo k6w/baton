@@ -157,6 +157,26 @@ train: #41 ✓ merged · #42 ⏳ 2/3 ubuntu · #43 waiting
 Guardrails: pushes are never forced and never go to the default branch, `gh pr merge` never gets `--admin` (branch
 protection and repository rules still apply), it merges only the head commit it checked, and the generated commit
 messages (the ship commit, the update merge, the squash) are held to the house rules' `commit_forbid`.
+## Checkpoints
+
+A crash, a restart or a session that can't be resumed would leave a worker with an empty context, rediscovering
+its own progress from its worktree. Checkpoints keep "where I am" instead:
+
+- Workers save one with the `checkpoint(note)` bus tool: goal, done so far, files touched, next steps, open questions.
+- Baton asks for one every `workspace.checkpoint_every_s` seconds of busy time (default 300), when a turn ends with
+  uncommitted work in the worktree, and when the context window is nearly full (85%). A busy worker gets a short
+  steer; an idle one finds the request with its next message (it never starts a turn of its own).
+- At the same moments Baton writes an automatic checkpoint from what it saw: the todo list, the head of the last
+  message, the files changed. Agents that can't call tools (no MCP) get only these.
+- They are kept per agent in `.baton/run/checkpoints/<agent id>.json` (the latest one it wrote, the latest automatic
+  one, and the last 20). The card shows `ckpt 4m` (`auto` when Baton wrote it); the agent's own checkpoints appear in
+  its feed and zoom. The lead reads one with `read_checkpoint(agent)`.
+- When a worker comes back (a resumed run, waking from idle sleep, a hand-back after take-over, the restart after
+  `baton update`) and its adapter resumes the native session, nothing changes. When it starts fresh instead (no
+  resume support, or the session is gone), its first prompt opens with its latest checkpoint, its worktree's
+  `git status` / diff stat / recent commits and its original task, so it continues rather than starting over.
+
+`checkpoint_every_s = 0` turns the prompting and the automatic checkpoints off (the tool still works).
 
 ## Undo and cleanup
 

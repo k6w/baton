@@ -443,6 +443,12 @@ export const BatonConfig = z.object({
       port_base: z.number().int().min(1024).max(60000).default(4100),
       /** Predict merge conflicts between workers as they edit. */
       conflict_check: z.boolean().default(true),
+      /**
+       * Every this many seconds of busy time Baton asks a worker to save a checkpoint ("where I
+       * am": goal, done, files, next steps), so a crash or a fresh session continues instead of
+       * starting over. 0 = off (no prompting, no automatic checkpoints).
+       */
+      checkpoint_every_s: z.number().int().min(0).default(300),
     })
     .default({
       isolation: "worktree",
@@ -455,6 +461,7 @@ export const BatonConfig = z.object({
       ports: 2,
       port_base: 4100,
       conflict_check: true,
+      checkpoint_every_s: 300,
     }),
   /**
    * House rules: project rules Baton enforces before a worker's result counts (and before a
@@ -534,6 +541,15 @@ export const BatonConfig = z.object({
       mcp_port: z.number().int().nonnegative().default(0),
     })
     .default({ persist: true, mcp_port: 0 }),
+  /** Workers' sandboxed screen tools (browser_* / term_*): headless browser and off-screen terminal. */
+  screen: z
+    .object({
+      /** Hosts browser_open may load besides localhost / 127.0.0.1 / ::1 (e.g. ["example.com", "*.internal.dev"]). */
+      allow_hosts: z.array(z.string()).default([]),
+      /** Browser executable to use (default: playwright's Chromium if installed, else system Edge / Chrome / Chromium). */
+      browser: z.string().optional(),
+    })
+    .default({ allow_hosts: [] }),
 })
 export type BatonConfig = z.infer<typeof BatonConfig>
 export type BatonConfigInput = z.input<typeof BatonConfig>

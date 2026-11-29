@@ -337,6 +337,11 @@ export class RunState {
       case "agent.session":
         if (agent) agent.sessionId = e.data.sessionId
         break
+      case "agent.checkpoint":
+        if (agent) agent.checkpoint = { at: e.ts, note: e.data.note, ...(e.data.auto ? { auto: true } : {}) }
+        // the agent's own checkpoints show in its feed (Baton's automatic ones only on the card)
+        if (aid && !e.data.auto) this.push(aid, { kind: "note", id: `n_${e.id}`, text: `checkpoint: ${e.data.note.split("\n")[0]!.slice(0, 160)}`, ts: e.ts })
+        break
       case "agent.status":
         if (agent) {
           agent.status = e.data.status

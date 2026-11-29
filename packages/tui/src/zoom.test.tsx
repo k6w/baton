@@ -106,3 +106,29 @@ test("zoom: verbose shows thoughts in full, raw input and every line; the title 
   expect(f).toContain("git status out 4")
   m.t.renderer.destroy()
 })
+
+test("zoom: the agent's checkpoint shows in its feed and its age in the header", async () => {
+  const store = new EventStore()
+  const runId = store.createRun("/tmp")
+  const run = new RunState()
+  store.subscribe((e) => run.apply(e))
+  store.append(runId, { type: "agent.spawned", data: { agentId: "a", name: "claude-1", adapter: "claude", cwd: "/tmp" } }, { agentId: "a" })
+  store.append(runId, { type: "agent.checkpoint", data: { note: "Goal: fix the redirect\nNext: add a test" } }, { agentId: "a" })
+  const { config } = loadConfig({ projectRoot: "/tmp" })
+  const ui = createUiState({ run, config: { ...config, ui: { ...config.ui, fps: 120 } }, theme: loadTheme("baton"), persist: false })
+  ui.setZoomed("a")
+  const t = await testRender(
+    () => (
+      <UiContext.Provider value={ui}>
+        <ZoomView agentId="a" width={120} height={20} />
+      </UiContext.Provider>
+    ),
+    { width: 120, height: 20 },
+  )
+  await Bun.sleep(20)
+  await t.renderOnce()
+  const f = t.captureCharFrame()
+  expect(f).toContain("checkpoint: Goal: fix the redirect")
+  expect(f).toContain("ckpt now")
+  t.renderer.destroy()
+})

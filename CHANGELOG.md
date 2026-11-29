@@ -5,6 +5,8 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+## 0.5.3 — 2026-11-29
+
 ## 0.5.2 — 2026-11-29
 
 ## 0.5.1 — 2026-11-29

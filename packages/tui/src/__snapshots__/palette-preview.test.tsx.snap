@@ -11,7 +11,7 @@ exports[`the palette with its preview pane 120×40: the preview sits beside the 
   │                                                                                                                  │  
   │ › type to search commands, themes, agents…                                                                       │  
   │ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────── │  
-  │ › Merge: codex-1                                     │ Merge codex-1                                             │  
+  │ > Merge: codex-1                                     │ Merge codex-1                                             │  
   │   Kill: codex-1                                      │ ───────────────────────────────────────────────────────── │  
   │   Choose theme…                               ctrl+t │ 2 files  +52 −3  from baton/codex-1                       │  
   │                                                      │   src/auth.ts +12 −3                                      │  
@@ -50,7 +50,7 @@ exports[`the palette with its preview pane 80×24: too narrow, the preview hides
     │                                                                      │    
     │ › type to search commands, themes, agents…                           │    
     │ ──────────────────────────────────────────────────────────────────── │    
-    │ › Merge: codex-1                                                     │    
+    │ > Merge: codex-1                                                     │    
     │   Kill: codex-1                                                      │    
     │   Choose theme…                                               ctrl+t │    
     │                                                                      │    

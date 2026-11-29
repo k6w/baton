@@ -13,7 +13,7 @@ import { clip, clipLine, type Line, type Seg, width as sw, wrap } from "../lines
 import { type PreviewDoc, type PreviewFn, renderPreview } from "../palette-preview.ts"
 import { draftAnswer, formKey, isPicked, newForm, type QuestionForm } from "../question-form.ts"
 import { SPEC_KEYS, specCard } from "../spec-card.ts"
-import { EmptyState, Modal } from "../ui/Modal.tsx"
+import { EmptyState, Modal, selectRow } from "../ui/Modal.tsx"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
 import { keycap } from "../ui/widgets.ts"
@@ -49,33 +49,23 @@ function fuzzy(q: string, s: string): number {
 
 type ListItem = { label: Seg[]; detail?: string; right?: string }
 
-/** The rows of a list with a selection (kept in view), as lines `width` wide. */
-export function listLines(t: ReturnType<ReturnType<typeof useUi>["theme"]>, items: ListItem[], selected: number, width: number, height: number): Line[] {
+/** The rows of a list with a selection (kept in view), as lines `width` wide, in the shared Modal row style. */
+export function listLines(
+  t: ReturnType<ReturnType<typeof useUi>["theme"]>,
+  items: ListItem[],
+  selected: number,
+  width: number,
+  height: number,
+  ascii = false,
+): Line[] {
   const start = Math.max(0, Math.min(selected - Math.floor(height / 2), items.length - height))
-  return items.slice(start, start + height).map((it, i) => {
-    const active = start + i === selected
-    const bg = active ? t.selection : undefined
-    const right = it.right ?? ""
-    const labelW = it.label.reduce((n, s) => n + sw(s.text), 0)
-    const detail = it.detail ? clip(` ${it.detail}`, Math.max(0, width - labelW - sw(right) - 6)) : ""
-    const gap = Math.max(1, width - 2 - labelW - sw(detail) - sw(right))
-    return {
-      bg,
-      segs: [
-        { text: active ? "› " : "  ", fg: t.primary, bg },
-        ...it.label.map((s) => ({ ...s, bg, bold: active || s.bold })),
-        { text: detail, fg: t.textMuted, bg },
-        { text: " ".repeat(gap), bg },
-        { text: right, fg: t.textSubtle, bg },
-      ],
-    }
-  })
+  return items.slice(start, start + height).map((it, i) => selectRow(t, { ...it, active: start + i === selected, width, ascii }))
 }
 
 export function ListView(props: { items: ListItem[]; selected: number; width: number; height: number }) {
   const ui = useUi()
   // a single padded text block — per-row reactive texts accumulate stale chunks on update
-  const lines = (): Line[] => listLines(ui.theme(), props.items, props.selected, props.width, props.height)
+  const lines = (): Line[] => listLines(ui.theme(), props.items, props.selected, props.width, props.height, ui.prefs.icons === "ascii")
   return <Txt height={props.height} wrapMode="none" value={toStyled(lines(), props.width, props.height)} />
 }
 
@@ -177,7 +167,7 @@ export function CommandPalette(props: { items: PaletteItem[]; onClose: () => voi
   const body = createMemo((): Line[] => {
     const t = ui.theme()
     const items = filtered().map((it) => ({ label: [{ text: it.label, fg: t.text }], detail: it.detail, right: it.keys }))
-    const list = listLines(t, items, sel(), listW(), BODY_H)
+    const list = listLines(t, items, sel(), listW(), BODY_H, ui.prefs.icons === "ascii")
     if (!showPane()) return list
     const d = doc()
     const mine = d.id === current()?.id

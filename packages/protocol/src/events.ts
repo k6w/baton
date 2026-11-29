@@ -374,6 +374,28 @@ export const EventSchemas = {
   // budget
   "budget.warn": z.object({ scope: z.string(), usedUsd: z.number(), limitUsd: z.number() }),
   "budget.exceeded": z.object({ scope: z.string(), usedUsd: z.number(), limitUsd: z.number() }),
+  /** The run budget was set or raised for this run (`/budget`, or an approved raise). */
+  "budget.set": z.object({ runUsd: z.number(), previousUsd: z.number().optional(), by: z.string().optional() }),
+
+  // routing
+  /** Baton picked the worker's model itself (no model / tier in the spawn): what and why. */
+  "routing.decision": z.object({
+    kind: z.string(),
+    basis: z.enum(["track-record", "no-data"]),
+    adapter: z.string(),
+    model: z.string().optional(),
+    tier: z.enum(["small", "medium", "large"]).optional(),
+    why: z.string(),
+  }),
+  /** A worker's acceptance check ran (envelope agentId): `failures` in a row so far. */
+  "acceptance.result": z.object({ passed: z.boolean(), command: z.string(), failures: z.number() }),
+  /** A cheap-routed worker kept failing acceptance: retry suggested (auto false) or started on the next tier. */
+  "routing.escalated": z.object({
+    fromTier: z.enum(["small", "medium", "large"]),
+    toTier: z.enum(["small", "medium", "large"]),
+    auto: z.boolean(),
+    retryAgentId: z.string().optional(),
+  }),
 
   // orchestrator / misc
   "orch.mode": z.object({ mode: z.string() }),

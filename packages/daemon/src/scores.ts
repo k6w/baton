@@ -40,3 +40,9 @@ export async function candidateAdapters(rt: Runtime): Promise<string[]> {
 export async function pickForTask(rt: Runtime, task: string, candidates?: string[]) {
   return pickAgents(getScorecards(rt), task, candidates?.length ? candidates : await candidateAdapters(rt))
 }
+
+/** Use these rows as the project's scorecards until the next merge / review / exit (tests, imports). */
+export function primeScorecards(rt: Runtime, rows: ScoreRow[]): void {
+  getScorecards(rt)
+  cache.set(rt, { rows, at: Date.now(), dirty: false })
+}

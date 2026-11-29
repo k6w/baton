@@ -11,6 +11,7 @@ import {
   gitInfo,
   loadRoles,
   loadSkills,
+  nextTier,
   notesBlock,
   projectName,
   type Role,
@@ -59,6 +60,16 @@ import { houseRulesBlock, type Rules, rulesActive, staticRulesActive, staticViol
 import { ScreenManager } from "./screen/manager.ts"
 import { noticeStaleHolds } from "./takeover.ts"
 
+/** A worker whose model Baton chose (cost-aware routing): enough to retry it one tier up. */
+export interface RoutedSpawn {
+  kind: string
+  basis: "track-record" | "no-data"
+  tier?: "small" | "medium" | "large"
+  why: string
+  /** The spawn as asked (minus model / tier): an escalated retry repeats it. */
+  retry: SpawnParams
+}
+
 export interface AgentRuntime {
   info: AgentInfo
   adapter: AgentAdapter
@@ -103,6 +114,8 @@ export interface AgentRuntime {
   finishing?: boolean
   /** Failed acceptance checks in a row (the worker gets two more tries). */
   acceptanceTries?: number
+  /** Baton chose its model (cost-aware routing): the tier, and how to start a retry one tier up. */
+  routed?: RoutedSpawn
   /** Its result must list screenshots that exist (frontend / visual-qa role, or a task with evidence: "screenshots"). */
   needsEvidence?: boolean
   /** Sent back once already for missing UI evidence (the next miss is reported to the lead). */
@@ -339,6 +352,8 @@ export class Runtime {
   private runWarned = false
   /** Run budget exceeded: no new prompts or auto-deliveries until the budget is raised. */
   private runStopped = false
+  /** The run budget set for this run (/budget, an approved raise): survives config reloads. */
+  private runBudgetOverride?: number
   /** Run-wide autonomy (normal = per-agent settings). */
   autonomy: Autonomy = "normal"
   private closed = false
@@ -502,6 +517,8 @@ export class Runtime {
       adoptWorkspace?: { path: string; branch?: string; base?: string }
       /** It continues this agent (resume): if its session starts fresh, the first prompt carries its checkpoint brief. */
       restore?: { runId: string; agentId: string }
+      /** Baton routed it (no model / tier asked for): recorded for escalation and learning. */
+      routed?: RoutedSpawn
     },
   ): Promise<AgentInfo> {
     // a role supplies defaults (adapter, model, tier, access, acceptance, skills); explicit params win
@@ -621,11 +638,27 @@ export class Runtime {
       idleSince: Date.now(),
       bg: new BackgroundJobs(),
       ...(evidence ? { needsEvidence: true } : {}),
+      ...(params.routed ? { routed: params.routed } : {}),
     }
     this.agents.set(agentId, rt)
     this.reviewLoops.setWanted(agentId, params.review)
     this.policy.setAccess(agentId, access)
     this.emit({ type: "agent.spawned", data: info }, agentId)
+    if (params.routed)
+      this.emit(
+        {
+          type: "routing.decision",
+          data: {
+            kind: params.routed.kind,
+            basis: params.routed.basis,
+            adapter: adapterId,
+            ...(model ? { model } : {}),
+            ...(params.routed.tier ? { tier: params.routed.tier } : {}),
+            why: params.routed.why,
+          },
+        },
+        agentId,
+      )
     if (missingSkills.length)
       this.emit({ type: "log", data: { level: "warn", message: `[${name}] unknown skills: ${missingSkills.join(", ")} (baton skills lists them)` } }, agentId)
 
@@ -1995,11 +2028,15 @@ export class Runtime {
       id,
     )
     if (ok) {
+      this.emit({ type: "acceptance.result", data: { passed: true, command: cmd, failures: rt.acceptanceTries ?? 0 } }, id)
       rt.acceptanceTries = 0
       rt.acceptanceNote = `acceptance ✓ \`${cmd}\` passed`
       return this.passGates(rt, snap)
     }
     rt.acceptanceTries = (rt.acceptanceTries ?? 0) + 1
+    this.emit({ type: "acceptance.result", data: { passed: false, command: cmd, failures: rt.acceptanceTries } }, id)
+    // a cheap-routed worker failing twice: suggest (or start) a retry on the next tier up
+    if (rt.acceptanceTries === 2 && (await this.escalate(rt, cmd, output, snap))) return
     if (rt.acceptanceTries <= 2) {
       try {
         this.send({
@@ -2303,6 +2340,62 @@ export class Runtime {
 
   // ───────────────────────────── budget ─────────────────────────────
 
+  /** Set (or raise) the run budget for this run only: lifts a budget stop, re-arms the warnings. */
+  setRunBudget(usd: number, by = "user"): { runUsd: number; spentUsd: number } {
+    if (!Number.isFinite(usd) || usd <= 0) throw new Error("budget must be a positive number of dollars")
+    const previous = this.config.budget.run_usd
+    this.runBudgetOverride = usd
+    this.config.budget.run_usd = usd
+    this.state.forecaster.budgetUsd = usd
+    this.emit({ type: "budget.set", data: { runUsd: usd, ...(previous ? { previousUsd: previous } : {}), by } })
+    this.recheckBudgetStops()
+    return { runUsd: usd, spentUsd: this.state.totals.costUsd }
+  }
+
+  /**
+   * After a routed worker's second failed acceptance check: the next tier up (with a model in
+   * [routing]) is suggested to its lead, or — with routing.auto_escalate — started at once on the
+   * same task, and this worker's result goes out as failed. True when the result went out.
+   */
+  private async escalate(rt: AgentRuntime, cmd: string, output: string, snap: TurnSnapshot): Promise<boolean> {
+    const r = rt.routed
+    if (!r?.tier) return false
+    const to = nextTier(r.tier, this.config.routing[rt.info.adapter])
+    if (!to) return false
+    const auto = extraBool(this.projectRoot, this.config, "routing.auto_escalate", false)
+    const lead = rt.info.parentId ?? this.orchestrator()?.info.agentId
+    const id = rt.info.agentId
+    if (!auto) {
+      this.emit({ type: "routing.escalated", data: { fromTier: r.tier, toTier: to, auto: false } }, id)
+      if (lead && this.agents.has(lead))
+        try {
+          this.send({
+            from: "baton",
+            to: lead,
+            kind: "system",
+            body: `[baton] ${rt.info.name} was routed to the ${r.tier} tier and failed its acceptance check twice (\`${cmd}\`). It gets one more try; if that fails too, retry the same task one tier up: spawn_agent(tier: "${to}", …). ([routing] auto_escalate = true lets Baton do this itself.)`,
+          })
+        } catch {}
+      return false
+    }
+    let retry: AgentInfo
+    try {
+      retry = await this.spawn({
+        ...r.retry,
+        tier: to,
+        routed: { ...r, tier: to, why: `escalated from ${r.tier}: ${rt.info.name} failed its acceptance check twice` },
+      })
+    } catch (e) {
+      this.emit({ type: "orch.note", data: { level: "warn", text: `could not escalate ${rt.info.name} to ${to}: ${e instanceof Error ? e.message : e}` } }, id)
+      return false
+    }
+    this.emit({ type: "routing.escalated", data: { fromTier: r.tier, toTier: to, auto: true, retryAgentId: retry.agentId } }, id)
+    rt.acceptanceTries = 0
+    rt.acceptanceNote = `acceptance ✗ \`${cmd}\` failed twice on the ${r.tier} tier — Baton escalated: ${retry.name} retries the task on the ${to} tier and reports to you (stop ${rt.info.name} once you no longer need it):\n${output.split("\n").slice(-15).join("\n")}`
+    this.reportResult(rt, "failed", snap)
+    return true
+  }
+
   private checkBudget(rt: AgentRuntime) {
     const b = this.config.budget
     const view = this.state.agents.get(rt.info.agentId)
@@ -2355,6 +2448,8 @@ export class Runtime {
   applyConfig(next: BatonConfig) {
     const autonomyChanged = next.policy.autonomy !== this.config.policy.autonomy
     this.config = next
+    // a budget set for this run (/budget) outlives config reloads, unless the config now allows more
+    if (this.runBudgetOverride && (!next.budget.run_usd || next.budget.run_usd < this.runBudgetOverride)) next.budget.run_usd = this.runBudgetOverride
     this.policy.configure(next.policy.preset, next.policy.rules)
     this.collab.workspaces.configure(next.workspace)
     this.recheckBudgetStops()

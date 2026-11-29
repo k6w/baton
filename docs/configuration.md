@@ -71,6 +71,38 @@ always trusted.
 A config file that fails to parse while the daemon is running (a half-saved edit) doesn't reset anything: the
 previous settings stay active until the file is valid again (`baton config reload` re-reads it).
 
+## Cost-aware routing and the run budget
+
+When the lead starts a worker without naming a model or tier (and its role or profile doesn't
+either), Baton picks one. It classifies the task (bugfix, tests, docs, …) and looks up how each
+adapter + model did on that kind of task **in this project**: merged work and approved reviews
+count as passes; failed merges, requested changes, failed turns and acceptance checks that failed
+twice count as setbacks. The cheapest model (average spend per worker) with at least
+`[routing] min_samples` outcomes and a pass rate of at least `min_success` wins. Without such
+a record the spawn uses `default_tier`, or the adapter's default model. The spawn response says
+why:
+
+```
+spawned: claude-3 (task dispatched)
+routing: routed to sonnet (medium tier): 12/13 similar bugfix tasks passed, ~$0.08 each
+budget: $1.20 spent · $8.80 left of $10 · forecast $0.90/h · ~$2.10 of $10
+```
+
+An explicit `model` or `tier` (on the spawn, its role or its profile) always wins.
+
+**Escalation.** When a routed worker fails its acceptance check twice, Baton tells the lead to retry
+one tier up (small → medium → large, skipping tiers with no model). With `auto_escalate = true`
+Baton starts that retry itself, with the same task, files and acceptance check, and the first
+worker's result goes back as failed with a note. The failures go into the scorecards, so the next
+task of that kind skips the cheap tier until it has a better record.
+
+**The run budget.** The lead sees `[budget] run_usd` in every `spawn_agent` and `plan_tasks`
+response (spent, left, the forecast). If a new worker's expected cost from its track record is more
+than what's left, Baton asks you in the inbox to raise the budget by the shortfall. If you say no,
+the worker isn't started and the lead gets told why. `/budget <usd>` sets or raises the budget
+for the current run (it outlasts config reloads); `/budget` alone shows what's spent and what's
+left. The costs overlay (ctrl+e) breaks spend down per tier.
+
 ## Full reference
 
 ```toml
@@ -143,7 +175,7 @@ reviews = true                    # save review findings (changes requested) as 
 frontend = [{ role = "frontend", adapter = "claude" }, { role = "tester", adapter = "codex" }]
 
 [budget]
-run_usd = 10                      # interrupt everything at $10 (warn at warn_at × limit)
+run_usd = 10                      # interrupt everything at $10 (warn at warn_at × limit); the lead plans against it
 per_agent_usd = 3
 max_agents = 16
 soft_max_agents = 4               # above this, the orchestrator must get your OK to spawn more
@@ -244,9 +276,14 @@ draft = true
 # otlp_endpoint = "http://localhost:4318"   # OpenTelemetry traces: invoke_agent / execute_tool spans (no content)
 # headers = { "x-honeycomb-team" = "…" }
 
-[routing]                         # spawn_agent(tier: …) → model
+[routing]                         # spawn_agent(tier: …) → model; no tier/model → Baton routes by track record
 claude = { small = "haiku", medium = "sonnet", large = "opus" }
 # codex = { small = "…", large = "…" }
+min_success = 0.8                 # route to a model only if ≥80% of its similar tasks here passed …
+min_samples = 3                   # … over at least 3 outcomes (merges, reviews, acceptance checks)
+# default_tier = "medium"         # without enough history (unset: the adapter's default model)
+auto_escalate = false             # true: a routed worker failing acceptance twice is retried one tier up
+# auto = false                    # turn automatic routing off
 
 [bus]
 heartbeat_s = 15                  # worker → lead heartbeats/progress in the bus log (0 = off)
@@ -362,7 +399,7 @@ validate) falls back to `default`.
 | `{ctx}` / `{ctx_bar}` | how full the lead's context window is: `ctx 62%` / `ctx ▰▰▰▱▱ 62%` (warning from 80 %, error from 95 %) |
 | `{elapsed}` | how long the run has been going |
 | `{burn}` | spend rate over the last 10 minutes, `$0.41/h` |
-| `{budget}` | spend against `budget.run_usd`, `$1.20/$5` |
+| `{budget}` | spend against the run budget and what is left, `$1.20/$5 · $3.80 left` (follows `/budget`) |
 | `{vim}` | `NORMAL` / `INSERT` when vim mode is on |
 | `{queue}` | messages waiting for a busy agent, `◌ 2 queued` |
 | `{custom}` | the first line your `status_command` printed |

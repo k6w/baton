@@ -7,9 +7,11 @@ import {
   type AttentionItem,
   attentionItems,
   BUILTIN_LAYOUT_PRESETS,
+  budgetView,
   configDir,
   type DockPane as DockKind,
   type FeedItem,
+  formatBudget,
   planLayout,
   projectBatonDir,
   urgentCount,
@@ -789,6 +791,19 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       case "costs":
         ui.setOverlay("costs")
         break
+      case "budget": {
+        if (!arg) {
+          ui.toast(formatBudget(budgetView(ui.run.budgetUsd ?? ui.config.budget.run_usd, ui.run.totals.costUsd)))
+          break
+        }
+        const usd = Number(arg.replace(/^\$/, ""))
+        if (!Number.isFinite(usd) || usd <= 0) {
+          ui.toast("usage: /budget <usd> — e.g. /budget 20", "warn")
+          break
+        }
+        void call(ui.client?.call("run.budget", { usd }), (r) => ui.toast(`run budget: $${r.runUsd} — ${formatBudget(budgetView(r.runUsd, r.spentUsd))}`))
+        break
+      }
       case "timeline":
         ui.setOverlay("timeline")
         break

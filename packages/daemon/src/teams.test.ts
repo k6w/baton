@@ -23,6 +23,7 @@ const row = (adapter: string, score: number, extra: Partial<ScoreRow> = {}): Sco
   changesRequested: 0,
   failedTurns: 0,
   interrupted: 0,
+  acceptanceFailed: 0,
   costUsd: 1.5,
   score,
   ...extra,

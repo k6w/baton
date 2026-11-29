@@ -336,10 +336,19 @@ export const BatonConfig = z.object({
    * Project-level plugins only load after `baton trust` (they run code from the repo).
    */
   plugins: z.array(z.string()).default([]),
-  /** Model per difficulty tier, per adapter: spawn_agent(tier: "small") picks routing.<adapter>.small. */
-  routing: z.record(z.string(), z.object({ small: z.string().optional(), medium: z.string().optional(), large: z.string().optional() })).default({
-    claude: { small: "haiku", medium: "sonnet", large: "opus" },
-  }),
+  /**
+   * Model per difficulty tier, per adapter: spawn_agent(tier: "small") picks routing.<adapter>.small.
+   * Scalar keys next to the adapter tables (min_success, min_samples, auto_escalate, default_tier,
+   * auto) are routing settings: read them with routingSettings().
+   */
+  routing: z
+    .preprocess(
+      (v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([, x]) => x && typeof x === "object")) : v),
+      z.record(z.string(), z.object({ small: z.string().optional(), medium: z.string().optional(), large: z.string().optional() })),
+    )
+    .default({
+      claude: { small: "haiku", medium: "sonnet", large: "opus" },
+    }),
   /** `baton update --local`: the Baton source checkout to build from (when not run inside it). */
   update: z
     .object({

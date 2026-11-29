@@ -3,7 +3,7 @@
  * dock kind in a layout preset updating live, the overlay (alt+n, /planmd) and `e` saving an
  * $EDITOR edit as the user's.
  */
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -18,6 +18,9 @@ import { UiContext } from "./context.ts"
 import { DEFAULT_COMMANDS, Keymap } from "./keymap.ts"
 import { PLAN_FRESH_MS, planDocLines, planHeadline } from "./plan-doc.ts"
 import { createUiState } from "./state.ts"
+
+// a real daemon + the app under the test renderer: more than bun's 5 s default on CI runners
+setDefaultTimeout(60_000)
 
 let d: Daemon
 let client: BatonClient

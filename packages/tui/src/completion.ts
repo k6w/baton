@@ -61,7 +61,7 @@ export const LOCAL_COMMANDS: Record<string, string> = {
 export const REMOTE_COMMANDS: Record<string, string> = {
   spawn: "/spawn [role] [adapter] [count] [label…] — a tester, a reviewer, 3 codex agents…",
   roles: "/roles — what workers can be: tester, reviewer, debugger, … and yours",
-  skills: "/skills — skills workers can load (.baton/skills)",
+  skills: "/skills [add <git url | owner/repo> · confirm · cancel · remove <name>] — skills workers can load, and where they came from",
   notes: "/notes [add <text>] — what the team learned about this project",
   team: "/team <name> [task] — start a saved team ([teams] in the config)",
   features: "/features [name on|off] — switch roles, skills, acceptance checks, team notes",
@@ -243,6 +243,14 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
         break
       case "pr":
         options = [{ v: "confirm", d: "push a baton/… branch and open the pull request" }]
+        break
+      case "skills":
+        options = [
+          { v: "add", d: "install skills from a git url or owner/repo (shows them first)" },
+          { v: "confirm", d: "install the skills /skills add showed" },
+          { v: "cancel", d: "drop the pending install" },
+          { v: "remove", d: "uninstall a skill installed from git" },
+        ]
         break
       case "approve":
       case "deny":

@@ -16,6 +16,7 @@ import { listRecipes, renderRecipe } from "./recipes.ts"
 import { remoteInputRefusal } from "./remote-allow.ts"
 import type { Runtime } from "./runtime.ts"
 import { type Clock, describeWhen, scheduleLines, schedulerFor, splitSchedule } from "./schedule.ts"
+import { cancelSkillAdd, confirmSkillAdd, previewSkillAdd, removeSkill, skillsGallery } from "./skills-gallery.ts"
 import { handBack } from "./takeover.ts"
 import { describeMembers, noteRecipe, readTeams, recipeUsed, removeTeam, saveTeam, teamLines } from "./teams.ts"
 
@@ -194,7 +195,7 @@ function checkScheduled(rt: Runtime, command: string, origin: "remote" | undefin
   if (refused) throw new Error(refused)
 }
 
-async function handleCommand(rt: Runtime, text: string, opts: { who?: string; origin?: "remote" } = {}): Promise<InputResult> {
+async function handleCommand(rt: Runtime, text: string, opts: { who?: string; origin?: "remote"; shell?: boolean } = {}): Promise<InputResult> {
   const [cmdRaw, ...args] = text.slice(1).split(/\s+/)
   const cmd = (cmdRaw ?? "").toLowerCase()
   /** The command's text after its name, as typed (quotes kept). */
@@ -255,14 +256,22 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
     }
     case "skills": {
       if (!rt.config.features.skills) return off("skills")
-      const list = [...rt.skills().values()]
-      return {
-        routedTo: [],
-        command: cmd,
-        output: list.length
-          ? `${list.map((x) => `${x.name.padEnd(16)} ${x.description}`).join("\n")}\nworkers load them with load_skill · the lead gives them with spawn_agent(skills)`
-          : "no skills yet: add folders with a SKILL.md to .baton/skills/ (baton skill new <name>)",
+      const sub = args[0]?.toLowerCase()
+      if (sub === "add" || sub === "install" || sub === "confirm" || sub === "cancel" || sub === "remove") {
+        // installing writes files agents will follow: only for the person at this machine's terminal
+        if (!opts.shell)
+          throw new Error(`/skills ${sub} only works in Baton's own terminal app (or baton skills ${sub === "confirm" ? "add" : sub} in a shell)`)
+        const output =
+          sub === "confirm"
+            ? confirmSkillAdd(rt)
+            : sub === "cancel"
+              ? cancelSkillAdd(rt)
+              : sub === "remove"
+                ? removeSkill(rt, args[1])
+                : await previewSkillAdd(rt, args.slice(1))
+        return { routedTo: [], command: cmd, output }
       }
+      return { routedTo: [], command: cmd, output: skillsGallery(rt) }
     }
     case "notes": {
       if (!rt.config.features.notes) return off("notes")

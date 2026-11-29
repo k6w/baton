@@ -39,7 +39,6 @@ import {
   knownUpdate,
   loadConfig,
   loadRoles,
-  loadSkills,
   notesPath,
   projectPaths,
   readNotes,
@@ -54,6 +53,7 @@ import { listThemes, loadTheme } from "@batonsh/themes"
 import { memoryCheck, strayHomeBaton } from "./doctor.ts"
 import { runHeadless } from "./headless.ts"
 import { ask, detectAgents, initProject, isInitialized } from "./init.ts"
+import { cmdSkillsSub, SKILLS_USAGE, skillsList } from "./skills.ts"
 import { c } from "./style.ts"
 import { exeName, installDir, isCompiled, rollback, swapInstall } from "./swap.ts"
 import { update } from "./update.ts"
@@ -100,10 +100,16 @@ function parseArgs(argv: string[]): Args {
           "resume",
           "source",
           "install-dir",
+          "path",
+          "name",
+          "ref",
+          "output",
         ].includes(k)
       )
         out.flags[k] = argv[++i] as string
       else out.flags[k] = true
+    } else if (a === "-o" && argv[i + 1] && !argv[i + 1]!.startsWith("-")) {
+      out.flags.output = argv[++i] as string
     } else if (a.startsWith("-") && a.length > 1) {
       for (const ch of a.slice(1)) out.flags[{ y: "yes", h: "help", v: "version", j: "json", c: "continue" }[ch] ?? ch] = true
     } else out._.push(a)
@@ -639,11 +645,11 @@ Put examples, templates or scripts next to this file; the agent sees the list an
     console.log(`${c.green("✓")} ${join(dir, "SKILL.md")}\n${c.dim("workers load it with load_skill; the lead can hand it out with spawn_agent(skills)")}`)
     return
   }
+  if (await cmdSkillsSub(root, args)) return
+  if (args._[0] && args._[0] !== "list" && args._[0] !== "ls") throw new Error(SKILLS_USAGE)
   const loaded = loadConfig({ projectRoot: root })
   offHint(loaded.config, "skills")
-  const skills = [...loadSkills(root, loaded.config).values()]
-  if (!skills.length) return console.log(c.dim("no skills yet: baton skill new <name> (or add folders with a SKILL.md to .baton/skills/)"))
-  for (const sk of skills) console.log(`  ${c.bold(sk.name.padEnd(18))} ${sk.description}${c.dim(` · ${sk.source}`)}`)
+  skillsList(root, loaded.config)
 }
 
 /** Listing a switched-off feature still works, with a line saying agents don't get it. */
@@ -1118,6 +1124,7 @@ ${b("Commands")}
   baton update --local [--source <dir>]   build from a source checkout and install it · --rollback undoes an update
                --all restarts every project's daemon · --now interrupts busy agents · --no-restart
   baton roles | skills | notes   what workers can be, know and remember (role new · skill new · notes add)
+  baton skills add <git url | owner/repo>[#ref]   install skills from git (update [name] · remove <name>)
   baton features [name on|off]  switch roles, skills, acceptance checks, team notes
   baton issue <n>       start with a GitHub issue        baton pr [-y]         PR from what the run merged
   baton replay [run]    watch a past run play back (space pause · , . moments · - + speed)

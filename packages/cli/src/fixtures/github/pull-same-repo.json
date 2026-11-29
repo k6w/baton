@@ -1,0 +1,7 @@
+{
+  "number": 40,
+  "title": "Faster search",
+  "body": "Uses an index.",
+  "head": { "ref": "feat/search", "sha": "abc", "repo": { "full_name": "acme/app" } },
+  "base": { "ref": "main", "sha": "def", "repo": { "full_name": "acme/app" } }
+}

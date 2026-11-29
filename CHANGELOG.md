@@ -18,6 +18,13 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
   stores the current arrangement in `.baton/config.toml` `[ui.layouts.<name>]` (or `.baton/ui.json` with
   `ui.remember = "project"`), `/layout delete <name>` removes it. `/layout focus` now picks the focus preset;
   the single-agent layout is `/layout base focus` (or ctrl+l).
+**GitHub app mode**
+- Comment `/baton <task>` on an issue or pull request and a GitHub Action runs Baton headless: an issue gets a
+  `baton/issue-<n>` branch and a PR that closes it, a PR gets commits pushed to its branch, and a review comment
+  gets a follow-up run answered in its thread (optionally, any change request on a `baton/*` PR). Only users with
+  write/maintain/admin can trigger it, fork PRs are refused, runs are capped by time, cost and agents, and every
+  reply (summary, checks run, cost, or a failure with the log tail) is redacted. `baton github init` writes the
+  workflow; see docs/github.md.
 
 **Skills from git**
 - `baton skills add <git url | owner/repo>[#ref]` installs skills from a repository: it shows the names,

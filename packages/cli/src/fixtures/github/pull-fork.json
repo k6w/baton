@@ -1,0 +1,7 @@
+{
+  "number": 41,
+  "title": "Drive-by fix",
+  "body": "",
+  "head": { "ref": "patch-1", "sha": "abc", "repo": { "full_name": "mallory/app", "fork": true } },
+  "base": { "ref": "main", "sha": "def", "repo": { "full_name": "acme/app" } }
+}

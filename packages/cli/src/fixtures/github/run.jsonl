@@ -1,0 +1,15 @@
+{"type":"agent.spawned","agentId":"lead","data":{"name":"lead","adapter":"claude","isOrchestrator":true}}
+{"type":"turn.started","agentId":"lead","data":{"turnId":"t1"}}
+{"type":"agent.spawned","agentId":"w1","data":{"name":"claude-1","adapter":"claude"}}
+{"type":"tool.call","agentId":"w1","data":{"toolCallId":"c1","kind":"edit","name":"Edit","title":"Edit(src/login.ts)"}}
+{"type":"tool.call","agentId":"w1","data":{"toolCallId":"c2","kind":"execute","name":"Bash","title":"Ran bun test src/login.test.ts"}}
+{"type":"tool.update","agentId":"w1","data":{"toolCallId":"c2","status":"completed"}}
+{"type":"tool.call","agentId":"w1","data":{"toolCallId":"c3","kind":"execute","name":"Bash","title":"Ran bunx tsc --noEmit"}}
+{"type":"tool.update","agentId":"w1","data":{"toolCallId":"c3","status":"failed","summary":"1 error"}}
+{"type":"usage.updated","agentId":"w1","data":{"input":10,"output":5,"costUsd":0.4,"mode":"cumulative"}}
+{"type":"usage.updated","agentId":"w1","data":{"input":20,"output":9,"costUsd":0.9,"mode":"cumulative"}}
+{"type":"usage.updated","agentId":"lead","data":{"costUsd":0.1,"mode":"delta"}}
+{"type":"usage.updated","agentId":"lead","data":{"costUsd":0.15,"mode":"delta"}}
+{"type":"message.completed","agentId":"w1","data":{"role":"assistant","text":"worker done"}}
+not json at all
+{"type":"message.completed","agentId":"lead","data":{"role":"assistant","text":"Fixed the Safari click handler and added a regression test."}}

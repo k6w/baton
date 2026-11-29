@@ -15,6 +15,7 @@ import { formatPoll, getPoll, startPoll } from "./poll.ts"
 import { listReports, readReport, saveReport } from "./reports.ts"
 import type { AgentRuntime, Runtime } from "./runtime.ts"
 import { pickForTask } from "./scores.ts"
+import { ciStatus, formatCi, formatUpdate, prMerge, prUpdate, ship, shipCtx, startTrain, trainFor } from "./train.ts"
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean }
 
@@ -966,6 +967,82 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
           if (!t) return fail(`no agent "${a.name}"`)
           rt.rename(t.info.agentId, undefined, a.label)
           return ok("ok")
+        }),
+    )
+
+    // ───────────── shipping: PRs and the merge train (gh) ─────────────
+    server.registerTool(
+      "ship",
+      {
+        description:
+          "Open a pull request from a worker's work (merged into the project or still in its worktree) or a branch: one commit on a fresh baton/ship-… branch off origin/<default>, pushed, PR body = the worker's result + a Verification section. Returns the PR number.",
+        inputSchema: {
+          agent: z.string().optional().describe("the worker whose work to ship"),
+          branch: z.string().optional().describe("or: a branch (local or on the remote) to ship as one commit"),
+          title: z.string().optional(),
+          body: z.string().optional().describe("PR description (default: the worker's result)"),
+          draft: z.boolean().optional(),
+        },
+      },
+      (a) =>
+        guard(async () => {
+          const ref = a.agent ?? a.branch
+          if (!ref) return fail("pass agent or branch")
+          const r = await ship(shipCtx(rt), ref, { title: a.title, body: a.body, draft: a.draft })
+          return ok(`opened #${r.number}: ${r.url} (${r.branch} → ${r.base}, ${r.files.length} file(s)). Next: ci_status(${r.number}) or train([${r.number}]).`)
+        }),
+    )
+
+    server.registerTool(
+      "ci_status",
+      {
+        description:
+          "Per-check CI status of a pull request; for failed jobs, the log lines that matter (bun (fail) lines, test:ci FLAKY/FAILING verdicts, tsc/biome errors) and whether the failure looks flaky, infrastructural or real.",
+        inputSchema: { pr: z.number().int().positive() },
+      },
+      (a) => guard(async () => ok(formatCi(await ciStatus(shipCtx(rt), a.pr)))),
+    )
+
+    server.registerTool(
+      "pr_update",
+      {
+        description:
+          "Merge origin/<default> into a PR's branch and push (never forced). On conflicts it reports the files and hands them to the worker that wrote the PR (the merge waits in a worktree); call pr_update again once they're resolved to commit and push.",
+        inputSchema: { pr: z.number().int().positive() },
+      },
+      (a) => guard(async () => ok(formatUpdate(await prUpdate(shipCtx(rt), a.pr)))),
+    )
+
+    server.registerTool(
+      "pr_merge",
+      {
+        description:
+          "Squash-merge a PR when all its checks passed; refuses otherwise. force: true asks the user to approve merging anyway in the inbox (only their yes merges). Never bypasses repository rules.",
+        inputSchema: { pr: z.number().int().positive(), force: z.boolean().optional() },
+      },
+      (a) =>
+        guard(async () => {
+          const r = await prMerge(shipCtx(rt), a.pr, { force: a.force })
+          return r.merged ? ok(r.detail) : fail(r.detail)
+        }),
+    )
+
+    server.registerTool(
+      "train",
+      {
+        description:
+          "Merge train: queue PRs and land them one at a time in the background — update each from the default branch, wait for its checks, retry a flaky or infrastructural failure once, squash-merge when green, then the next. Stops and messages you with the log excerpt on anything else. No prs: show the train. stop: true halts it after the current step.",
+        inputSchema: { prs: z.array(z.number().int().positive()).optional(), stop: z.boolean().optional() },
+      },
+      (a) =>
+        guard(() => {
+          const t = trainFor(rt)
+          if (a.stop) {
+            t.stop()
+            return ok(`stopping: ${t.line()}`)
+          }
+          if (!a.prs?.length) return ok(`${t.line()}${t.running ? "" : " (idle)"}`)
+          return ok(`${startTrain(rt, a.prs)}\nYou get a message when it finishes or stops.`)
         }),
     )
   }

@@ -87,6 +87,7 @@ export const REMOTE_COMMANDS: Record<string, string> = {
   approve: "/approve [all]",
   issue: "/issue <n|url> — hand a GitHub issue to the lead",
   pr: "/pr [title] — preview a PR from merged work · /pr confirm to open it",
+  train: "/train <pr…> — land PRs one at a time when CI is green · /train stop",
   deny: "/deny [all]",
 }
 

@@ -22,6 +22,7 @@ import { formatSelftest, realEstimate, runSelftest, type SelftestOptions, type S
 import { cancelSkillAdd, confirmSkillAdd, previewSkillAdd, removeSkill, skillsGallery } from "./skills-gallery.ts"
 import { handBack } from "./takeover.ts"
 import { describeMembers, noteRecipe, readTeams, recipeUsed, removeTeam, saveTeam, teamLines } from "./teams.ts"
+import { parsePrList, startTrain, trainFor } from "./train.ts"
 
 export interface InputResult {
   routedTo: string[]
@@ -99,6 +100,7 @@ export const DAEMON_COMMANDS: Record<string, string> = {
   recipe: "/recipe <name> <task> — run a proven multi-agent workflow (best-of-3, plan-execute, …)",
   issue: "/issue <n|url> — hand a GitHub issue to the orchestrator",
   pr: "/pr [title] — preview a pull request from what this run merged · /pr confirm [title] — push + open it",
+  train: "/train <pr…> — land PRs one at a time when CI is green (merge train) · /train — show it · /train stop",
   team: "/team [name [task]] · /team save <name> · /team remove <name> — saved teams with their track record",
   schedule:
     '/schedule "<when>" <command> — run it later / repeatedly ("every weekday 9:00", "every 30m", "in 20m", cron) · /schedule list · /schedule cancel <id>',
@@ -416,6 +418,18 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
         command: cmd,
         output: `PR preview: "${p.title}" · ${p.files.length} file${p.files.length === 1 ? "" : "s"} (${p.files.slice(0, 6).join(", ")}${p.files.length > 6 ? ", …" : ""}) · ${p.repo.owner}/${p.repo.repo} ${p.branch} → ${p.base}${rt.config.github.draft ? " (draft)" : ""}. Your working tree and branch stay as they are. Run /pr confirm to push and open it.`,
       }
+    }
+    case "train": {
+      if (!args.length) {
+        const t = trainFor(rt)
+        return { routedTo: [], command: cmd, output: `${t.line()}${t.running ? "" : " (idle)"} · ${DAEMON_COMMANDS.train}` }
+      }
+      if (args[0] === "stop") {
+        const t = trainFor(rt)
+        t.stop()
+        return { routedTo: [], command: cmd, output: `stopping after the current step: ${t.line()}` }
+      }
+      return { routedTo: [], command: cmd, output: startTrain(rt, parsePrList(args)) }
     }
     case "autonomy":
     case "yolo": {

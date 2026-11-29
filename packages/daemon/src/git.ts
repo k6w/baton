@@ -436,3 +436,37 @@ export async function stagedPaths(cwd: string): Promise<string[]> {
   const r = await git(cwd, ["diff-index", "--cached", "-z", "--name-only", "HEAD"], { allowFail: true })
   return r.code === 0 ? r.stdout.split("\0").filter(Boolean) : []
 }
+
+/** One `-U0` hunk: the base lines it replaces (`start`, `count`; count 0 = an insertion after `start`) and its +/- lines. */
+export interface Hunk {
+  start: number
+  count: number
+  lines: string[]
+}
+
+/** Zero-context hunks of `path` between two tree-ish objects (path relative to `cwd`). */
+export async function diffHunks(cwd: string, from: string, to: string, path: string): Promise<Hunk[]> {
+  const r = await git(cwd, ["diff", "-U0", "--no-color", "--no-renames", "--no-ext-diff", from, to, "--", path], { env: NO_INDEX, allowFail: true })
+  if (r.code !== 0) return []
+  return parseHunks(r.stdout)
+}
+
+export function parseHunks(patch: string): Hunk[] {
+  const out: Hunk[] = []
+  let cur: Hunk | undefined
+  for (const line of patch.split("\n")) {
+    const m = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/.exec(line)
+    if (m) {
+      cur = { start: Number(m[1]), count: m[2] === undefined ? 1 : Number(m[2]), lines: [] }
+      out.push(cur)
+    } else if (line.startsWith("diff "))
+      cur = undefined // next file: its ---/+++ header lines are not body
+    else if (cur && (line[0] === "+" || line[0] === "-")) cur.lines.push(line)
+  }
+  return out
+}
+
+/** Base lines a hunk touches, inclusive: an insertion touches the line it goes after (both sides inserting there collide). */
+export function hunkSpan(h: Hunk): [number, number] {
+  return h.count === 0 ? [h.start, h.start] : [h.start, h.start + h.count - 1]
+}

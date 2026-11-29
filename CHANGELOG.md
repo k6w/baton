@@ -13,6 +13,12 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
   End all / Keep all / Choose…, plus "remember for <program>"; nothing is ended while undecided. Kept ones show in `/mem`
   under "Left running by agents" (`k` ends one). `[resources] leftovers = "ask" | "end" | "keep"` and
   `[resources.leftover_rules]` decide without asking.
+**Live conflict prevention**
+- When two busy workers change the same lines, the one that should yield (never the lead; then `conflict_priority`,
+  file claims, who started editing there later) is steered to stop and wait, and its card shows `waiting on <other>`.
+  The lead gets both overlapping hunks and the options. Once the other's work is merged, Baton syncs the paused
+  worktree and resumes it. `[workspace] conflict_prevention = "pause" | "warn" | "off"`, `conflict_min_lines`,
+  `conflict_interrupt`. See "Conflict prevention" in docs/workspaces.md.
 
 **Cost-aware routing and a run budget the lead plans against**
 - Spawns without a model or tier go to the cheapest adapter + model that cleared `[routing] min_success`

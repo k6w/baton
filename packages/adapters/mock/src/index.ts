@@ -175,6 +175,12 @@ class MockSession implements AgentSession {
   async interrupt(): Promise<void> {
     if (!this.running) return
     this.aborted = true
+    // wake the turn's pending delay so it ends now (as a real agent does), not when a slow timer fires
+    for (const [t, resolve] of this.timers) {
+      clearTimeout(t)
+      resolve()
+    }
+    this.timers.clear()
     for (const [id, d] of this.pendingPerms) {
       d.resolve(null)
       this.pendingPerms.delete(id)
@@ -216,7 +222,7 @@ class MockSession implements AgentSession {
 
   private sleep(ms: number): Promise<void> {
     const t = ms * this.speed
-    if (t <= 0 || this.closed) return Promise.resolve()
+    if (t <= 0 || this.closed || this.aborted) return Promise.resolve()
     return new Promise((r) => {
       const timer = setTimeout(() => {
         this.timers.delete(timer)

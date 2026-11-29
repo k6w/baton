@@ -22,6 +22,11 @@ jobs:
         with:
           bun-version: 1.3.10
       - run: bun install --frozen-lockfile
+      - name: No leftover merge-conflict markers
+        run: |
+          if git grep -nE '^(<<<<<<<|>>>>>>>)( |$)' -- . ':!*.patch'; then
+            echo "::error::merge-conflict markers are committed (see the lines above)"; exit 1
+          fi
       - run: bun scripts/version.ts --check
       - run: bunx tsc -p tsconfig.json --noEmit
       - run: bunx biome check .

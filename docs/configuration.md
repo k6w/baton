@@ -223,6 +223,9 @@ api_url = "https://api.github.com"   # GitHub Enterprise: https://ghe.example.co
 remote = "origin"
 draft = true
 
+[update]
+# source = "~/code/baton"        # baton update --local builds from this checkout (when not run inside one)
+
 [telemetry]
 # otlp_endpoint = "http://localhost:4318"   # OpenTelemetry traces: invoke_agent / execute_tool spans (no content)
 # headers = { "x-honeycomb-team" = "…" }

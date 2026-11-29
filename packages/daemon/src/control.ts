@@ -91,7 +91,8 @@ export interface ControlLimits {
 
 export interface ControlServer {
   path: string
-  stop(): void
+  /** Tell clients why (`daemon.closing`), then stop listening. */
+  stop(closing?: { reason: string; version?: string }): void
   clients(): number
 }
 
@@ -103,7 +104,12 @@ type Handler<M extends ControlMethod> = (params: ControlParams<M>, conn: Conn) =
 export function startControlServer(
   rt: Runtime,
   socketPath: string,
-  hooks: { onShutdown: () => void; onClientsChanged?: (n: number) => void; reloadConfig?: () => { errors: string[] } },
+  hooks: {
+    /** `update`: shutting down for a new Baton (see update-restart.ts). */
+    onShutdown: (update?: { version: string; drainMs?: number; interrupt?: boolean }) => void
+    onClientsChanged?: (n: number) => void
+    reloadConfig?: () => { errors: string[] }
+  },
   limits: ControlLimits = {},
 ): ControlServer {
   // a stale socket file (POSIX); Windows named pipes vanish with their server
@@ -290,9 +296,11 @@ export function startControlServer(
           .filter((l) => /^\d+\./.test(l)),
       })),
     }),
-    "daemon.shutdown": () => {
-      setTimeout(hooks.onShutdown, 10)
-      return { ok: true }
+    "daemon.shutdown": (p) => {
+      const update = p?.update && typeof p.update.version === "string" ? p.update : undefined
+      const busy = [...rt.agents.values()].filter((a) => a.busy && !a.closing).map((a) => a.info.name)
+      setTimeout(() => hooks.onShutdown(update), 10)
+      return update ? { ok: true, runId: rt.runId, busy } : { ok: true }
     },
   }
 
@@ -552,8 +560,8 @@ export function startControlServer(
   return {
     path: socketPath,
     clients: () => conns.size,
-    stop() {
-      for (const c of conns) c.peer.notify("daemon.closing", { reason: "shutdown" })
+    stop(closing = { reason: "shutdown" }) {
+      for (const c of conns) c.peer.notify("daemon.closing", closing)
       stopListener()
       if (process.platform !== "win32" && existsSync(socketPath)) unlinkSync(socketPath)
     },

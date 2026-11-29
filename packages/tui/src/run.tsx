@@ -23,6 +23,8 @@ export interface RunTuiOptions {
   replay?: { events: BatonEvent[]; title: string /** Open paused just after this event (the timeline's enter). */; atSeq?: number }
   /** Open with this overlay showing (`baton --resume` opens the run history). */
   overlay?: "history"
+  /** Shown once as a toast when the screen comes up (e.g. "Baton updated to 0.5.0"). */
+  notice?: string
 }
 
 export interface RunTuiResult {
@@ -31,6 +33,8 @@ export interface RunTuiResult {
   replay?: string
   /** …at this event. */
   replayAt?: number
+  /** The daemon restarted for an update to this version: reconnect (on the new binary). */
+  updated?: string
 }
 
 export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
@@ -109,6 +113,12 @@ export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
   const offClose = replay
     ? () => {}
     : opts.client.onClose((reason) => {
+        // `baton update` restarts the daemon on the new version: the caller reconnects
+        if (opts.client.closing?.reason === "update") {
+          ui.toast(`Baton is restarting on ${opts.client.closing.version ?? "a new version"}…`)
+          setTimeout(() => exit({ shutdown: false, updated: opts.client.closing?.version ?? "" }), 300)
+          return
+        }
         ui.toast(`daemon connection lost: ${reason}`, "error")
         setTimeout(() => exit({ shutdown: false }), 1500)
       })
@@ -122,6 +132,7 @@ export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
     renderer,
   )
   if (opts.overlay && !replay) ui.setOverlay(opts.overlay)
+  if (opts.notice) ui.toast(opts.notice)
   // replays start playing right away, from the first event
   if (replay) {
     const at = opts.replay?.atSeq !== undefined ? replay.events.findIndex((e) => e.seq >= opts.replay!.atSeq!) : -1

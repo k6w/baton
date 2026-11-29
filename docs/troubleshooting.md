@@ -63,9 +63,23 @@ Look at `.baton/run/batond.log` in the project: startup errors are written there
 then `baton` gives you a fresh daemon. `baton ps` shows what's running.
 
 **After `baton update` something behaves like the old version**
-Running daemons keep the version they started with. Start `baton` in the project again: it
-notices the older daemon and offers to restart it (the agents that were running come back).
-`baton stop` then `baton --continue` does the same by hand.
+`baton update` restarts this project's daemon (`--all`: every project's). Other projects' daemons,
+or ones updated with `--no-restart`, keep the version they started with: start `baton` there and it
+offers to restart it (the agents that were running come back). `baton update --all` restarts them
+all; `baton stop` then `baton --continue` does the same by hand.
+
+**The update said "the old daemon is still shutting down"**
+An agent was still finishing its turn when the wait (`--timeout`, default 120 s) ran out. Once it
+is gone, `baton` starts the new daemon and resumes the run. `--now` interrupts busy agents instead.
+
+**The new version is broken**
+`baton update --rollback` puts the previous binary (`baton.old` / `baton.exe.old`, next to the
+installed one) back and restarts the daemon on it. A binary that doesn't run is never installed in
+the first place: it is checked before and after the swap, and the old one is restored on failure.
+
+**`baton update --local` says there's no source**
+Run it inside a Baton checkout, pass `--source <dir>`, or set `update.source` in your global config.
+Building needs `bun` on PATH.
 
 **Where is everything stored?**
 - `.baton/config.toml`: project settings (commit it).

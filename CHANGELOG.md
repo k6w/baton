@@ -5,6 +5,9 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+**`baton update --local`, and updates that keep the run**
+- `baton update --local [--source <dir>]` builds Baton from a source checkout and installs it; every update (release or local) is checked before and after the swap and restores the previous binary on failure, keeps it for `baton update --rollback`, and restarts the daemon (`--all`: every project's) with the run resumed — busy agents finish their turn first (`--now` interrupts them) and open TUIs reconnect.
+
 **Agents can ask you questions**
 - When an agent needs a decision only you can make, it asks a multiple-choice question (1–4 questions,
   2–4 options each, and you can always type your own answer). Claude Code's `AskUserQuestion` and the

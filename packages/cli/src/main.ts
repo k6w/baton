@@ -21,7 +21,7 @@
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir, totalmem } from "node:os"
 import { basename, join, resolve } from "node:path"
-import { gcWorktrees, runDaemonProcess, socketPathFor, startDaemon, worktreeRoot } from "@batonsh/daemon"
+import { gcWorktrees, listDaemons, runDaemonProcess, socketPathFor, startDaemon, worktreeRoot } from "@batonsh/daemon"
 import {
   addNote,
   BatonConfig,
@@ -47,13 +47,15 @@ import {
   updateCommand,
 } from "@batonsh/kernel"
 import { availableMemory, BATON_VERSION, CONTROL_PROTOCOL_VERSION, ControlErrorCode, REQUIRED_PARAMS } from "@batonsh/protocol"
-import { BatonClient, connect, daemonListening, discoverSocket } from "@batonsh/sdk"
+import { BatonClient, connect, daemonListening, discoverSocket, waitForDaemonGone } from "@batonsh/sdk"
 import { listThemes, loadTheme } from "@batonsh/themes"
 import { memoryCheck, strayHomeBaton } from "./doctor.ts"
 import { runHeadless } from "./headless.ts"
 import { ask, detectAgents, initProject, isInitialized } from "./init.ts"
 import { c } from "./style.ts"
+import { exeName, installDir, isCompiled, rollback, swapInstall } from "./swap.ts"
 import { update } from "./update.ts"
+import { buildFromSource, findSource, restartDaemons, startInstalledDaemon } from "./update-local.ts"
 
 const c_ = c
 
@@ -94,6 +96,8 @@ function parseArgs(argv: string[]): Args {
           "host",
           "public-url",
           "resume",
+          "source",
+          "install-dir",
         ].includes(k)
       )
         out.flags[k] = argv[++i] as string
@@ -153,24 +157,55 @@ async function replayRun(client: BatonClient, config: BatonConfig, runId: string
   await runTui({ client, config, replay: { events, title: `${title} · ${new Date(events[0]!.ts).toLocaleString()}`, atSeq } })
 }
 
-async function startTui(client: BatonClient, root: string, flags: Args["flags"], first?: { overlay?: "history" }): Promise<void> {
+async function startTui(client: BatonClient, root: string, flags: Args["flags"], first?: { overlay?: "history"; notice?: string }): Promise<void> {
   const config = await tuiConfig(client, root, flags)
   const { runTui } = await import("@batonsh/tui")
   let overlay = first?.overlay
+  let notice = first?.notice
   for (;;) {
     const live = await client.live()
-    const res = await runTui({ client, live, config, overlay })
+    const res = await runTui({ client, live, config, overlay, notice })
     overlay = undefined
+    notice = undefined
     await live.stop().catch(() => {})
     // history → replay: show it, then come back to the live run
     if (res.replay && !client.closed) {
       await replayRun(client, config, res.replay, res.replayAt).catch((e) => console.error(e instanceof Error ? e.message : e))
       continue
     }
+    // `baton update` restarted the daemon on a new version: come back on it
+    if (res.updated !== undefined) {
+      client.close()
+      const said = `Baton updated${res.updated ? ` to ${res.updated}` : ""}`
+      if (!(await waitForDaemonGone(root, 300_000)))
+        throw new Error(`${said}, but the old daemon is still shutting down — run \`baton --continue\` in a moment`)
+      const exe = isCompiled() ? join(installDirOr(), exeName()) : undefined
+      if (exe && existsSync(exe)) {
+        // the new binary takes over this terminal (this process still runs the old code)
+        const p = Bun.spawn([exe, "attach", "--root", root], {
+          stdio: ["inherit", "inherit", "inherit"],
+          env: { ...process.env, BATON_UPDATE_NOTICE: said },
+        })
+        process.exit(await p.exited)
+      }
+      // from source: reconnect in this process (the new daemon resumes the run itself)
+      client = await connect({ cwd: root, daemonCommand: (r) => [...selfCommand(), "daemon", "--root", r], clientName: "tui", user: defaultUser() })
+      notice = said
+      continue
+    }
     if (res.shutdown) await client.shutdown().catch(() => {})
     break
   }
   client.close()
+}
+
+/** The install dir, or this binary's folder when it can't be told. */
+function installDirOr(): string {
+  try {
+    return installDir()
+  } catch {
+    return resolve(process.execPath, "..")
+  }
 }
 
 async function cmdReplay(args: Args) {
@@ -207,7 +242,10 @@ async function cmdStart(args: Args) {
   const task = args._.slice(0).join(" ").trim()
   // a task goes to the resumed lead, not to a fresh one started for it meanwhile
   if (task) void resumed.then(() => client.submit(task).catch((e) => (runError = e)))
-  await startTui(client, root, args.flags, { overlay: resume === true ? "history" : undefined })
+  // re-launched by an update restart (see startTui): say so once
+  const notice = process.env.BATON_UPDATE_NOTICE
+  delete process.env.BATON_UPDATE_NOTICE
+  await startTui(client, root, args.flags, { overlay: resume === true ? "history" : undefined, notice })
   if (runError) console.error(c.red(`baton: ${runError instanceof Error ? runError.message : runError}`))
   // what the daemon's daily check found (no network here)
   const fresh = knownUpdate()
@@ -642,20 +680,71 @@ async function cmdNotes(args: Args) {
   console.log(c.dim(`\n  ${notesPath(root)}`))
 }
 
+const dimLog = (s: string) => console.log(c.dim(s))
+
 async function cmdUpdate(args: Args) {
-  const check = !!args.flags.check
-  const version = typeof args._[0] === "string" ? args._[0] : undefined
-  const r = await update({ check, version, log: (s) => console.log(c.dim(s)) })
-  if (r.updated) {
-    console.log(`${c.green("✓")} baton ${r.from} → ${c.bold(r.to)}`)
+  const f = args.flags
+  const dir = typeof f["install-dir"] === "string" ? f["install-dir"] : undefined
+  if (f.rollback) {
+    const r = rollback({ dir: installDir({ dir }) })
+    console.log(`${c.green("✓")} rolled back ${r.from ? `${r.from} → ` : "to "}${c.bold(r.version)} ${c.dim(`(${r.dest})`)}`)
+    return restartAfterUpdate(args, r.version, r.dest)
+  }
+  if (f.local) {
+    const root = resolve(typeof f.root === "string" ? f.root : findProjectRoot(process.cwd()))
+    const configured = loadConfig({ projectRoot: root }).config.update.source
+    const src = findSource({ source: typeof f.source === "string" ? f.source : undefined, configured })
+    const at = installDir({ dir })
+    dimLog(`building Baton from ${src} → ${at}`)
+    const built = await buildFromSource(src, dimLog)
+    const r = swapInstall({ dir: at, fresh: built })
     console.log(
-      c.dim(
-        "Baton windows already open keep running the old version. Start `baton` in a project again and it offers to switch that project's daemon over (its agents come back).",
-      ),
+      `${c.green("✓")} baton ${VERSION} → ${c.bold(r.version)} ${c.dim(`(built from ${src}${r.previous ? " · undo: baton update --rollback" : ""})`)}`,
     )
-  } else if (r.to === r.from) console.log(`${c.green("✓")} baton ${r.from} is the latest`)
+    return restartAfterUpdate(args, r.version, r.dest)
+  }
+  const check = !!f.check
+  const version = typeof args._[0] === "string" ? args._[0] : undefined
+  const r = await update({ check, version, log: dimLog, installDir: dir })
+  if (r.updated) {
+    console.log(`${c.green("✓")} baton ${r.from} → ${c.bold(r.to)}${r.swap?.previous ? c.dim(" · undo: baton update --rollback") : ""}`)
+    return restartAfterUpdate(args, r.to, r.swap?.dest ?? join(installDir({ dir }), exeName()))
+  }
+  if (r.to === r.from) console.log(`${c.green("✓")} baton ${r.from} is the latest`)
   else if (r.how) console.log(`baton ${c.bold(r.to)} is available (you have ${r.from}). Update with:\n  ${r.how}`)
   else console.log(`baton ${c.bold(r.to)} is available (you have ${r.from}) — run ${c.bold("baton update")}`)
+}
+
+/**
+ * After a swap: restart this project's daemon (--all: every running one) on the new binary,
+ * keeping the run. Busy agents get --timeout seconds (default 120) to finish their turn; --now
+ * interrupts them. Open TUIs reconnect by themselves.
+ */
+async function restartAfterUpdate(args: Args, version: string, exe: string) {
+  const f = args.flags
+  if (f["no-restart"]) {
+    dimLog("daemons keep running the old version: `baton` in a project offers to switch it over (its agents come back)")
+    return
+  }
+  const here = resolve(typeof f.root === "string" ? f.root : findProjectRoot(process.cwd()))
+  const running = listDaemons()
+  const roots = f.all ? [...new Set([here, ...running.map((d) => d.root)])] : [here]
+  const secs = typeof f.timeout === "string" ? Number(f.timeout) : 120
+  const results = await restartDaemons({
+    roots,
+    version,
+    drainMs: (Number.isFinite(secs) && secs >= 0 ? secs : 120) * 1000,
+    interrupt: !!f.now,
+    start: (root) => startInstalledDaemon(exe, root),
+    log: dimLog,
+  })
+  for (const r of results)
+    if (r.restarted) console.log(`${c.green("✓")} ${r.root}: daemon restarted on ${version}, run resumed`)
+    else console.log(`${c.yellow("!")} ${r.root}: ${r.error}`)
+  if (!results.length) dimLog(f.all ? "no daemons running" : "no daemon running here — the next `baton` starts on the new version")
+  const others = f.all ? [] : running.filter((d) => resolve(d.root).toLowerCase() !== here.toLowerCase())
+  if (others.length)
+    dimLog(`${others.length} other project${others.length === 1 ? " still runs" : "s still run"} the old version (baton update --all restarts them too)`)
 }
 
 async function cmdLogin(args: Args) {
@@ -984,7 +1073,9 @@ ${b("Commands")}
   baton mcp             Baton as an MCP server: let Claude Desktop / Cursor / any agent run your team
   baton a2a [--stop]    serve this team as an A2A agent (other agents send it tasks)
   baton login [agent]   sign in to an agent with its own login (Claude Code, Codex, OpenCode, …)
-  baton update [--check]  update Baton to the latest release (verified download)
+  baton update [--check]  update Baton to the latest release (verified download), restart daemons keeping the run
+  baton update --local [--source <dir>]   build from a source checkout and install it · --rollback undoes an update
+               --all restarts every project's daemon · --now interrupts busy agents · --no-restart
   baton roles | skills | notes   what workers can be, know and remember (role new · skill new · notes add)
   baton features [name on|off]  switch roles, skills, acceptance checks, team notes
   baton issue <n>       start with a GitHub issue        baton pr [-y]         PR from what the run merged

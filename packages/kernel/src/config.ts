@@ -14,6 +14,7 @@ import { shellCommand } from "@batonsh/protocol"
 import { parse as parseToml } from "smol-toml"
 import { z } from "zod"
 import { roleFileSurface } from "./catalog.ts"
+import { LayoutPreset } from "./layout-presets.ts"
 import { installedSkillSurface } from "./skill-lock.ts"
 import { PROJECT_LAYERS, stripUntrusted, type TrustEntry, trustedIds, trustSurface } from "./trust.ts"
 
@@ -102,6 +103,10 @@ const UiConfigObject = z.object({
   brand_borders: z.boolean().default(false),
   appearance: z.enum(["auto", "dark", "light"]).default("auto"),
   layout: z.enum(["grid", "list", "focus", "swarm", "wide"]).default("grid"),
+  /** Layout preset at startup: default · review · watch · focus, or one of your [ui.layouts.<name>]. alt+p cycles, /layout <name> switches. */
+  layout_preset: z.string().default("default"),
+  /** Your layout presets (/layout save <name> writes them): base, lead, body, bus, dock, dock_side, dock_size. */
+  layouts: z.record(z.string(), LayoutPreset).default({}),
   icons: z.enum(["auto", "unicode", "nerd", "ascii"]).default("auto"),
   border: z.enum(["rounded", "single", "heavy", "double", "ascii", "none"]).default("rounded"),
   density: z.enum(["comfy", "compact"]).default("comfy"),

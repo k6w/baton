@@ -10,6 +10,15 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
   session start, and with `--real` a small real task under a cost cap. It remembers the last good version
   and says `broke since <version>`. `/selftest` in the app posts the table as a note and notifies you when
   an agent is broken. Schedule it with `/schedule "every day 9:00" /selftest`.
+**Layout presets**
+- Named arrangements of the TUI: `review` (changes pane large, inbox docked beside it, lead small),
+  `watch` (timeline docked on top, cards, lead compact), `focus` (only the lead) and `default`. Switch with
+  `/layout <name>`, <kbd>alt</kbd>+<kbd>p</kbd>, the palette or Settings (picker with a preview);
+  `ui.layout_preset` is the startup preset and `{layout}` shows it in the status bar. `/layout save <name>`
+  stores the current arrangement in `.baton/config.toml` `[ui.layouts.<name>]` (or `.baton/ui.json` with
+  `ui.remember = "project"`), `/layout delete <name>` removes it. `/layout focus` now picks the focus preset;
+  the single-agent layout is `/layout base focus` (or ctrl+l).
+
 **Skills from git**
 - `baton skills add <git url | owner/repo>[#ref]` installs skills from a repository: it shows the names,
   files and scripts first and asks (`--yes` for CI), then pins url, ref, commit and a content hash in

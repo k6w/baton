@@ -69,7 +69,9 @@ The `?` overlay lists your current bindings and flags any conflicts.
 | `view.verbose` (verbose transcripts: thoughts, full tool output) | `ctrl+o` | global |
 | `view.todos` (every agent's todo list) | `alt+t` | global |
 | `pane.diff` | `d` | grid |
-| `layout.cycle` | `ctrl+l` | global |
+| `layout.cycle` (base layout: grid / list / focus / swarm / wide) | `ctrl+l` | global |
+| `layout.preset` (cycle layout presets: default / review / watch / focus / yours) | `alt+p` | global |
+| `layout.pick` (layout preset picker; `/layout`) | (unbound) | global |
 | `focus.next` / `focus.prev` | `tab` / `shift+tab` | global |
 | `focus.input` | `esc`, `i`, `/`, `@` | grid |
 | `grid.left/right/up/down` | arrows, `hjkl` | grid |

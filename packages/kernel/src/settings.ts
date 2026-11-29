@@ -9,6 +9,8 @@ export type SettingType =
   | { kind: "string"; optional?: boolean; placeholder?: string }
   | { kind: "theme" }
   | { kind: "style" }
+  /** A layout preset: built-ins and the project's own; enter opens the picker. */
+  | { kind: "layout" }
   | { kind: "adapter" }
   /** A model for the agent named by the setting at `adapterKey`: ←→ picks from its list, enter types one. */
   | { kind: "model"; adapterKey: string; placeholder?: string }
@@ -183,6 +185,14 @@ export const SETTINGS: SettingDef[] = [
     label: "Layout",
     help: "grid: lead on top, cards below · list: one row per agent (many agents) · focus: one agent large · swarm: dense grid · wide: lead column on the left. ctrl+l cycles.",
     type: e("grid", "list", "focus", "swarm", "wide"),
+    ui: true,
+  },
+  {
+    key: "ui.layout_preset",
+    section: "Layout",
+    label: "Layout preset",
+    help: "default: the Layout above · review: changes large, inbox docked, lead small · watch: timeline on top, cards, lead compact · focus: only the lead. /layout save <name> adds yours. alt+p cycles.",
+    type: { kind: "layout" },
     ui: true,
   },
   {

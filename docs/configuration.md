@@ -257,6 +257,7 @@ background = "theme"              # theme | terminal (transparent: your terminal
 brand_borders = false             # tint agent cards with their brand color
 appearance = "auto"               # auto | dark | light — picks a theme's light/dark counterpart
 layout = "grid"                   # grid | list | focus | swarm | wide
+layout_preset = "default"         # startup layout preset: default | review | watch | focus | one of yours (alt+p cycles)
 hints = "auto"                    # key-hint bar: auto (a hint retires after you've used its key 3 times) | always | never
 remember = "global"               # where runtime tweaks (ctrl+t, ctrl+l, …) are saved: global | project (.baton/ui.json)
 leader = ""                       # leader key for chords, e.g. "ctrl+x" → [keys] "costs.open" = "<leader> c"
@@ -308,6 +309,42 @@ persist = true
 mcp_port = 0                      # 0 = random free port on 127.0.0.1
 ```
 
+### Layout presets
+
+A layout preset is a named arrangement: the base layout of the cards, how much room the lead pane
+gets, what fills the area beside it and an optional pane docked next to everything. Switch with
+`/layout <name>`, <kbd>alt</kbd>+<kbd>p</kbd> (cycles), the palette ("Layout preset: …") or Settings ›
+Layout › Layout preset (enter opens a picker with a drawing of each). `ui.layout_preset` is the one
+you start in.
+
+| Preset | Arrangement |
+|---|---|
+| `default` | today's: your `ui.layout`, nothing docked |
+| `review` | the changes pane large, the inbox docked to its right, the lead small |
+| `watch` | the team timeline docked on top, the agent cards below, the lead compact (two rows) |
+| `focus` | only the lead pane, full height; cards hidden |
+
+`/layout save <name>` captures the current arrangement (the active preset's panes plus your current
+layout and bus setting) into this project: `.baton/config.toml` as `[ui.layouts.<name>]` (comments
+kept), or `.baton/ui.json` when `ui.remember = "project"`. `/layout delete <name>` removes it; a saved
+preset with a built-in's name overrides it until you delete yours. You can also write them by hand:
+
+```toml
+[ui.layouts.triage]
+base = "list"            # grid | list | focus | swarm | wide (unset = keep ui.layout)
+lead = "small"           # auto | small | compact (two rows) | full (nothing else)
+body = "cards"           # cards | none | changes | inbox | timeline | radar
+bus = false              # show the bus pane among the cards (unset = keep ui.show_bus)
+dock = "radar"           # none | changes | inbox | timeline | radar
+dock_side = "left"       # top | right | bottom | left
+dock_size = 30           # percent of the screen, 10-80
+```
+
+Docked panes are live, read-only views; their key (<kbd>ctrl</kbd>+<kbd>a</kbd>, <kbd>ctrl</kbd>+<kbd>d</kbd>,
+<kbd>alt</kbd>+<kbd>l</kbd>, <kbd>alt</kbd>+<kbd>r</kbd>) still opens the full view. On a screen too small
+for a dock it is left out rather than squeezed. A preset with a name that doesn't exist (or doesn't
+validate) falls back to `default`.
+
 ### Status bar variables
 
 `{dot} {running} {total} {noun} {calls} {msgs} {cost} {tokens} {added} {removed} {unmerged} {repo} {branch}
@@ -315,6 +352,7 @@ mcp_port = 0                      # 0 = random free port on 127.0.0.1
 
 | Variable | Shows |
 |---|---|
+| `{layout}` | the layout preset in use, or the base layout under `default` |
 | `{model}` | the lead's model |
 | `{ctx}` / `{ctx_bar}` | how full the lead's context window is: `ctx 62%` / `ctx ▰▰▰▱▱ 62%` (warning from 80 %, error from 95 %) |
 | `{elapsed}` | how long the run has been going |

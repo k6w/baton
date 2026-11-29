@@ -1,6 +1,6 @@
-/** Costs: spend and tokens per agent and vendor, burn rate, budget gauges. */
+/** Costs: spend and tokens per agent, model tier and vendor, burn rate, budget gauges. */
 
-import { formatCost, formatDuration, formatTokens } from "@batonsh/kernel"
+import { costsByTier, formatCost, formatDuration, formatTokens } from "@batonsh/kernel"
 import { useKeyboard } from "@opentui/solid"
 import { createMemo } from "solid-js"
 import { agentLook } from "../agent-style.ts"
@@ -82,6 +82,21 @@ export function CostsOverlay(props: { onClose: () => void }) {
           { text: formatCost(v.cost), fg: t.text },
         ],
       })
+    // what each model tier ([routing]) cost: is the cheap tier doing the bulk of the work?
+    const tiers = costsByTier(agents, ui.config.routing)
+    if (tiers.length) {
+      out.push({ segs: [] })
+      out.push({ segs: [{ text: "By tier", fg: t.primary, bold: true }] })
+      for (const x of tiers)
+        out.push({
+          segs: [
+            { text: `  ${x.tier.padEnd(20)}`, fg: t.text },
+            { text: `${x.agents} agent${x.agents === 1 ? "" : "s"}`.padStart(10), fg: t.textMuted },
+            { text: "  ", fg: t.textSubtle },
+            { text: formatCost(x.costUsd), fg: t.text },
+          ],
+        })
+    }
     out.push({ segs: [] })
     const total = run.totals.costUsd
     out.push({
@@ -91,11 +106,16 @@ export function CostsOverlay(props: { onClose: () => void }) {
         { text: `   ${formatTokens(run.totals.input + run.totals.output)} tokens`, fg: t.textMuted },
       ],
     })
-    const b = ui.config.budget
+    // the run's own budget (/budget, an approved raise) over the config's
+    const b = { ...ui.config.budget, run_usd: run.budgetUsd ?? ui.config.budget.run_usd }
     const colors = { ok: t.success, warn: t.warning, bad: t.error, empty: t.borderSubtle }
     if (b.run_usd)
       out.push({
-        segs: [{ text: "Run budget    ", fg: t.textMuted }, ...gauge(total, b.run_usd, 40, colors), { text: `  of $${b.run_usd}`, fg: t.textSubtle }],
+        segs: [
+          { text: "Run budget    ", fg: t.textMuted },
+          ...gauge(total, b.run_usd, 40, colors),
+          { text: `  of $${b.run_usd} · ${formatCost(Math.max(0, b.run_usd - total))} left`, fg: t.textSubtle },
+        ],
       })
     if (b.per_agent_usd) {
       const top = agents[0]

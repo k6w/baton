@@ -59,6 +59,7 @@ export const REQUIRED_PARAMS: Partial<Record<string, string[]>> = {
   "question.answer": ["agentId", "requestId"],
   "run.mode": ["mode"],
   "run.autonomy": ["mode"],
+  "run.budget": ["usd"],
   "workspace.merge": ["agentId"],
   "workspace.sync": ["agentId"],
   "workspace.diff": ["agentId"],
@@ -185,6 +186,8 @@ export interface Snapshot {
   branch?: string
   mode: string
   autonomy?: "normal" | "ask" | "auto" | "yolo"
+  /** The run budget set for this run (budget.set), when one was. */
+  budgetUsd?: number
   orchestratorId?: string
   agents: AgentView[]
   tasks: TaskView[]
@@ -404,6 +407,8 @@ export interface ControlMethods {
   }
   /** Set the run-wide autonomy level. `live` = agents switched in place; `pending` = agents that keep their sandbox until restarted. */
   "run.autonomy": { params: { mode: "normal" | "ask" | "auto" | "yolo" }; result: { mode: string; live: string[]; pending: string[] } }
+  /** Set (or raise) the run budget for this run only (`/budget <usd>`). */
+  "run.budget": { params: { usd: number }; result: { runUsd: number; spentUsd: number } }
   "workspace.merge": { params: { agentId: string }; result: { status: string; files: string[]; detail?: string } }
   "workspace.sync": { params: { agentId: string }; result: { clean: boolean; conflicts: string[] } }
   "workspace.diff": { params: { agentId: string; paths?: string[] }; result: { patch: string } }

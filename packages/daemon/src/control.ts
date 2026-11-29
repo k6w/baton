@@ -219,6 +219,7 @@ export function startControlServer(
       return { ok: true }
     },
     "run.autonomy": (p) => rt.setAutonomy(p.mode),
+    "run.budget": (p, conn) => rt.setRunBudget(Number(p.usd), conn.user ?? "user"),
     "config.get": () => ({ config: rt.config }),
     "remote.start": (p) => {
       const s = ensureRemote(rt, p ?? {})

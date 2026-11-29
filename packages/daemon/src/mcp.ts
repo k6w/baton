@@ -14,6 +14,7 @@ import { textPart } from "./full-text.ts"
 import { hostAllowed, misdirected } from "./host-guard.ts"
 import { formatPoll, getPoll, startPoll } from "./poll.ts"
 import { listReports, readReport, saveReport } from "./reports.ts"
+import { adapterOf, budgetGate, budgetStatus, routeSpawn, taskText } from "./routing.ts"
 import type { AgentRuntime, Runtime } from "./runtime.ts"
 import { pickForTask } from "./scores.ts"
 import { registerScreenTools } from "./screen/tools.ts"
@@ -488,7 +489,9 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
           tier: z
             .enum(["small", "medium", "large"])
             .optional()
-            .describe("Task difficulty → model via [routing]: small for mechanical edits, large for hard reasoning"),
+            .describe(
+              "Task difficulty → model via [routing]: small for mechanical edits, large for hard reasoning. Omit (with model) and Baton routes by track record: the cheapest model that reliably passes this kind of task here",
+            ),
           reason: z.string().optional().describe("Required when count > 1: why parallel agents help here (e.g. '3 independent modules, no shared files')"),
           isolation: z
             .enum(["worktree", "shared"])
@@ -520,25 +523,50 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
             )
             if (!ok) return fail(`the user declined starting more agents (${live} running). Reuse existing agents (send_message) or do it with fewer.`)
           }
+          // no model / tier asked for: Baton picks by track record (explicit always wins)
+          const route = await routeSpawn(rt, a)
+          const adapterRef = a.adapter || route?.adapter
+          const roleAdapter = a.role ? rt.roles().get(a.role.toLowerCase())?.adapter : undefined
+          const adapterId = adapterOf(rt, adapterRef || roleAdapter)
+          const tier = a.tier ?? route?.tier
+          const model = a.model ?? route?.model ?? (tier ? rt.config.routing[adapterId]?.[tier] : undefined)
+          // the run budget: a worker that would (by its track record) overrun it needs the user's OK
+          const refusal = await budgetGate(rt, {
+            from: me,
+            adapter: adapterId,
+            model,
+            kind: route?.kind,
+            task: taskText(a),
+            n,
+            costPerTask: route?.costPerTask,
+            signal,
+          })
+          if (refusal) return fail(refusal)
+          // the spawn as asked, minus model / tier: an escalated retry repeats it one tier up
+          const base = {
+            adapter: adapterRef ?? "",
+            instructions: a.instructions,
+            skills: a.skills,
+            files: a.files,
+            acceptance: a.acceptance,
+            access: a.access,
+            label: a.label,
+            role: a.role,
+            parentId: me,
+            prompt: a.task,
+            taskId: a.task_id,
+            isolation: a.isolation,
+            ...(a.review !== undefined ? { review: a.review } : {}),
+          }
+          const routed = route ? { kind: route.kind, basis: route.basis, ...(route.tier ? { tier: route.tier } : {}), why: route.why, retry: base } : undefined
           const names: string[] = []
           for (let i = 0; i < n; i++) {
             const info = await rt.spawn({
-              adapter: a.adapter ?? "",
-              instructions: a.instructions,
-              skills: a.skills,
-              files: a.files,
-              acceptance: a.acceptance,
-              access: a.access,
+              ...base,
               name: a.name && n > 1 ? `${a.name}-${i + 1}` : a.name,
-              label: a.label,
-              model: a.model,
-              role: a.role,
-              parentId: me,
-              prompt: a.task,
-              taskId: a.task_id,
-              tier: a.tier,
-              isolation: a.isolation,
-              ...(a.review !== undefined ? { review: a.review } : {}),
+              model: a.model ?? route?.model,
+              tier,
+              ...(routed ? { routed } : {}),
             })
             names.push(info.name)
           }
@@ -552,7 +580,8 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
           const skillNote = fit.length
             ? `\nskills that may fit (pass skills: next time, or tell the worker to load_skill them): ${fit.map((x) => x.name).join(", ")}`
             : ""
-          return ok(`spawned: ${names.join(", ")}${a.task ? " (task dispatched)" : ""}${roleNote}${skillNote}`)
+          const routeNote = route ? `\nrouting: ${route.why}` : ""
+          return ok(`spawned: ${names.join(", ")}${a.task ? " (task dispatched)" : ""}${roleNote}${skillNote}${routeNote}\nbudget: ${budgetStatus(rt)}`)
         }),
     )
   }
@@ -803,7 +832,7 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
         guard(async () => {
           const r = await rt.whileBlocked(me, () => rt.collab.plan(a.tasks, undefined, signal))
           if (!r.approved) return fail(`plan rejected by the user${r.notes ? `: ${r.notes}` : ""} — revise it`)
-          return ok(`plan recorded (${r.ids.join(", ")})${r.notes ? `; user notes: ${r.notes}` : ""}`)
+          return ok(`plan recorded (${r.ids.join(", ")})${r.notes ? `; user notes: ${r.notes}` : ""}\nbudget: ${budgetStatus(rt)} — plan the work to fit it`)
         }),
     )
 

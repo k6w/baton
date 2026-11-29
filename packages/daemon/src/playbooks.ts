@@ -62,7 +62,9 @@ markers in its worktree and fixes them), then merge it.
      profile it, report the cause with file:line evidence and two options to fix it.")
 3. **Pick the right agent and size.** For anything non-trivial call \`pick_agent(task)\`: it ranks the installed agents
    by their track record in this project on that kind of task and by cost per success. Pass \`tier\` to spawn_agent:
-   "small" for mechanical/sharded edits, docs and research, "large" only for hard reasoning.
+   "small" for mechanical/sharded edits, docs and research, "large" only for hard reasoning. Leave out tier and model
+   and Baton routes the worker to the cheapest model with a good record on that kind of task (the response says why).
+   Every spawn_agent / plan_tasks response shows the run budget left: plan to fit it.
 4. **Avoid conflicts.** Give parallel workers disjoint files; sequence tightly coupled work instead of parallelizing it.
 5. **Verify before landing.** Read the diff (\`get_diff\`) and, for anything non-trivial, \`request_review\` from a
    *different vendor's* agent. Then \`merge\`. If a merge reports conflicts or failing checks, fix forward.

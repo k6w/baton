@@ -111,6 +111,8 @@ export class RunState {
   mode = "orchestrator"
   /** Run-wide autonomy level (normal = per-agent settings). */
   autonomy: "normal" | "ask" | "auto" | "yolo" = "normal"
+  /** The run budget set for this run (`/budget`, an approved raise); undefined: the config's. */
+  budgetUsd?: number
   /** Who is watching (shared runs). */
   viewers: { name: string; via: string; readOnly?: boolean }[] = []
   /** agentId → person whose message starts that agent's next turn. */
@@ -176,6 +178,7 @@ export class RunState {
     r.projectName = s.projectName
     r.branch = s.branch
     r.mode = s.mode
+    if (s.budgetUsd) r.budgetUsd = s.budgetUsd
     r.orchestratorId = s.orchestratorId
     for (const a of s.agents) r.agents.set(a.agentId, { ...a })
     for (const t of s.tasks) r.tasks.set(t.taskId, { ...t })
@@ -267,6 +270,9 @@ export class RunState {
         break
       case "run.autonomy":
         this.autonomy = e.data.mode
+        break
+      case "budget.set":
+        this.budgetUsd = e.data.runUsd
         break
       case "run.presence":
         this.viewers = e.data.viewers
@@ -775,6 +781,7 @@ export class RunState {
       branch: this.branch,
       mode: this.mode,
       autonomy: this.autonomy,
+      ...(this.budgetUsd ? { budgetUsd: this.budgetUsd } : {}),
       orchestratorId: this.orchestratorId,
       agents: [...this.agents.values()],
       tasks: [...this.tasks.values()],

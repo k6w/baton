@@ -198,7 +198,8 @@ export function StatusBar(props: { width: number }) {
     const ctx = contextPct(lead)
     const started = Math.min(...[...run.agents.values()].map((a) => a.startedAt ?? Infinity))
     const burn = burnRate(samples, nowTs)
-    const budget = ui.config.budget?.run_usd
+    // the run's own budget (/budget, an approved raise) over the config's
+    const budget = run.budgetUsd ?? ui.config.budget?.run_usd
     const queued = run.pending().length
     const vimMode = ui.prefs.vim ? (ui.vimMode() ?? "insert") : undefined
     const workers = run.workers()
@@ -279,7 +280,8 @@ export function StatusBar(props: { width: number }) {
       burn: burn !== undefined && burn > 0 ? { text: `${formatCost(burn)}/h`, fg: t.statusText } : undefined,
       budget: budget
         ? {
-            text: `${formatCost(run.totals.costUsd)}/$${budget}`,
+            // spent / budget · what is left
+            text: `${formatCost(run.totals.costUsd)}/$${budget} · ${formatCost(Math.max(0, budget - run.totals.costUsd))} left`,
             fg: run.totals.costUsd >= budget * (ui.config.budget.warn_at ?? 0.8) ? t.warning : t.statusText,
           }
         : undefined,

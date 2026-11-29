@@ -148,7 +148,14 @@ action = "deny"
 ```
 
 **Budgets** stop spending at a limit (`budget.run_usd`, `budget.per_agent_usd`), and a
-**watchdog** flags agents that go quiet or repeat themselves.
+**watchdog** flags agents that go quiet or repeat themselves. The lead plans against the run
+budget. Every spawn and plan shows what's spent and what's left, and if a worker would likely
+overrun what's left, Baton asks you to raise it first. `/budget <usd>` changes it for the run.
+
+**Cost-aware routing.** If the lead doesn't pick a model, Baton picks the cheapest one that has
+reliably passed this kind of task in this project (`[routing] min_success`). With too little
+history it uses the default tier. A cheap worker that fails its acceptance check twice gets
+retried one tier up, or Baton suggests it, and the result teaches the next pick.
 
 **Trust:** a repository you cloned can't run commands or loosen safety settings through its
 `.baton/config.toml` until you approve that with `baton trust`.

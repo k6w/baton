@@ -58,6 +58,8 @@ export interface ScoreRow {
   changesRequested: number
   failedTurns: number
   interrupted: number
+  /** Agents that failed their acceptance check twice or more (counted as a setback). */
+  acceptanceFailed: number
   costUsd: number
   /** Smoothed success rate 0..1 (Laplace prior: 1 success, 1 failure). */
   score: number
@@ -75,6 +77,7 @@ interface AgentRecord {
   changesRequested: number
   failedTurns: number
   interrupted: number
+  acceptanceFailed: number
   costUsd: number
 }
 
@@ -88,6 +91,7 @@ export const SCORE_EVENT_TYPES = [
   "usage.updated",
   "workspace.merge",
   "review.verdict",
+  "acceptance.result",
 ]
 
 /** One run's events → one record per worker agent. */
@@ -98,7 +102,7 @@ export function runRecords(events: readonly BatonEvent[]): AgentRecord[] {
   const get = (id: string) => {
     let r = rec.get(id)
     if (!r) {
-      r = { merged: 0, mergeFailed: 0, approved: 0, changesRequested: 0, failedTurns: 0, interrupted: 0 }
+      r = { merged: 0, mergeFailed: 0, approved: 0, changesRequested: 0, failedTurns: 0, interrupted: 0, acceptanceFailed: 0 }
       rec.set(id, r)
     }
     return r
@@ -121,6 +125,10 @@ export function runRecords(events: readonly BatonEvent[]): AgentRecord[] {
         if (e.data.status === "merged" && (e.data.files?.length ?? 0) > 0) get(id).merged++
         else if (e.data.status === "failed" || e.data.status === "conflict") get(id).mergeFailed++
         else if (e.data.status === "undone") get(id).merged = Math.max(0, get(id).merged - 1)
+        break
+      case "acceptance.result":
+        // two failures in a row: the model wasn't up to it (once per agent)
+        if (id && !e.data.passed && e.data.failures >= 2) get(id).acceptanceFailed = 1
         break
       case "review.verdict":
         if (e.data.verdict === "approve") get(e.data.author).approved++
@@ -158,6 +166,7 @@ export function scorecards(records: readonly AgentRecord[]): ScoreRow[] {
         changesRequested: 0,
         failedTurns: 0,
         interrupted: 0,
+        acceptanceFailed: 0,
         costUsd: 0,
         score: 0.5,
       }
@@ -170,6 +179,7 @@ export function scorecards(records: readonly AgentRecord[]): ScoreRow[] {
     row.changesRequested += r.changesRequested
     row.failedTurns += r.failedTurns
     row.interrupted += r.interrupted
+    row.acceptanceFailed += r.acceptanceFailed
     row.costUsd += r.costUsd
   }
   for (const r of records) {
@@ -178,7 +188,7 @@ export function scorecards(records: readonly AgentRecord[]): ScoreRow[] {
   }
   for (const row of rows.values()) {
     const good = row.merged + row.approved
-    const bad = row.mergeFailed + row.changesRequested + row.failedTurns
+    const bad = row.mergeFailed + row.changesRequested + row.failedTurns + row.acceptanceFailed
     row.score = (good + 1) / (good + bad + 2)
     row.costPerSuccess = good ? row.costUsd / good : undefined
   }

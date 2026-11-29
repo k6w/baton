@@ -5,6 +5,15 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+**Cost-aware routing and a run budget the lead plans against**
+- Spawns without a model or tier go to the cheapest adapter + model that cleared `[routing] min_success`
+  (0.8, over `min_samples` outcomes) on this kind of task here, otherwise `default_tier`. The response
+  explains the pick ("routed to sonnet: 12/13 similar tasks passed, ~$0.08 each"). A routed worker that fails
+  acceptance twice is retried one tier up (suggested, or done with `auto_escalate = true`), and the outcome
+  feeds the scorecards. `spawn_agent` / `plan_tasks` show the budget spent, left and forecast. A worker
+  projected past what's left needs your inbox OK to raise the budget, and `/budget <usd>` sets it for the run.
+  The costs overlay shows spend per tier, and `{budget}` shows spent / budget and what's left.
+
 **Diff comments to the worker**
 - Comment on lines of a worker's diff and send them all as one steering message: in the TUI diff view
   `c` on a line or a `shift+↑/↓` range, `C` sends (with an optional overall note), `r` resolves; in the web

@@ -1,3 +1,5 @@
+> **Available on GitHub Marketplace!** Comment `/baton <task>` on any issue or PR to have AI agents fix it automatically. [Set it up →](#github-action)
+
 <p align="center">
   <img src="docs/assets/logo.svg" width="84" height="84" alt="">
 </p>
@@ -7,8 +9,6 @@
 <p align="center">
   <a href="https://github.com/marketplace/actions/baton-ai-agents"><img src="https://img.shields.io/badge/GitHub_Marketplace-Baton_AI_Agents-purple?logo=github" alt="GitHub Marketplace"></a>
 </p>
-
-> **Available on GitHub Marketplace!** Comment `/baton <task>` on any issue or PR to have AI agents fix it automatically. [Set it up →](#github-action)
 
 <p align="center">
   <b>Run your coding agents as one team, from one terminal.</b><br>

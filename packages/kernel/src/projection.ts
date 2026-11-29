@@ -390,6 +390,7 @@ export class RunState {
           agent.status = "exited"
           agent.statusDetail = e.data.reason
           agent.turnStartedAt = undefined
+          agent.waitingOn = undefined
         }
         for (const [k, p] of this.approvals) if (p.agentId === aid) this.approvals.delete(k)
         for (const [k, q] of this.questions)
@@ -726,6 +727,18 @@ export class RunState {
             text: `${e.data.kind === "lease" ? "claimed by" : "conflicts with"} ${other}: ${e.data.files.join(", ")}`,
             ts: e.ts,
           })
+        }
+        break
+      }
+      case "workspace.yield": {
+        if (!agent || !aid) break
+        const other = this.agents.get(e.data.with)?.name ?? "another agent"
+        if (e.data.state === "waiting") {
+          agent.waitingOn = { agentId: e.data.with, files: e.data.files, lines: e.data.lines, since: e.ts }
+          this.push(aid, { kind: "note", id: `y_${e.id}`, text: `waiting on ${other}: ${e.data.lines ?? e.data.files.join(", ")}`, ts: e.ts })
+        } else {
+          agent.waitingOn = undefined
+          this.push(aid, { kind: "note", id: `y_${e.id}`, text: `resumed — ${e.data.detail ?? `${other} no longer overlaps`}`, ts: e.ts })
         }
         break
       }

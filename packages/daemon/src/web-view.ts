@@ -550,6 +550,9 @@ function agentOf(s: RunState, id: string) {
     lastEventAt: a.lastEventAt,
     activity: activityOf(s, id),
     attention: a.attention?.reason,
+    /** Paused by conflict prevention: the agent it waits on (name) and where. */
+    waitingOn:
+      a.waitingOn && a.status !== "exited" ? { name: s.agents.get(a.waitingOn.agentId)?.name ?? "another agent", lines: a.waitingOn.lines } : undefined,
     workspace: ws
       ? {
           mode: ws.mode,

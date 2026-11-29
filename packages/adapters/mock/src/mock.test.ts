@@ -67,3 +67,22 @@ test("without showcase the todo list keeps its plain step names", async () => {
   expect(events.some((e) => e.type === "usage.updated" && e.data.contextLimit !== undefined)).toBe(false)
   await s.close()
 })
+
+test("interrupt ends a slow turn right away, not when its pending delay runs out", async () => {
+  const events: AgentEvent[] = []
+  const slow = { ...cfg, options: { steps: ["read", "exec", "edit"], speed: 500 } } as unknown as SessionConfig
+  const s = await mockAdapter.start(slow, { emit: (e: AgentEvent) => events.push(e), log: () => {}, signal: new AbortController().signal } as never)
+  await s.prompt({ text: "do it" })
+  await Bun.sleep(50)
+  const t0 = Date.now()
+  await s.interrupt()
+  while (!events.some((e) => e.type === "turn.interrupted") && Date.now() - t0 < 2000) await Bun.sleep(10)
+  expect(events.some((e) => e.type === "turn.interrupted")).toBe(true)
+  expect(Date.now() - t0).toBeLessThan(2000)
+  // the abort doesn't leak into the next turn: it starts and runs at the normal pace
+  await s.prompt({ text: "again" })
+  await Bun.sleep(100)
+  expect(events.filter((e) => e.type === "turn.started")).toHaveLength(2)
+  expect(events.filter((e) => e.type === "turn.interrupted")).toHaveLength(1)
+  await s.close()
+})

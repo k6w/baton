@@ -449,7 +449,7 @@ export function webClient(mdToHtml, lib) {
     exited: "stopped",
   }
   // an agent waiting on its own question reports awaiting_approval: it is asking, not asking permission
-  const statusText = (a) => (a.question ? "waiting for you" : STATUS[a.status] || a.status)
+  const statusText = (a) => (a.question ? "waiting for you" : a.waitingOn ? `waiting on ${a.waitingOn.name}` : STATUS[a.status] || a.status)
   const needs = () => (S.view ? S.view.attention.filter((a) => a.kind !== "ready" && !S.dismissed.has(dkey(a))).length : 0)
   const withChanges = () => (S.view ? S.view.agents.filter((a) => a.workspace?.files.length) : [])
   function defaultRoute() {

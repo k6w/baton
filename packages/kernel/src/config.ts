@@ -468,6 +468,18 @@ export const BatonConfig = z.object({
       /** Predict merge conflicts between workers as they edit. */
       conflict_check: z.boolean().default(true),
       /**
+       * When two busy workers' changes overlap on the same lines: pause = the one that should yield
+       * is steered to stop and wait, then synced and resumed once the other's work is merged;
+       * warn = only the lead is told (with both hunks); off = just the conflict prediction above.
+       */
+      conflict_prevention: z.enum(["pause", "warn", "off"]).default("pause"),
+      /** Overlapping lines (in the common base) that count as the same code; fewer = only predicted, never paused. */
+      conflict_min_lines: z.number().int().min(1).default(1),
+      /** Adapters that can't take a steer mid-turn: interrupt the yielding worker's turn (else the message waits for it). */
+      conflict_interrupt: z.boolean().default(false),
+      /** Who wins an overlap, highest first: role or agent names (unlisted = lowest). Ahead of edit order, after the lead and claims. */
+      conflict_priority: z.array(z.string()).default([]),
+      /**
        * Every this many seconds of busy time Baton asks a worker to save a checkpoint ("where I
        * am": goal, done, files, next steps), so a crash or a fresh session continues instead of
        * starting over. 0 = off (no prompting, no automatic checkpoints).
@@ -485,6 +497,10 @@ export const BatonConfig = z.object({
       ports: 2,
       port_base: 4100,
       conflict_check: true,
+      conflict_prevention: "pause",
+      conflict_min_lines: 1,
+      conflict_interrupt: false,
+      conflict_priority: [],
       checkpoint_every_s: 300,
     }),
   /**

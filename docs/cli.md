@@ -36,6 +36,8 @@ baton run "update the changelog for the last release" --approve all --json
 | `--json` | Print every event as one JSON line (for scripts). |
 | `--timeout <seconds>` | Give up after this long (default 3600). |
 | `--autonomy`, `--yolo`, `--orchestrator` | As above. |
+| `--detach` | Hand the task to the lead and return at once; the team keeps working in the background (follow it with `baton ps` or `baton`). |
+| `--root <dir>` | The project to run in (default: the one around the current directory). |
 
 The exit code is `0` when the run finished cleanly and `1` when it failed or timed out.
 
@@ -77,7 +79,7 @@ In the app: `/features [name on|off]`, `/roles`, `/skills`, `/notes [add <text>]
 | Command | What it does |
 |---|---|
 | `baton web` | Follow, approve and send tasks from a browser. `--lan` lets your phone on the same Wi-Fi connect (it prints a QR code), `--https` adds encryption with a certificate Baton makes for you, `--tailscale` publishes it on your tailnet, `--rotate` makes a new legacy access link, `--devices` lists paired devices, `--revoke <id\|legacy\|all>` signs one out, `--stop` turns it off ([pairing](remote.md#pairing-and-devices)). |
-| `baton mcp` | Run Baton as an MCP server, so Claude Desktop, Cursor or any MCP client can hand tasks to your team ([remote](remote.md)). |
+| `baton mcp` | Run Baton as an MCP server, so Claude Desktop, Cursor or any MCP client can hand tasks to your team ([remote](remote.md)). It only sets Baton up automatically inside a git repository; elsewhere pass `--root <project>`, or `--init` to set the folder up anyway. |
 | `baton a2a` | Serve your team as an A2A agent. `--port`, `--host`, `--public-url`, `--rotate`, `--stop` ([A2A](a2a.md)). |
 | `baton issue <number\|url>` | Start with a GitHub issue as the task. |
 | `baton pr [-y] [--title …]` | Open a draft pull request from what this run merged. Without `-y`, it shows the plan first ([integrations](integrations.md)). |
@@ -86,7 +88,7 @@ In the app: `/features [name on|off]`, `/roles`, `/skills`, `/notes [add <text>]
 
 | Command | What it does |
 |---|---|
-| `baton ps` | Is Baton running in this project? Which agents? |
+| `baton ps [--json] [--root dir]` | Is Baton running in this project? Which agents? `--json` adds what needs a decision (approvals, questions, plans), for editor integrations like the Zed extension. |
 | `baton stop` | Stop Baton and every agent in this project. |
 | `baton gc [--dry-run]` | Remove the worktrees (and base pins) of ended runs that hold nothing unmerged. Anything with uncommitted or unmerged work, or that can't be checked, is kept and listed. `--dry-run` only reports. The daemon does the same sweep when it starts. |
 | `baton trust [--revoke]` | Allow (or take back) commands and safety changes that come from this project's `.baton/config.toml`. A cloned repo can't run anything until you do. |

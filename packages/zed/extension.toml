@@ -1,0 +1,27 @@
+id = "baton"
+name = "Baton"
+description = "Run a Baton team of coding agents from Zed: Baton's tools in the agent panel, plus /baton-status, /baton-inbox and /baton-task."
+version = "0.1.0"
+schema_version = 1
+authors = ["Baton contributors"]
+repository = "https://github.com/k6w/baton"
+
+[context_servers.baton]
+
+[slash_commands.baton-status]
+description = "Baton: who is working on what, and what needs a decision"
+requires_argument = false
+
+[slash_commands.baton-inbox]
+description = "Baton: pending approvals, questions and plans"
+requires_argument = false
+
+[slash_commands.baton-task]
+description = "Baton: hand a task to the lead"
+requires_argument = true
+
+# The slash commands run the baton CLI (found on PATH or through BATON_PATH, so any path).
+[[capabilities]]
+kind = "process:exec"
+command = "*"
+args = ["**"]

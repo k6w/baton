@@ -24,6 +24,7 @@ import { basename, join, resolve } from "node:path"
 import { gcWorktrees, runDaemonProcess, socketPathFor, startDaemon, worktreeRoot } from "@batonsh/daemon"
 import {
   addNote,
+  attentionItems,
   BatonConfig,
   configDir,
   configJsonSchema,
@@ -33,6 +34,7 @@ import {
   type FeatureKey,
   findProjectRoot,
   getPath,
+  gitInfo,
   isFeature,
   knownUpdate,
   loadConfig,
@@ -342,7 +344,7 @@ async function cmdDaemon(args: Args) {
 async function cmdRun(args: Args) {
   const task = args._.join(" ").trim()
   if (!task) {
-    console.error('usage: baton run "<task>" [--json] [--approve all|none] [--yolo] [--timeout 3600]')
+    console.error('usage: baton run "<task>" [--json] [--approve all|none] [--yolo] [--timeout 3600] [--root dir] [--detach]')
     process.exit(2)
   }
   const approve = args.flags.approve ?? "ask"
@@ -350,11 +352,18 @@ async function cmdRun(args: Args) {
     console.error(`baton run: --approve must be ask, all or none (got ${JSON.stringify(approve)})`)
     process.exit(2)
   }
-  const root = findProjectRoot(process.cwd())
+  const root = resolve(typeof args.flags.root === "string" ? args.flags.root : findProjectRoot(process.cwd()))
   // headless never creates a git repo on its own — that needs -y
-  if (!isInitialized(root)) await initProject({ root, yes: true, gitInit: !!args.flags.yes, quiet: !!args.flags.json })
+  if (!isInitialized(root)) await initProject({ root, yes: true, gitInit: !!args.flags.yes, quiet: !!args.flags.json || !!args.flags.detach })
   const client = await connect({ cwd: root, daemonCommand: (r) => [...selfCommand(), "daemon", "--root", r], clientName: "cli", user: defaultUser() })
   await applyAutonomyFlag(client, args.flags)
+  if (args.flags.detach) {
+    // hand the task to the lead and return right away; the team keeps working in the daemon
+    await client.submit(task)
+    client.close()
+    console.log("task sent to the lead")
+    process.exit(0)
+  }
   const code = await runHeadless(client, task, {
     json: !!args.flags.json,
     timeoutS: Number(args.flags.timeout) || undefined,
@@ -690,11 +699,33 @@ async function cmdLogin(args: Args) {
   )
 }
 
-async function cmdPs() {
-  const root = findProjectRoot(process.cwd())
+/** `baton ps [--root dir] [--json]`: daemon status; --json adds what needs a decision (for editor integrations). */
+async function cmdPs(args: Args) {
+  const root = resolve(typeof args.flags.root === "string" ? args.flags.root : findProjectRoot(process.cwd()))
   const sock = discoverSocket(root)
-  if (!daemonListening(sock, root)) return console.log(c.dim("no daemon running for this project"))
+  if (!daemonListening(sock, root)) {
+    if (args.flags.json) return console.log(JSON.stringify({ running: false, root }))
+    return console.log(c.dim("no daemon running for this project"))
+  }
   const cl = await BatonClient.open(sock, "cli")
+  if (args.flags.json) {
+    const live = await cl.live()
+    const s = live.state
+    const agents = [...s.agents.values()]
+      .filter((a) => a.status !== "exited")
+      .map((a) => ({
+        name: a.name,
+        adapter: a.adapter,
+        model: a.model ?? null,
+        status: a.status,
+        label: a.label ?? null,
+        lead: a.agentId === s.orchestratorId,
+      }))
+    const attention = attentionItems(s).map((a) => ({ kind: a.kind, title: a.title, detail: a.detail ?? null, requestId: a.requestId ?? null }))
+    console.log(JSON.stringify({ running: true, root, pid: cl.daemonPid, project: s.projectName, autonomy: s.autonomy, agents, attention }))
+    cl.close()
+    return
+  }
   const snap = await cl.call("state.snapshot", {})
   console.log(`${c.bold("batond")} pid ${cl.daemonPid} · run ${snap.runId} · mode ${snap.mode}`)
   for (const a of snap.agents.filter((x) => x.status !== "exited")) {
@@ -811,7 +842,16 @@ async function daemonClient(): Promise<BatonClient> {
 async function cmdMcp(args: Args) {
   const root = resolve(typeof args.flags.root === "string" ? args.flags.root : findProjectRoot(process.cwd()))
   console.log = console.error
-  if (!isInitialized(root)) await initProject({ root, yes: true, gitInit: false, quiet: true })
+  if (!isInitialized(root)) {
+    // an editor may start `baton mcp` outside any project: never set Baton up in a random folder
+    if (!args.flags.init && !gitInfo(root).isRepo) {
+      process.stderr.write(
+        `baton mcp: ${root} is not a Baton project or a git repository. Pass --root <project>, run \`baton init\` there, or add --init to set it up anyway.\n`,
+      )
+      process.exit(2)
+    }
+    await initProject({ root, yes: true, gitInit: false, quiet: true })
+  }
   const client = await connect({ cwd: root, daemonCommand: (r) => [...selfCommand(), "daemon", "--root", r], clientName: "mcp" })
   const { runMcp } = await import("./mcp.ts")
   await runMcp(client)
@@ -1084,7 +1124,7 @@ async function main() {
     case "agents":
       return cmdAgents()
     case "ps":
-      return cmdPs()
+      return cmdPs(sub)
     case "stop":
       return cmdStop()
     case "config":

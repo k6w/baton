@@ -24,6 +24,7 @@ import { AgentList } from "./components/AgentList.tsx"
 import { CompareOverlay } from "./components/Compare.tsx"
 import { CostsOverlay } from "./components/Costs.tsx"
 import { DockPane } from "./components/Dock.tsx"
+import { FullResultOverlay } from "./components/FullResult.tsx"
 import { type Cell, computeGrid, Grid } from "./components/Grid.tsx"
 import { HintBar } from "./components/HintBar.tsx"
 import { HistoryOverlay } from "./components/History.tsx"
@@ -43,6 +44,7 @@ import { ChangesOverlay, DiffOverlay, TasksOverlay } from "./components/Workspac
 import { ZoomView } from "./components/ZoomView.tsx"
 import { useUi } from "./context.ts"
 import type { DigestJump } from "./digest.ts"
+import { clippedMessages, latestResult, resultsByAgent } from "./full-result.ts"
 import { CHORD_PENDING, type KeyContext } from "./keymap.ts"
 import { applyLayoutPreset, currentPreset, cycleLayoutPreset, deleteLayoutPreset, presetNames, saveLayoutPreset } from "./layout-presets.ts"
 import { MemoryPoller, memoryInUse } from "./memory.ts"
@@ -322,6 +324,14 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
     }
   }
 
+  /** The full-result overlay on `agent`'s newest result (else the newest result of anyone). */
+  const openFullResult = (agent?: string) => {
+    const r = latestResult(ui.run, agent)
+    if (!r) return ui.toast(agent ? `no result from "${agent}" yet` : "no results yet", "warn")
+    ui.setFullResult(r)
+    ui.setOverlay("result")
+  }
+
   let attentionCursor = -1
   /** Take the user to whatever an attention item is about. */
   const jumpTo = (it: AttentionItem) => {
@@ -449,6 +459,11 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       case "mem.open":
         ui.setOverlay("mem")
         break
+      case "result.open": {
+        const a = ui.focus().kind === "agent" ? focusedAgent() : undefined
+        openFullResult(a && !a.isOrchestrator ? a.agentId : undefined)
+        break
+      }
       case "digest.open":
         void openDigest(ui, Date.now() - 30 * 60_000)
         break
@@ -786,6 +801,9 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       case "mem":
         ui.setOverlay("mem")
         break
+      case "result":
+        openFullResult(arg || undefined)
+        break
       case "away":
         void openDigest(ui, Date.now() - (Number(arg) > 0 ? Number(arg) : 30) * 60_000)
         break
@@ -1085,6 +1103,30 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       items.push({ id: `int:${a.agentId}`, label: `Interrupt: ${a.name}`, run: () => void call(ui.client?.interrupt(a.agentId)) })
       items.push({ id: `kill:${a.agentId}`, label: `Kill: ${a.name}`, run: () => void call(ui.client?.kill(a.agentId)) })
     }
+    for (const r of resultsByAgent(ui.run)) {
+      const name = ui.run.agents.get(r.from)?.name ?? r.from
+      items.push({
+        id: `result:${r.messageId}`,
+        label: `Open full result: ${name}`,
+        detail: r.resultId ?? "",
+        run: () => {
+          ui.setFullResult(r)
+          ui.setOverlay("result")
+        },
+      })
+    }
+    for (const m of clippedMessages(ui.run)) {
+      const name = (id: string) => ui.run.agents.get(id)?.name ?? id
+      items.push({
+        id: `fullmsg:${m.messageId}`,
+        label: `Open full message: ${name(m.from)} → ${name(m.to)}`,
+        detail: m.messageId,
+        run: () => {
+          ui.setFullResult(m)
+          ui.setOverlay("result")
+        },
+      })
+    }
     items.push({ id: "agents", label: "Show installed agents", detail: "/agents", run: () => submit("/agents") })
     items.push({ id: "interrupt-all", label: "Interrupt everyone", run: () => submit("!all") })
     return items
@@ -1162,6 +1204,9 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
               void applyTheme(name)
             }}
           />
+        </Match>
+        <Match when={ui.overlay() === "result" && ui.fullResult()}>
+          <FullResultOverlay target={ui.fullResult()!} onClose={() => ui.setOverlay(null)} />
         </Match>
         <Match when={ui.overlay() === "layouts"}>
           <LayoutPicker

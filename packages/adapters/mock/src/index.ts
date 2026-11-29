@@ -7,6 +7,7 @@
  *   persona: "claude" | "codex" | "generic" — affects tool naming/titles
  *   seed:    number for the PRNG
  *   fail:    if true, the turn ends with an error
+ *   reply:   the closing message, verbatim (tests: e.g. a very long result)
  *   steps:   fixed step sequence, e.g. ["read", "exec", "edit", "ask"] (default: random)
  *            "ask" puts a multiple-choice question to the user (question.requested) and waits;
  *            a prompt saying "ask me" does the same before the work starts
@@ -458,7 +459,8 @@ class MockSession implements AgentSession {
       })
       await this.sleep(300 + this.rand() * 900)
     }
-    if (!this.aborted && showcase) await this.say(this.pick(CLOSINGS))
+    if (!this.aborted && typeof this.cfg.options?.reply === "string") await this.say(this.cfg.options.reply)
+    else if (!this.aborted && showcase) await this.say(this.pick(CLOSINGS))
     else if (!this.aborted) await this.say(this.pick(["Done.", "All checks pass.", "Change landed; tests green.", "Finished — diff is ready for review."]))
   }
 

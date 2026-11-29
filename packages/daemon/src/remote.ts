@@ -364,6 +364,11 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
         if (req.method === "GET" && path === "/api/stream") return stream(rt, req.signal, who, callerId(caller))
         if (req.method === "GET" && path === "/api/devices") return json({ ...remoteDevices(rt.projectRoot), current: callerId(caller) })
         // names of the project's files for @path completion: read-only, git ls-files only
+        // the whole text of a result / message the bus clipped ("Open full result")
+        if (req.method === "GET" && path === "/api/full") {
+          const r = rt.fullText({ messageId: url.searchParams.get("msg") ?? undefined, resultId: url.searchParams.get("result") ?? undefined })
+          return r ? json(r) : json({ error: "no stored text for that message" }, 404)
+        }
         if (req.method === "GET" && path === "/api/files") return json(await projectFiles(rt.projectRoot, url.searchParams.get("q") ?? ""))
         // "while you were away": what happened since a moment (ms epoch), secrets redacted like notifications
         if (req.method === "GET" && path === "/api/digest") {

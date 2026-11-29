@@ -37,7 +37,20 @@ export type FeedItem =
       exitCode?: number | null
       ts: number
     }
-  | { kind: "bus"; id: string; from: string; to: string; body: string; direction: "in" | "out"; ts: number }
+  | {
+      kind: "bus"
+      id: string
+      from: string
+      to: string
+      body: string
+      direction: "in" | "out"
+      ts: number
+      /** The bus message (for `bus.full`); set when the body was clipped or carries a result. */
+      messageId?: string
+      resultId?: string
+      /** Characters cut out of `body`. */
+      omitted?: number
+    }
   | { kind: "permission"; id: string; title: string; resolved?: string; ts: number }
   /** `answers` once answered; `resolved` = how it ended ("answered by ana", "declined"). */
   | { kind: "question"; id: string; questions: Question[]; answers?: Record<string, string>; resolved?: string; ts: number }
@@ -572,14 +585,21 @@ export class RunState {
           body: d.body,
           delivery: d.delivery,
           ...(d.replyTo ? { replyTo: d.replyTo } : {}),
+          ...(d.resultId ? { resultId: d.resultId } : {}),
+          ...(d.omitted ? { omitted: d.omitted } : {}),
         })
         if (this.bus.length > MAX_BUS) this.bus.splice(0, this.bus.length - MAX_BUS)
         this.busVersion++
         if (d.kind !== "heartbeat" && d.kind !== "progress") {
           this.busChatCount++
+          const full =
+            d.resultId || d.omitted
+              ? { messageId: d.messageId, ...(d.resultId ? { resultId: d.resultId } : {}), ...(d.omitted ? { omitted: d.omitted } : {}) }
+              : {}
           if (this.agents.has(d.from))
-            this.push(d.from, { kind: "bus", id: `bo_${d.messageId}`, from: d.from, to: d.to, body: d.body, direction: "out", ts: e.ts })
-          if (this.agents.has(d.to)) this.push(d.to, { kind: "bus", id: `bi_${d.messageId}`, from: d.from, to: d.to, body: d.body, direction: "in", ts: e.ts })
+            this.push(d.from, { kind: "bus", id: `bo_${d.messageId}`, from: d.from, to: d.to, body: d.body, direction: "out", ts: e.ts, ...full })
+          if (this.agents.has(d.to))
+            this.push(d.to, { kind: "bus", id: `bi_${d.messageId}`, from: d.from, to: d.to, body: d.body, direction: "in", ts: e.ts, ...full })
           if (d.from !== d.to && this.agents.has(d.from)) this.bump(d.from)
           if (this.agents.has(d.to)) this.bump(d.to)
         }

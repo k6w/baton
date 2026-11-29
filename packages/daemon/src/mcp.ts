@@ -9,6 +9,7 @@ import { BATON_VERSION } from "@batonsh/protocol"
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js"
 import { z } from "zod"
+import { textPart } from "./full-text.ts"
 import { hostAllowed, misdirected } from "./host-guard.ts"
 import { formatPoll, getPoll, startPoll } from "./poll.ts"
 import { listReports, readReport, saveReport } from "./reports.ts"
@@ -134,6 +135,20 @@ export function pageText(text: string, offset: number, maxBytes: number): { page
   return { page: buf.subarray(start, end).toString("utf8"), next: end < total ? end : undefined, total }
 }
 
+/**
+ * Inbox messages as a tool result. A clipped one names what was cut and how to read the rest
+ * (read_result for a worker's result, read_message for any other message).
+ */
+export function formatMessages(msgs: { messageId: string; fromName: string; kind: string; body: string; resultId?: string; omitted?: number }[]): string {
+  return msgs
+    .map((m) => {
+      const ref = m.resultId ? `read_result("${m.fromName}") (result_id "${m.resultId}")` : `read_message("${m.messageId}")`
+      const note = m.omitted ? `\n[clipped: ${m.omitted.toLocaleString("en-US")} chars omitted — ${ref} for the full text]` : ""
+      return `from ${m.fromName} [${m.kind}]${m.omitted && m.resultId ? ` · result_id ${m.resultId}` : ""}:\n${m.body}${note}`
+    })
+    .join("\n\n---\n\n")
+}
+
 export function buildMcpServer(rt: Runtime, caller: AgentRuntime, signal?: AbortSignal): McpServer {
   const server = new McpServer({ name: "baton", version: BATON_VERSION }, { instructions: "Baton multi-agent coordination tools." })
   const me = caller.info.agentId
@@ -167,7 +182,7 @@ export function buildMcpServer(rt: Runtime, caller: AgentRuntime, signal?: Abort
       guard(async () => {
         if (!a.wait_s) {
           const msgs = rt.drainInbox(me)
-          return ok(msgs.length ? msgs.map((m) => `from ${m.fromName} [${m.kind}]:\n${m.body}`).join("\n\n---\n\n") : "(inbox empty)")
+          return ok(msgs.length ? formatMessages(msgs) : "(inbox empty)")
         }
         const started = performance.now()
         const wantMs = a.wait_s * 1000
@@ -180,7 +195,7 @@ export function buildMcpServer(rt: Runtime, caller: AgentRuntime, signal?: Abort
           stop()
         }
         const user = userLines(rt.takeInputsForWait(me), "read_inbox")
-        if (user) return ok([user, msgs.map((m) => `from ${m.fromName} [${m.kind}]:\n${m.body}`).join("\n\n---\n\n")].filter(Boolean).join("\n\n---\n\n"))
+        if (user) return ok([user, formatMessages(msgs)].filter(Boolean).join("\n\n---\n\n"))
         if (msgs.length === 0) {
           const el = performance.now() - started
           return ok(
@@ -189,7 +204,7 @@ export function buildMcpServer(rt: Runtime, caller: AgentRuntime, signal?: Abort
               : `(inbox empty after ${secs(el)}s)`,
           )
         }
-        return ok(msgs.map((m) => `from ${m.fromName} [${m.kind}]:\n${m.body}`).join("\n\n---\n\n"))
+        return ok(formatMessages(msgs))
       }),
   )
 
@@ -304,6 +319,43 @@ export function buildMcpServer(rt: Runtime, caller: AgentRuntime, signal?: Abort
             })
         }
         return ok(`report stored as "${r.id}" (${r.bytes} bytes) — it is linked in your result; finish with a short summary`)
+      }),
+  )
+
+  server.registerTool(
+    "read_result",
+    {
+      description:
+        "Read a worker's FULL result. Results on the bus are clipped (head and tail kept, the middle omitted); Baton stores every result whole. `agent`: the worker's name (its latest result) or a result_id from wait_for_results / read_inbox. Comes in parts of ~20k chars (\"part N of M\"): pass `part` for the next.",
+      inputSchema: {
+        agent: z.string().describe("worker name, or a result_id like 'claude-5-2'"),
+        part: z.number().int().min(1).optional().describe("1-based part (default 1)"),
+      },
+    },
+    (a) =>
+      guard(() => {
+        const r = rt.storedResult(a.agent)
+        if (!r) return fail(`no stored result for "${a.agent}" yet`)
+        const older =
+          r.all.length > 1 && (a.part ?? 1) <= 1
+            ? `\n[${r.all.length} results stored for this agent: ${r.all.join(", ")} — pass one as agent for an older one]`
+            : ""
+        return ok(`${textPart(r.text, a.part ?? 1, (n) => `read_result("${r.id}", part: ${n})`)}${older}`)
+      }),
+  )
+
+  server.registerTool(
+    "read_message",
+    {
+      description:
+        'Read the FULL text of a bus message that was clipped (its id is in the "chars omitted" note). Comes in parts of ~20k chars ("part N of M"): pass `part` for the next.',
+      inputSchema: { id: z.string().describe("message id, e.g. msg_…"), part: z.number().int().min(1).optional() },
+    },
+    (a) =>
+      guard(() => {
+        const r = rt.fullText({ messageId: a.id })
+        if (!r) return fail(`no message "${a.id}" in this run`)
+        return ok(textPart(r.text, a.part ?? 1, (n) => `read_message("${a.id}", part: ${n})`))
       }),
   )
 
@@ -783,8 +835,7 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
                 .map((x) => x.info.name)
             ).map((n) => n.toLowerCase()),
           )
-          const fmt = (msgs: { fromName: string; kind: string; body: string }[]) =>
-            msgs.map((m) => `from ${m.fromName} [${m.kind}]:\n${m.body}`).join("\n\n---\n\n")
+          const fmt = formatMessages
           if (wanted.size === 0) {
             const user = userLines(rt.takeInputsForWait(me), "wait_for_results")
             return ok([user, fmt(rt.drainInbox(me))].filter(Boolean).join("\n\n---\n\n") || "(nothing pending: no agent is working for you)")

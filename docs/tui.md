@@ -130,6 +130,31 @@ be resumed (the agent CLI no longer has it), the lead pane says so, and the lead
 of the earlier conversation so it carries on instead of starting over. Runs marked ◐ were left with their lead
 up: plain `baton` continues the latest one.
 
+## The command palette
+
+`ctrl+p` (or `ctrl+k`) opens the palette: every command, theme, layout, agent action and open result, fuzzy
+searched. Enter runs the selected entry. Entries that change something show a preview beside the list of what
+they would do. The preview only reads, loads when you stop on an entry, and is dropped when you move on:
+
+- **Merge: agent**: the files and line counts that would land, whether the house rules pass, conflicts predicted
+  with other worktrees, and the merge commit message. **Merge all** lists every worktree that would land.
+- **Reject hunk: agent · file**: the hunk that would be reverted in the worker's worktree. Enter reverts exactly
+  that hunk. If the diff has changed since the preview, nothing is touched and you're told so.
+- **Fork the team from now** / **Fork from replay (#n)**: which workers would start, from which event, and
+  whether each is a native session fork or starts from a transcript summary.
+- **Kill / Sleep / Interrupt: agent**: whether a turn is running, undelivered messages, open background jobs,
+  its process tree, and a warning when it has unmerged files (stopping keeps the worktree).
+- **Message: agent**: the agent's state and whether your message would start a turn, steer the running turn
+  or wait in the queue.
+- **Autonomy: level**: what the level auto-approves (reads, edits, shell commands, risky commands, fetches), what
+  it decides for the approvals waiting now, and which agents switch in place or keep their sandbox until restarted.
+- **Theme / Layout / Layout preset**: a small drawing (the code-and-diff sample from the theme picker, the layout
+  preset drawing from `/layout`).
+
+`tab` (or `shift+enter`) hides or shows the preview. The preview needs a terminal at least 100 columns wide and
+is hidden on narrower ones. Previews use read-only control ops (`preview.merge`, `preview.agent`,
+`preview.autonomy`, `preview.fork`) and `workspace.diff`. They are available to other clients too.
+
 ## Built-in helpers
 
 - `/doctor` runs the `baton doctor` checks in a modal. Enter on a problem copies or runs its fix.

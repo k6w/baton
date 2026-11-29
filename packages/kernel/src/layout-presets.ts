@@ -11,7 +11,7 @@ export const LAYOUT_BASES = ["grid", "list", "focus", "swarm", "wide"] as const
 export type LayoutBase = (typeof LAYOUT_BASES)[number]
 
 /** Panes that can fill the main area or be docked beside it. */
-export const DOCK_PANES = ["inbox", "changes", "timeline", "radar"] as const
+export const DOCK_PANES = ["inbox", "changes", "timeline", "radar", "plan"] as const
 export type DockPane = (typeof DOCK_PANES)[number]
 
 export const LEAD_SIZES = ["auto", "small", "compact", "full"] as const
@@ -206,7 +206,7 @@ export function planLayout(preset: LayoutPreset, opts: { width: number; height: 
   return { ...(dock ? { dock } : {}), inner, direction, leadOnly: false, ...(leadRows !== undefined ? { leadRows } : {}), ...(slim ? { slim } : {}) }
 }
 
-const LABEL: Record<string, string> = { cards: "cards", inbox: "inbox", changes: "changes", timeline: "timeline", radar: "radar" }
+const LABEL: Record<string, string> = { cards: "cards", inbox: "inbox", changes: "changes", timeline: "timeline", radar: "radar", plan: "plan" }
 
 /**
  * A small character drawing of the arrangement (for the picker): boxes for the lead, the body and

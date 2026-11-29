@@ -64,6 +64,7 @@ import { clipWithPointer, readStoredMessage, readStoredResult, resultIds, saveMe
 import { checkEvidence, claimsPassed, doneMeansBlock, needsEvidence } from "./gates.ts"
 import { Learning } from "./learn.ts"
 import { type LeftoverDeps, LeftoverManager } from "./leftovers.ts"
+import { SharedPlan } from "./plan-doc.ts"
 import { identityBlock, loadPlaybook } from "./playbooks.ts"
 import { type Autonomy, PolicyEngine, pickOption } from "./policy.ts"
 import { AdapterRegistry } from "./registry.ts"
@@ -396,6 +397,8 @@ export class Runtime {
   readonly checkpoints: Checkpoints
   /** Spec-first: the spec the lead proposes, the red run, the approval, its protected tests. */
   readonly spec: SpecFlow
+  /** The team's PLAN doc (plan_read / plan_edit / plan_note, the Plan pane). */
+  readonly planDoc: SharedPlan
 
   constructor(opts: RuntimeOptions) {
     this.freemem = opts.freemem ?? availableMemory
@@ -445,6 +448,7 @@ export class Runtime {
     this.reviewLoops = new ReviewLoops(this)
     this.checkpoints = new Checkpoints(this)
     this.spec = new SpecFlow(this)
+    this.planDoc = new SharedPlan(this)
     const git = gitInfo(opts.projectRoot)
     this.state.projectRoot = opts.projectRoot
     this.state.projectName = opts.config.project.name ?? projectName(opts.projectRoot)
@@ -741,6 +745,7 @@ export class Runtime {
       params.isOrchestrator || access === "read-only" ? undefined : houseRulesBlock(this.houseRules(), this.learning.learnedHouseRules()),
       skills.length ? this.skillsBlock(skills, busless) : undefined,
       this.config.features.notes ? notesBlock(this.projectRoot, this.config.notes.max) : undefined,
+      busless ? undefined : this.planDoc.spawnBlock(),
     ]
       .filter(Boolean)
       .join("\n")

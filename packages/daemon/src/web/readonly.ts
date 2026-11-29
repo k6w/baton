@@ -39,6 +39,8 @@ export function readOnlySelectors(): string[] {
     "[data-edit]",
     // devices and the wrong-project banner's Move / Ignore
     "[data-dev-revoke]",
+    // the PLAN tab: viewers read it, adding a note is the user's
+    "[data-plan-note]",
     "[data-dev-rename]",
     "[data-wp]",
   ]

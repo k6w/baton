@@ -13,6 +13,20 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
   End all / Keep all / Choose…, plus "remember for <program>"; nothing is ended while undecided. Kept ones show in `/mem`
   under "Left running by agents" (`k` ends one). `[resources] leftovers = "ask" | "end" | "keep"` and
   `[resources.leftover_rules]` decide without asking.
+**The team's PLAN: one living doc every agent reads and updates**
+- Each run has a shared markdown PLAN (goal, approach, decisions, open questions, who does what, a log), seeded
+  from the lead's `plan_tasks` and kept in the run state dir. Agents use `plan_read`, `plan_edit(section, text,
+  base_version)` (a stale version is refused with the current doc to merge and retry) and `plan_note`; every edit
+  is attributed and timed, and new workers start with its summary. `alt+n` / `/planmd` shows it with who changed
+  what (`e` edits it in $EDITOR), `dock = "plan"` docks it in a layout preset, the web view has a Plan tab (viewers
+  read only), and `/plan export` writes it to PLAN.md.
+**Command palette previews**
+- The palette (`ctrl+p`) shows what the selected entry would do before you run it: what a merge would land (files,
+  house rules, predicted conflicts, commit message), the hunk a reject reverts, who a fork starts and how, what
+  stopping an agent leaves behind, whether a message steers or queues, what an autonomy level auto-approves, and a
+  small drawing for themes and layouts. Previews only read, load lazily, cancel when you move on, and `tab` toggles
+  the pane (hidden under 100 columns). New entries: Sleep, Fork the team from now / from replay, Reject hunk. New
+  read-only control ops: `preview.merge`, `preview.agent`, `preview.autonomy`, `preview.fork`.
 **Live conflict prevention**
 - When two busy workers change the same lines, the one that should yield (never the lead; then `conflict_priority`,
   file claims, who started editing there later) is steered to stop and wait, and its card shows `waiting on <other>`.

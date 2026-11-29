@@ -44,6 +44,7 @@ export const LOCAL_COMMANDS: Record<string, string> = {
   result: "/result [agent] — a worker's full result (the card shows its head and tail; alt+o)",
   radar: "/radar — conflict radar: files by agent, red where worktrees collide (alt+r)",
   mem: "/mem — memory per agent: RAM, biggest processes, sleep / end / stop (alt+m)",
+  planmd: "/planmd — the team's PLAN: the living doc every agent reads and updates (alt+n; e edits it in $EDITOR)",
   learned: "/learned — rules the team learned from your corrections, with where each came from; u undoes one",
   takeover: "/takeover <agent> — drive a worker in its own CLI; ctrl+] hands it back (T on a card)",
   handback: "/handback [agent|all] — give a taken-over worker back to Baton (when its take-over window is gone)",
@@ -85,7 +86,7 @@ export const REMOTE_COMMANDS: Record<string, string> = {
   undo: "/undo [agent] — undo the last merge",
   review: "/review <agent> [reviewer]",
   diff: "/diff <agent>",
-  plan: "/plan approve|reject [notes]",
+  plan: "/plan approve|reject [notes] · /plan show|note <text>|export [--force] — the team's PLAN",
   spec: "/spec <task> — spec + failing tests first · /spec approve · /spec changes <notes>",
   recipe: "/recipe <name> <task> — proven workflows",
   approve: "/approve [all]",
@@ -217,6 +218,9 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
         options = [
           { v: "approve", d: "let the orchestrator dispatch" },
           { v: "reject", d: "send it back with notes" },
+          { v: "note", d: "add a line to the team's PLAN log" },
+          { v: "show", d: "print the team's PLAN" },
+          { v: "export", d: "write the team's PLAN to PLAN.md in the project (--force overwrites yours)" },
         ]
         break
       case "theme":

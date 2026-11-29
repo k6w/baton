@@ -28,6 +28,7 @@ import { exportRun, listRunSummaries, resumeRun, setRunMeta } from "./history.ts
 import { handleInput } from "./input.ts"
 import { ignoreProjectWarning, moveSession, projectWarning } from "./move.ts"
 import { formatPoll, pollTeam } from "./poll.ts"
+import { agentPreview, autonomyPreview, forkPreview, mergePreview } from "./preview.ts"
 import { listRecipes } from "./recipes.ts"
 import { ensureRemote, qrLines, remoteDevices, remotePairing, remoteShare, renameDevice, revokeRemote, stopRemote } from "./remote.ts"
 import { sleepNow } from "./resources.ts"
@@ -274,6 +275,10 @@ export function startControlServer(
     },
     "workspace.sync": (p) => rt.collab.sync(p.agentId),
     "workspace.diff": async (p) => ({ patch: await rt.collab.diff(p.agentId, p.paths ?? []) }),
+    "preview.merge": (p) => mergePreview(rt, p.agentId),
+    "preview.fork": (p) => forkPreview(rt, p),
+    "preview.autonomy": (p) => autonomyPreview(rt, p.mode),
+    "preview.agent": (p) => agentPreview(rt, p.agentId),
     "workspace.revertHunk": (p) => rt.collab.revertHunk(p.agentId, p.file, p.hunkIndex, p.expect),
     "review.request": async (p) => ({ reviewer: (await rt.collab.requestReview(p.agentId, { reviewer: p.reviewer })).reviewer }),
     "run.digest": (p) => {
@@ -353,6 +358,16 @@ export function startControlServer(
       return { ok: true }
     },
     "learn.list": () => rt.learning.list(),
+    "plandoc.read": () => rt.planDoc.read(),
+    "plandoc.edit": (p, conn) => {
+      const by = conn.user ? `${conn.user} (user)` : "user"
+      const base = typeof p.baseVersion === "number" ? p.baseVersion : undefined
+      if (typeof p.section === "string" && p.section.trim())
+        return rt.planDoc.edit({ section: p.section, text: String(p.text ?? ""), mode: p.mode === "append" ? "append" : "replace", base, by, user: true })
+      return rt.planDoc.replaceAll(String(p.text ?? ""), by, base)
+    },
+    "plandoc.note": (p, conn) => ({ ok: true as const, doc: rt.planDoc.note(String(p.text), conn.user ? `${conn.user} (user)` : "user", true) }),
+    "plandoc.export": (p) => rt.planDoc.export(!!p?.force),
     "learn.undo": (p) => ({ ok: true as const, learned: rt.learning.undo(p.id) }),
     "project.check": (p) => {
       const warning = projectWarning(rt, typeof p?.cwd === "string" && p.cwd ? p.cwd : undefined)

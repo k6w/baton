@@ -153,6 +153,8 @@ export function webClient(mdToHtml, lib) {
     announced: 0,
     /** The Memory panel's numbers (GET /api/memory, every 10 s while the run details show). */
     mem: null,
+    /** The team's PLAN doc (GET /api/plan-doc while the Plan tab shows). */
+    planDoc: null,
   }
   const COLORS = {
     claude: "#e08a63",
@@ -1412,6 +1414,72 @@ export function webClient(mdToHtml, lib) {
       })
     return out
   }
+  // the team's PLAN: read-only rendering (GET /api/plan-doc when its version moves); the user may add a note
+  let planLoading = 0
+  function loadPlanDoc() {
+    const want = S.view.planDoc?.version ?? -1
+    if (planLoading === want + 1) return
+    planLoading = want + 1
+    api("/api/plan-doc").then(
+      (d) => {
+        S.planDoc = d
+        planLoading = 0
+        if (S.route.name === "plan") render()
+      },
+      () => {
+        planLoading = 0
+      },
+    )
+  }
+  function planView() {
+    const d = S.planDoc
+    if (!d || (S.view.planDoc && d.version !== S.view.planDoc.version)) loadPlanDoc()
+    if (!d) return [{ k: "pl", h: '<div class="empty"><div class="ei"><span class="spin"></span></div><b>Loading the PLAN…</b></div>' }]
+    const recent = d.edits.slice(-6).reverse()
+    const last = recent[0]
+    return [
+      {
+        k: `pd:${d.version}`,
+        h:
+          '<div class="card plan-doc"><div class="card-k">' +
+          icon("plan", "sm") +
+          ` PLAN <span class="chip info num">v${d.version}</span>` +
+          (last ? `<span class="ago">${esc(last.by)} · <time data-ago="${last.at}">${ago(last.at)}</time></span>` : "") +
+          `</div><div class="md">${md(d.text)}</div></div>`,
+      },
+      {
+        k: `pe:${d.version}`,
+        h:
+          '<div class="h2"><h2>Recent changes</h2><span class="line"></span></div><div class="card"><div class="tasks">' +
+          recent
+            .map(
+              (e) =>
+                `<div class="task"><span class="tick2">${icon("edit", "xs")}</span><div class="tb2"><b>${esc(e.by)}</b> ${esc(e.op)} ${esc(e.section === "*" ? "the whole doc" : e.section)}<small>v${e.version} · <time data-ago="${e.at}">${ago(e.at)}</time></small></div></div>`,
+            )
+            .join("") +
+          "</div></div>",
+      },
+      ...(viewOnly
+        ? []
+        : [
+            {
+              k: "pn",
+              h: '<div class="card plan-note" data-plan-note><div class="card-k">Add a note to the Log</div><div class="plan-note-row"><input id="planNote" class="qtext" maxlength="1000" placeholder="A note every agent sees in the PLAN…" aria-label="Note for the PLAN"><button class="btn sm pri" type="button" data-plan-send>Add</button></div></div>',
+            },
+          ]),
+    ]
+  }
+  function sendPlanNote() {
+    const el = $("planNote")
+    const text = el?.value.trim()
+    if (!text) return
+    act("/api/plan-doc/note", { text }, "Added to the PLAN").then((r) => {
+      if (!r) return
+      el.value = ""
+      S.planDoc = r.doc
+      render()
+    })
+  }
   function taskRow(t) {
     const cls = t.state === "completed" ? "done" : t.state === "working" ? "running" : t.state === "failed" || t.state === "rejected" ? "failed" : ""
     return `<div class="task ${cls}"><span class="tick2">${cls === "done" ? icon("ok", "xs") : cls === "failed" ? icon("x", "xs") : ""}</span><div class="tb2">${esc(t.title)}${t.owner ? `<small>${esc(t.owner)} · ${esc(t.state)}</small>` : `<small>${esc(t.state)}</small>`}${t.doneWhen ? `<small>done when: ${esc(t.doneWhen.join("; "))}</small>` : ""}${t.boundaries ? `<small>don't touch: ${esc(t.boundaries.join("; "))}</small>` : ""}${t.evidence ? "<small>evidence: screenshots</small>" : ""}</div></div>`
@@ -1916,6 +1984,7 @@ export function webClient(mdToHtml, lib) {
       ["lead", "lead", "Lead", lead ? `<span class="count">${esc(statusText(lead))}<span class="led ${esc(lead.status)}"></span></span>` : ""],
       ["agents", "agents", "Agents", `<span class="count num">${v.agents.length || ""}</span>`],
       ["activity", "activity", "Activity", ""],
+      ["plan", "plan", "Plan", v.planDoc ? `<span class="count num">v${v.planDoc.version}</span>` : ""],
       ["changes", "changes", "Changes", withChanges().length ? `<span class="count num">${withChanges().length}</span>` : ""],
     ]
     setHTML(
@@ -2089,6 +2158,10 @@ export function webClient(mdToHtml, lib) {
       inbox: ["Inbox", needs() ? `${plural(needs(), "thing")} need${needs() === 1 ? "s" : ""} you` : inbox().length ? "Nothing urgent" : "All clear"],
       agents: ["Agents", plural(v.agents.length, "agent")],
       activity: ["Activity", "The plan and what agents tell each other"],
+      plan: [
+        "Plan",
+        v.planDoc ? `The team's living plan · v${v.planDoc.version}${v.planDoc.by ? ` · last change by ${v.planDoc.by}` : ""}` : "The team's living plan",
+      ],
       changes: ["Changes", "Work waiting in worktrees"],
       diff: ["Review", watching() ? "Their unmerged changes" : "Tap a line to comment on it"],
     }
@@ -2265,6 +2338,7 @@ export function webClient(mdToHtml, lib) {
     else if (r.name === "inbox") items = inboxView()
     else if (r.name === "agents") items = agentsView()
     else if (r.name === "activity") items = activityView()
+    else if (r.name === "plan") items = planView()
     else if (r.name === "changes") items = changesView()
     else if (r.name === "diff") items = diffView(r.id)
     else items = inboxView()
@@ -2797,6 +2871,7 @@ export function webClient(mdToHtml, lib) {
       return render()
     }
     if (t.hasAttribute("data-verbose")) return setVerbose(!S.verbose)
+    if (t.hasAttribute("data-plan-send")) return viewOnly ? undefined : sendPlanNote()
     if (t.hasAttribute("data-dismiss-all"))
       return dismiss(
         inbox()
@@ -3289,6 +3364,15 @@ export function webClient(mdToHtml, lib) {
       ],
       [
         "Go to",
+        "Plan",
+        "plan",
+        () => {
+          go("plan")
+        },
+        "P",
+      ],
+      [
+        "Go to",
         "Changes",
         "changes",
         () => {
@@ -3475,7 +3559,7 @@ export function webClient(mdToHtml, lib) {
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(doc.activeElement?.tagName)
     if (typing || e.ctrlKey || e.metaKey || e.altKey || layerOpen() || !S.view) return
     const k = e.key.toLowerCase()
-    const nav = { i: "inbox", l: "lead", a: "agents", t: "activity", c: "changes" }
+    const nav = { i: "inbox", l: "lead", a: "agents", t: "activity", p: "plan", c: "changes" }
     if (nav[k]) return instantly(() => go(nav[k]))
     if (k === "/" || k === "m") {
       e.preventDefault()

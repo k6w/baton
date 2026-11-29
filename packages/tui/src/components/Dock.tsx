@@ -1,7 +1,7 @@
 /**
  * A pane docked into the layout by a layout preset (or filling its main area): a live, read-only
- * view of the inbox, the worker changes, the team timeline or the conflict radar. The full,
- * interactive view is still its key away (ctrl+a, ctrl+d, alt+l, alt+r).
+ * view of the inbox, the worker changes, the team timeline, the conflict radar or the team's PLAN.
+ * The full, interactive view is still its key away (ctrl+a, ctrl+d, alt+l, alt+r, alt+n).
  */
 import { attentionItems, type DockPane as DockKind } from "@batonsh/kernel"
 import type { BatonEvent } from "@batonsh/protocol"
@@ -9,12 +9,14 @@ import { createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { agentLook } from "../agent-style.ts"
 import { useUi } from "../context.ts"
 import { clip, type Line } from "../lines.ts"
+import { planDocLines } from "../plan-doc.ts"
 import { radarFiles, radarSummary } from "../radar.ts"
 import { buildTimeline, layoutTimeline, TIMELINE_TYPES, viewWindow } from "../timeline.ts"
 import { Frame, innerSize } from "../ui/Frame.tsx"
 import { toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
 import { attentionGlyph } from "./Overlays.tsx"
+import { planAuthorColor } from "./PlanDoc.tsx"
 import { cellSegs } from "./Timeline.tsx"
 
 const TITLES: Record<DockKind, { icon: string; title: string; key: string }> = {
@@ -22,6 +24,7 @@ const TITLES: Record<DockKind, { icon: string; title: string; key: string }> = {
   changes: { icon: "±", title: "changes", key: "ctrl+d" },
   timeline: { icon: "≡", title: "timeline", key: "alt+l" },
   radar: { icon: "◎", title: "radar", key: "alt+r" },
+  plan: { icon: "✎", title: "plan", key: "alt+n" },
 }
 
 export function DockPane(props: { kind: DockKind; width: number; height: number }) {
@@ -117,6 +120,8 @@ export function DockPane(props: { kind: DockKind; width: number; height: number 
         })
         return out
       }
+      case "plan":
+        return planDocLines(ui.run.planDoc, { theme: t, width, now: ui.now(), color: planAuthorColor(ui) })
       case "radar": {
         const files = radarFiles(ui.run.workspaces, { skipMerged: true })
         if (!files.length) return [muted("No files touched yet.")]

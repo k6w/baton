@@ -190,6 +190,35 @@ or for one task with `/spec <task>`.
 5. **Green.** After merging, the lead calls `check_spec()`: it runs the command in the project (and notices a spec
    test that no longer matches what you approved). Green marks the spec done; the lead reports.
 
+## The team's PLAN
+
+Next to the task DAG, every run has one living markdown doc the whole team shares: the PLAN. It holds what
+the task list can't: the goal, the approach, the decisions made on the way, the open questions, who does what,
+and a log.
+
+- **Seeded by the lead.** When the lead records its plan with `plan_tasks`, Baton writes the PLAN from it (the
+  run's title as the goal, the tasks as the approach and as "Who does what"); the lead then fills in Goal,
+  Approach, Decisions and Open questions. Assignments keep "Who does what" current. Anyone who reads it before
+  there is a plan gets a fresh one with the same sections.
+- **Every agent reads and updates it.** `plan_read()` returns the doc and its version; `plan_edit(section, text,
+  base_version, mode?)` replaces a section (or appends to it with `mode: "append"`; a section that doesn't exist
+  is added before the Log); `plan_note(text)` adds a timed, attributed line to the Log. Workers' playbooks point
+  at it, and a new worker starts with the PLAN's summary (goal, approach, decisions, open questions).
+- **No lost updates.** `base_version` is the version the agent read. If the section it writes (or the whole doc)
+  changed after that, nothing is written: the agent gets the current doc and retries with the new version.
+  Edits to different sections from the same version both land.
+- **Attributed.** Every change records who made it, when, which section and the version it made.
+- **Stored with the run**, in `.baton/run/plan/<run id>.json`, not in your repo. A resumed run carries it over.
+  `/plan export` writes it to `PLAN.md` in the project when you want it there (a `PLAN.md` Baton didn't write is
+  only replaced with `/plan export --force`).
+
+In the TUI, `alt+n` (or `/planmd`) opens it rendered, each heading tagged with who changed it last; sections
+changed in the last five minutes get a bar in that agent's color. `e` opens it in your `$EDITOR` (or `ui.editor`)
+and saves it as your edit; if an agent changed it meanwhile, nothing is overwritten and `e` reopens your text to
+merge. A layout preset can dock it: `dock = "plan"` (or `body = "plan"`) in `[ui.layouts.<name>]`. `/plan show`
+prints it and `/plan note <text>` logs a line as you. In the web view the **Plan** tab renders it (read-only)
+and lets you add a note to the Log; read-only share links can read it but not add to it.
+
 ## Flaky tests
 
 Under load (several workers plus a full `bun test`) tests that pass alone can time out. `bun run test:ci`

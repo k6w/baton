@@ -1,0 +1,28 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`lines: sections with who changed them last; a fresh change gets a bar in its author's color (snapshot) 1`] = `
+[
+  "PLAN — Rate-limit the login",
+  "",
+  "The team's living plan: read it with plan_read, record",
+  "decisions with plan_edit, quick notes with plan_note.",
+  "",
+  "  Goal                                             lead · 1h",
+  "  Rate-limit the login",
+  "",
+  "  Approach                                         lead · 1h",
+  "  1. Add the limiter",
+  "",
+  "▌ Decisions                                     codex-1 · 2m",
+  "▌ • token bucket, 5/min per IP",
+  "",
+  "  Open questions                              claude-2 · 30m",
+  "  (none yet)",
+  "",
+  "  Who does what                                    lead · 1h",
+  "  • t1 Add the limiter — codex-1",
+  "",
+  "  Log                                              lead · 1h",
+  "  (none yet)",
+]
+`;

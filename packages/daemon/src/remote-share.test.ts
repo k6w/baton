@@ -148,7 +148,7 @@ describe("read-only links on the server", () => {
         .filter((r) => r.viewer)
         .map((r) => `${r.method} ${r.path}`)
         .sort(),
-    ).toEqual(["GET /api/digest", "GET /api/memory", "GET /api/stream", "GET /api/view"])
+    ).toEqual(["GET /api/digest", "GET /api/memory", "GET /api/plan-doc", "GET /api/stream", "GET /api/view"])
     expect(routes.filter((r) => r.method === "POST").length).toBeGreaterThan(10)
     for (const r of routes.filter((x) => !x.viewer)) {
       const res = await call(r.path, tok, r.method, r.method === "POST" ? { agentId: "x", confirm: true, text: "/yolo", mode: "yolo", all: true } : undefined)

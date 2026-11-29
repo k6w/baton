@@ -113,16 +113,33 @@ commands = ["agents", "approve", "deny", "plan", "interrupt", "kill", "merge", "
 - A repository's config can't turn remote access on for you: `remote.lan`, `remote.autostart` and
   `remote.public_url` from project config need `baton trust`.
 
-## Approve from a notification
+## Answer from a notification
 
 With a webhook set to [ntfy](https://ntfy.sh) (`notify.webhook = "https://ntfy.sh/<topic>"`,
-`notify.webhook_format = "ntfy"`), approval notifications get **Allow** and **Deny** buttons. Slack messages get
-links. They work when your phone can reach the web view: either `baton web --lan` on the same network, or
-`remote.public_url` set to how the phone reaches this machine (for example a Tailscale address).
+`notify.webhook_format = "ntfy"`), approvals and questions reach your phone as push notifications you can answer
+without opening anything. Slack (`webhook_format = "slack"`) gets the same text with links; `json` webhooks and
+`notify.command` get every field (`command`, `cwd`, `question.options[].url`, `actions`, `open`). The buttons work
+when your phone can reach the web view: `baton web --lan` on the same network, `baton web --tailscale`, or
+`remote.public_url` set to how the phone reaches this machine.
 
-Each button is a link signed for that one request. It carries no token, and the signature only allows that
-answer to that question. Opening such a link in a browser (or a chat app's link preview) only shows a confirm
-button: nothing is approved without a POST.
+**Approvals** show the full command (multi-line, secrets redacted) and the folder it runs in. Long commands are
+cut to whole lines with `…+N lines` (ntfy: 25 lines / 2,500 characters; Slack: 60 / 6,000). Buttons: **Allow**
+and **Deny**, and **Open** (the web view at that request; tapping the notification does the same). A shell
+command never gets a button that allows it blind: its first button is **Review**, which opens a confirm page with
+the agent, the reason, the whole command and the folder, then **Allow**.
+
+**Questions** show the question and its options. A single question with one choice gets up to three answer
+buttons (with more options: the first two and **Open**); several questions, multi-select or your own answer
+("Other") go through **Open**.
+
+**Links are safe to forward by mistake.** Each one is signed for one request and one answer and carries no
+token. It works once and for 15 minutes: after that, or once the request was answered anywhere (TUI, web view,
+another notification), it shows "Already answered" or "This link expired". Opening a link in a browser (or a chat
+app's link preview) only shows the confirm page: nothing is answered without a POST.
+
+**Web Push** (notifications from the browser itself, without ntfy) isn't built in: it needs the web view served
+over a certificate your phone fully trusts plus a service worker. ntfy is the recommended path: install the app,
+subscribe to a topic only you know (or self-host ntfy), and set `notify.webhook` to it.
 
 ## Baton as an MCP server
 

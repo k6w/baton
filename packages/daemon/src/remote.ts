@@ -15,17 +15,18 @@
  * redacted, and shows up in presence as read-only. Every other route — and any route added later
  * without the mark — refuses it with 403.
  */
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto"
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { hostname, networkInterfaces, userInfo } from "node:os"
 import { join } from "node:path"
-import { digest, digestText, redactDeep, redactSecrets, stateDir } from "@batonsh/kernel"
-import type { WrongProjectView } from "@batonsh/protocol"
+import { digest, digestText, projectName, redactDeep, redactSecrets, stateDir } from "@batonsh/kernel"
+import type { PendingQuestion, WrongProjectView } from "@batonsh/protocol"
 import qrcode from "qrcode-generator"
 import { hostAllowed, hostOf, misdirected } from "./host-guard.ts"
 import { handleInput } from "./input.ts"
 import { ignoreProjectWarning, moveSession, projectWarning } from "./move.ts"
 import { pickOption } from "./policy.ts"
+import { handleLink, mintLink } from "./remote-act.ts"
 import { remoteAutonomyRefusal, remoteInputRefusal } from "./remote-allow.ts"
 import { type Caller, type DeviceInfo, deviceName, deviceStore } from "./remote-devices.ts"
 import { projectFiles } from "./remote-files.ts"
@@ -161,10 +162,6 @@ function same(a: string, b: string): boolean {
   const x = Buffer.from(a)
   const y = Buffer.from(b)
   return x.length === y.length && timingSafeEqual(x, y)
-}
-
-export function signAction(secret: string, agentId: string, requestId: string, decision: "allow" | "deny"): string {
-  return createHmac("sha256", secret).update(`${agentId}|${requestId}|${decision}`).digest("base64url").slice(0, 32)
 }
 
 /** IPv4 addresses other devices on the network can reach. */
@@ -546,30 +543,9 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
         return new Response(REMOTE_PAGE, {
           headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" },
         })
-      // one-tap approve / deny from a notification: signed per request, no token needed
-      const act = /^\/act\/([\w-]+)\/([\w-]+)\/(allow|deny)$/.exec(path)
-      if (act) {
-        const [, agentId, requestId, decision] = act as unknown as [string, string, string, "allow" | "deny"]
-        if (!same(url.searchParams.get("sig") ?? "", signAction(secret, agentId, requestId, decision))) return new Response("bad signature", { status: 403 })
-        // GET only shows a confirm button: link previews (Slack, chat apps) fetch URLs and must not approve anything
-        if (req.method === "GET") {
-          const p = rt.state.approvals.get(requestId)
-          const esc = (t: string) => t.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c)
-          // the whole command (the title is cut to one line), so what you approve is what runs
-          const cmd = p?.command
-            ? `<pre style="white-space:pre-wrap;word-break:break-all;background:#0001;padding:.6em">${esc(p.command)}</pre>${p.cwd ? `<p style="opacity:.7">in ${esc(p.cwd)}</p>` : ""}`
-            : ""
-          const page = p
-            ? `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body style="font:16px system-ui;margin:2em;max-width:36em"><p>${esc(rt.state.agents.get(agentId)?.name ?? "agent")} asks:</p><h3>${esc(p.title)}</h3>${cmd}<form method="post"><button style="font:inherit;padding:.6em 1.4em">${decision === "allow" ? "Allow" : "Deny"}</button></form>`
-            : "<!doctype html><p>Already answered.</p>"
-          return new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "referrer-policy": "no-referrer" } })
-        }
-        if (req.method !== "POST") return new Response(null, { status: 405 })
-        const ok = await respond(agentId, requestId, decision)
-        return new Response(ok ? `${decision === "allow" ? "Allowed" : "Denied"} ✓` : "Already answered", {
-          headers: { "content-type": "text/plain; charset=utf-8" },
-        })
-      }
+      // one-tap answers from a notification: signed per request, expiring, single use, no token needed
+      const link = await handleLink(rt, req, url, secret, respond, rt.state.projectName || projectName(rt.projectRoot))
+      if (link) return link
       if (!path.startsWith("/api/")) return new Response("not found", { status: 404 })
       // a scanned QR code: trade the one-time code for this device's own token
       if (path === "/api/pair") {
@@ -780,14 +756,30 @@ export function stopRemote(rt: Runtime): void {
   running.delete(rt)
 }
 
-/** Signed one-tap approve / deny links for a pending request, if phones can reach the web view. */
-export function approvalLinks(rt: Runtime, agentId: string, requestId: string): { allow: string; deny: string } | undefined {
+/** Where a phone reaches the web view (for links in notifications), if it can. */
+export function linkBase(rt: Runtime): string | undefined {
   const s = running.get(rt)
-  const base = rt.config.remote.public_url?.replace(/\/$/, "") ?? s?.publicUrl ?? (s?.lan ? s.url : undefined)
+  return (rt.config.remote.public_url?.replace(/\/$/, "") ?? s?.publicUrl ?? (s?.lan ? s.url : undefined))?.replace(/\/$/, "")
+}
+
+/** Signed one-tap approve / deny links for a pending request (15 minutes, single use), if phones can reach the web view. */
+export function approvalLinks(rt: Runtime, agentId: string, requestId: string, now = Date.now()): { allow: string; deny: string; open: string } | undefined {
+  const base = linkBase(rt)
   if (!base) return undefined
   const { secret } = remoteSecrets(rt.projectRoot)
-  const link = (d: "allow" | "deny") => `${base}/act/${agentId}/${requestId}/${d}?sig=${signAction(secret, agentId, requestId, d)}`
-  return { allow: link("allow"), deny: link("deny") }
+  const link = (d: "allow" | "deny") => mintLink(base, secret, "act", agentId, requestId, d, now)
+  return { allow: link("allow"), deny: link("deny"), open: `${base}/#/inbox/${requestId}` }
+}
+
+/** One-tap answer links for a question's options (single question, single choice only) and an Open link for the rest. */
+export function questionLinks(rt: Runtime, q: PendingQuestion, now = Date.now()): { options: { label: string; url: string }[]; open: string } | undefined {
+  const base = linkBase(rt)
+  if (!base) return undefined
+  const { secret } = remoteSecrets(rt.projectRoot)
+  const first = q.questions[0]
+  const oneTap = q.questions.length === 1 && first && !first.multiSelect
+  const options = oneTap ? first.options.map((o, i) => ({ label: o.label, url: mintLink(base, secret, "ans", q.agentId, q.requestId, String(i), now) })) : []
+  return { options, open: `${base}/#/inbox/${q.requestId}` }
 }
 
 /** A read-only share link, as `remote.share` reports it. */

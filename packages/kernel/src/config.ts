@@ -401,8 +401,16 @@ export const BatonConfig = z.object({
       warm_min: z.number().int().nonnegative().default(2),
       /** Refuse new spawns while free RAM is below this (GiB, 0 = off). */
       min_free_gib: z.number().nonnegative().default(1.5),
+      /**
+       * Programs an agent leaves running once it stops (detached ones: a Blender it opened, a dev
+       * server started with nohup / Start-Process): ask = one inbox item to end or keep them ·
+       * end = end them · keep = leave them running (they show in /mem).
+       */
+      leftovers: z.enum(["ask", "end", "keep"]).default("ask"),
+      /** Per program, by name (blender, node, python…): what to do without asking, e.g. { blender = "keep" }. */
+      leftover_rules: z.record(z.string(), z.enum(["end", "keep"])).default({}),
     })
-    .default({ idle_sleep_s: 120, warm_per_gib: 8, warm_min: 2, min_free_gib: 1.5 }),
+    .default({ idle_sleep_s: 120, warm_per_gib: 8, warm_min: 2, min_free_gib: 1.5, leftovers: "ask", leftover_rules: {} }),
   notify: z
     .object({
       /** Desktop notifications (OSC 9/777 via the terminal). */

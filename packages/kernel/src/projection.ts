@@ -19,6 +19,24 @@ import type {
 } from "@batonsh/protocol"
 import { type AgentEta, type EtaPrior, estimateEta, forecastRun, MAX_SAMPLES, type RunForecast, type Sample } from "./forecast.ts"
 
+/** One program in a leftovers batch. */
+export interface LeftoverProcView {
+  pid: number
+  name: string
+  rss: number
+  started?: number
+  ports?: number[]
+}
+
+/** Programs one agent left running, waiting in the inbox. */
+export interface LeftoverBatch {
+  batchId: string
+  agentId?: string
+  agent: string
+  procs: LeftoverProcView[]
+  ts: number
+}
+
 export type FeedItem =
   | { kind: "message"; id: string; role: "assistant" | "thought"; text: string; done: boolean; ts: number }
   /** `inputId`: typed by the user, delivered by the daemon (`input.delivered`) · `to`: set by views that merge feeds (who got it). */
@@ -154,6 +172,8 @@ export class RunState {
   spec: SpecView | undefined
   /** Budget stops that still need the user's attention. */
   budgetHits: { scope: string; usedUsd: number; limitUsd: number; ts: number; agentId?: string }[] = []
+  /** Programs agents left running, waiting for the user to end or keep them (by batch id). */
+  leftovers = new Map<string, LeftoverBatch>()
   bus: BusMessageView[] = []
   lastSeq = 0
   totals = { toolCalls: 0, messages: 0, added: 0, removed: 0, costUsd: 0, input: 0, output: 0 }
@@ -206,6 +226,7 @@ export class RunState {
     for (const p of s.approvals) r.approvals.set(p.requestId, { ...p })
     for (const q of s.questions ?? []) r.questions.set(q.requestId, { ...q })
     for (const o of s.learnOffers ?? []) r.learnOffers.set(o.offerId, { ...o })
+    for (const b of s.leftovers ?? []) r.leftovers.set(b.batchId, { ...b })
     r.bus = [...s.bus]
     r.totals = { ...s.totals }
     r.lastSeq = s.lastSeq
@@ -677,6 +698,12 @@ export class RunState {
       case "agent.attention":
         if (agent) agent.attention = e.data.reason === "clear" ? undefined : { reason: e.data.reason, detail: e.data.detail, ts: e.ts }
         break
+      case "leftovers.found":
+        this.leftovers.set(e.data.batchId, { batchId: e.data.batchId, agentId: aid, agent: e.data.agent, procs: e.data.procs, ts: e.ts })
+        break
+      case "leftovers.resolved":
+        this.leftovers.delete(e.data.batchId)
+        break
       case "budget.exceeded":
         this.budgetHits.push({ scope: e.data.scope, usedUsd: e.data.usedUsd, limitUsd: e.data.limitUsd, ts: e.ts, agentId: aid })
         break
@@ -867,6 +894,7 @@ export class RunState {
       lastSeq: this.lastSeq,
       workspaces: Object.fromEntries(this.workspaces),
       viewers: this.viewers,
+      ...(this.leftovers.size ? { leftovers: [...this.leftovers.values()] } : {}),
     }
   }
 

@@ -489,6 +489,15 @@ const POST_ROUTES: Record<string, Route> = {
       ),
   },
   "/api/sleep": { run: async ({ rt, body }) => json(await sleepNow(rt, String(body.agentId))) },
+  /** Programs an agent left running: end the listed pids, keep the rest; `remember` program names become rules. */
+  "/api/leftovers": {
+    run: async ({ rt, body }) => {
+      const end = Array.isArray(body.end) ? body.end.map(Number).filter((n: number) => n > 0) : []
+      const remember = Array.isArray(body.remember) ? body.remember.map(String) : []
+      return json(await rt.leftovers.resolve(String(body.batchId), end, remember))
+    },
+  },
+  "/api/leftovers/end": { run: async ({ rt, body }) => json(await rt.leftovers.endKept(Number(body.pid))) },
   "/api/interrupt": {
     run: async ({ rt, body }) => {
       await rt.interrupt(String(body.agentId))

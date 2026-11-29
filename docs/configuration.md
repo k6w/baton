@@ -234,6 +234,11 @@ idle_sleep_s = 120                # close an idle worker's session after 2 minut
 warm_per_gib = 8                  # at most one warm idle worker per 8 GiB of RAM (0 = no cap); longest-idle sleep first
 warm_min = 2                      # …but always allow this many
 min_free_gib = 1.5                # refuse new workers while free RAM is below this (0 = off)
+leftovers = "ask"                 # programs an agent leaves running once it stops: ask (one inbox item) · end · keep
+
+[resources.leftover_rules]        # per program, without asking ("remember for …" in the inbox adds these)
+# blender = "keep"
+# node = "end"
 
 [screen]                          # workers' screen tools (browser_* / term_*), see screen.md
 allow_hosts = []                  # hosts browser_open may load besides localhost / 127.0.0.1, e.g. ["staging.example.com", "*.internal.dev"]

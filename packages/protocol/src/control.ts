@@ -51,6 +51,8 @@ export const REQUIRED_PARAMS: Partial<Record<string, string[]>> = {
   "agent.rename": ["agentId"],
   "agent.sleep": ["agentId"],
   "process.kill": ["agentId", "pid"],
+  "leftovers.resolve": ["batchId", "end"],
+  "leftovers.end": ["pid"],
   "agent.takeover": ["agentId"],
   "agent.handback": ["agentId"],
   "run.fork": ["seq"],
@@ -215,6 +217,14 @@ export interface Snapshot {
   /** Per-agent workspace state (worktree, unmerged files, merge / review status). */
   workspaces?: Record<string, unknown>
   viewers?: { name: string; via: string; readOnly?: boolean }[]
+  /** Programs agents left running that wait for the user (leftovers.found not yet resolved). */
+  leftovers?: {
+    batchId: string
+    agentId?: string
+    agent: string
+    procs: { pid: number; name: string; rss: number; started?: number; ports?: number[] }[]
+    ts: number
+  }[]
   /** Open "turn this into a rule?" offers (learning from corrections). */
   learnOffers?: LearnOfferView[]
 }
@@ -559,6 +569,17 @@ export interface ControlMethods {
   /** End one helper process (and its children) in an agent's tree; never the agent's own CLI (use agent.kill). */
   "process.kill": { params: { agentId: string; pid: number }; result: { ok: true; name: string } }
   /**
+   * Decide programs an agent left running (the inbox item): `end` lists the pids to end, every
+   * other one in the batch keeps running. `remember`: program names whose choice becomes a rule
+   * ([resources.leftover_rules] in your config).
+   */
+  "leftovers.resolve": {
+    params: { batchId: string; end: number[]; remember?: string[] }
+    result: { ended: number[]; kept: number[]; failed: number[] }
+  }
+  /** End a program an agent left running that was kept (memory view). */
+  "leftovers.end": { params: { pid: number }; result: { ok: boolean; name?: string } }
+  /**
    * Is this session running in the wrong place (the home folder, a plain folder above a repo, a
    * folder of several repos)? `cwd`: where the asking client was launched. Ignored roots say nothing.
    */
@@ -618,6 +639,19 @@ export interface AgentMemory {
   noProcess?: boolean
 }
 
+/** A program an agent left running that the user kept (or hasn't decided on yet). */
+export interface LeftoverInfo {
+  pid: number
+  name: string
+  rss: number
+  started?: number
+  ports?: number[]
+  agentId: string
+  agent: string
+  /** Waiting in the inbox (not decided yet). */
+  pending?: boolean
+}
+
 export interface ResourcesSnapshot {
   /** When the process table was read (0 = never yet). */
   at: number
@@ -631,6 +665,8 @@ export interface ResourcesSnapshot {
   /** Daemon + every agent tree, bytes. */
   baton: number
   agents: AgentMemory[]
+  /** Programs agents left running that are still alive ("Left running by agents"). */
+  leftovers?: LeftoverInfo[]
   /** Why the table couldn't be read, if it couldn't. */
   error?: string
 }

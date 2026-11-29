@@ -437,6 +437,21 @@ export const EventSchemas = {
   /** The run budget was set or raised for this run (`/budget`, or an approved raise). */
   "budget.set": z.object({ runUsd: z.number(), previousUsd: z.number().optional(), by: z.string().optional() }),
 
+  // programs an agent left running (envelope agentId)
+  /** Still alive after the agent stopped and its tree was ended: waiting for the user to end or keep them. */
+  "leftovers.found": z.object({
+    batchId: z.string(),
+    agent: z.string(),
+    procs: z.array(z.object({ pid: z.number(), name: z.string(), rss: z.number(), started: z.number().optional(), ports: z.array(z.number()).optional() })),
+  }),
+  /** Decided: `by` user (the inbox), rule ([resources.leftover_rules]), config (resources.leftovers) or gone (they all exited). */
+  "leftovers.resolved": z.object({
+    batchId: z.string(),
+    ended: z.array(z.number()),
+    kept: z.array(z.number()),
+    by: z.enum(["user", "rule", "config", "gone"]),
+  }),
+
   // routing
   /** Baton picked the worker's model itself (no model / tier in the spawn): what and why. */
   "routing.decision": z.object({

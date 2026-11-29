@@ -22,7 +22,7 @@ export function staticRulesActive(r: Rules | undefined): boolean {
 }
 
 /** The "House rules" block of a worker's prompt. */
-export function houseRulesBlock(r: Rules | undefined): string | undefined {
+export function houseRulesBlock(r: Rules | undefined, learned: { key: string; value: string; text: string }[] = []): string | undefined {
   if (!rulesActive(r)) return undefined
   const lines = ["\n## House rules (Baton enforces these: your result counts only if they hold)"]
   if (r.format) lines.push(`- Baton runs the formatter \`${r.format}\` in your workspace when you finish (its changes are kept).`)
@@ -31,6 +31,10 @@ export function houseRulesBlock(r: Rules | undefined): string | undefined {
   for (const re of r.commit_require) lines.push(`- Every commit message must match /${re}/m.`)
   if (r.forbid_paths.length) lines.push(`- Don't change: ${r.forbid_paths.map((p) => `\`${p}\``).join(", ")}.`)
   if (r.max_diff_lines) lines.push(`- Keep your change under ${r.max_diff_lines} changed lines.`)
+  // rules the user taught the team by correcting it: say so (and why, in their words)
+  const has = (key: string, value: string) => (key === "commit_forbid" || key === "commit_require" || key === "forbid_paths") && r[key].includes(value)
+  const live = learned.filter((l) => has(l.key, l.value))
+  if (live.length) lines.push(`- Learned from the user's corrections: ${live.map((l) => l.text).join(" ")}`)
   return lines.join("\n")
 }
 

@@ -95,7 +95,9 @@ The lead can give a worker:
 - an **acceptance** command. Baton runs it, and the work counts only when the check passes.
 
 If you turn on **team notes**, facts agents learn go into `.baton/notes.md` and every new worker
-starts with them. Each of these has its own on/off switch (`baton features`). Details:
+starts with them. When you correct the team ("no, don't …", a denied approval with a reason, a
+rejected hunk), Baton offers to keep it as a rule: a note, a line in the house-style skill, or a house
+rule ([learning from corrections](roles.md#learning-from-corrections)). Each of these has its own on/off switch (`baton features`). Details:
 [roles, skills and notes](roles.md).
 
 ## Agents talking to each other

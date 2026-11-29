@@ -819,6 +819,9 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       case "result":
         openFullResult(arg || undefined)
         break
+      case "learned":
+        ui.setOverlay("learned")
+        break
       case "away":
         void openDigest(ui, Date.now() - (Number(arg) > 0 ? Number(arg) : 30) * 60_000)
         break

@@ -253,6 +253,8 @@ export const EventSchemas = {
     by: z.enum(["user", "policy", "timeout", "cancelled"]),
     /** The person who answered (shared runs). */
     who: z.string().optional(),
+    /** Why the user denied it, when they said (passed on to the agent; a correction Baton can learn from). */
+    reason: z.string().optional(),
   }),
 
   // questions to the user (always the user's to answer, whatever the autonomy level)
@@ -356,6 +358,8 @@ export const EventSchemas = {
     undo: z.object({ before: z.string().optional(), after: z.string(), prevBase: z.string().optional(), landed: z.string().optional() }).optional(),
   }),
   "workspace.removed": z.object({ kept: z.boolean(), reason: z.string().optional() }),
+  /** The user rejected one hunk of the agent's diff (reverted in its worktree). `lines`: the hunk's "+…" / "-…" lines. */
+  "workspace.reverted": z.object({ file: z.string(), lines: z.array(z.string()).default([]) }),
 
   // file leases
   "lease.claimed": z.object({ leaseId: z.string(), globs: z.array(z.string()), exclusive: z.boolean(), expiresAt: z.number() }),
@@ -369,6 +373,39 @@ export const EventSchemas = {
     reviewer: z.string(),
     verdict: z.enum(["approve", "changes_requested"]),
     notes: z.string(),
+  }),
+
+  // learning from the user's corrections
+  /**
+   * Baton offers to turn a correction into a durable rule (a team note, a project skill line, or
+   * a house rule). Sent again with the same offerId when the lead refines it (propose_rule).
+   */
+  "learn.offered": z.object({
+    offerId: z.string(),
+    text: z.string(),
+    target: z.enum(["note", "skill", "rule"]),
+    rule: z.object({ key: z.enum(["commit_forbid", "commit_require", "forbid_paths"]), value: z.string() }).optional(),
+    /** For target "skill": the skill folder (default house-style). */
+    skill: z.string().optional(),
+    source: z.object({
+      kind: z.enum(["message", "redirect", "remember", "edit", "deny", "hunk", "review", "plan"]),
+      quote: z.string(),
+      agent: z.string().optional(),
+      file: z.string().optional(),
+      /** "you told codex-1, in src/app.ts" */
+      context: z.string().optional(),
+    }),
+    /** Who refined the text (the lead's name), when not Baton's own proposal. */
+    by: z.string().optional(),
+  }),
+  /** The offer is settled: applied (`learnedId`, `where`), dismissed (don't ask again), or undone later. */
+  "learn.resolved": z.object({
+    offerId: z.string(),
+    status: z.enum(["applied", "dismissed", "undone"]),
+    text: z.string().optional(),
+    target: z.enum(["note", "skill", "rule"]).optional(),
+    where: z.string().optional(),
+    learnedId: z.string().optional(),
   }),
 
   // budget

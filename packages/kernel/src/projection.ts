@@ -8,6 +8,7 @@ import type {
   BatonEvent,
   BusMessageView,
   DiffHunkLine,
+  LearnOfferView,
   PendingApproval,
   PendingQuestion,
   Question,
@@ -131,6 +132,8 @@ export class RunState {
   /** Open questions to the user, by request id. */
   questions = new Map<string, PendingQuestion>()
   workspaces = new Map<string, WorkspaceView>()
+  /** Open "turn this correction into a rule?" offers, by offer id. */
+  learnOffers = new Map<string, LearnOfferView>()
   plan: { planId: string; status: "proposed" | "approved" | "rejected"; notes?: string } | undefined
   /** Budget stops that still need the user's attention. */
   budgetHits: { scope: string; usedUsd: number; limitUsd: number; ts: number; agentId?: string }[] = []
@@ -184,6 +187,7 @@ export class RunState {
     for (const t of s.tasks) r.tasks.set(t.taskId, { ...t })
     for (const p of s.approvals) r.approvals.set(p.requestId, { ...p })
     for (const q of s.questions ?? []) r.questions.set(q.requestId, { ...q })
+    for (const o of s.learnOffers ?? []) r.learnOffers.set(o.offerId, { ...o })
     r.bus = [...s.bus]
     r.totals = { ...s.totals }
     r.lastSeq = s.lastSeq
@@ -721,6 +725,36 @@ export class RunState {
       case "workspace.removed":
         if (aid) this.workspaces.delete(aid)
         break
+      case "workspace.reverted":
+        if (aid) this.push(aid, { kind: "note", id: `rv_${e.id}`, text: `you rejected a change in ${e.data.file} (reverted)`, ts: e.ts })
+        break
+      case "learn.offered": {
+        const d = e.data
+        this.learnOffers.set(d.offerId, {
+          offerId: d.offerId,
+          text: d.text,
+          target: d.target,
+          source: d.source,
+          ts: this.learnOffers.get(d.offerId)?.ts ?? e.ts,
+          ...(d.rule ? { rule: d.rule } : {}),
+          ...(d.skill ? { skill: d.skill } : {}),
+          ...(d.by ? { by: d.by } : {}),
+          ...(aid ? { agentId: aid } : {}),
+        })
+        break
+      }
+      case "learn.resolved": {
+        this.learnOffers.delete(e.data.offerId)
+        const where = this.orchestratorId ?? aid
+        if (where && e.data.status !== "dismissed" && e.data.text)
+          this.push(where, {
+            kind: "note",
+            id: `l_${e.id}`,
+            text: e.data.status === "applied" ? `learned: ${e.data.text}${e.data.where ? ` (${e.data.where})` : ""}` : `unlearned: ${e.data.text}`,
+            ts: e.ts,
+          })
+        break
+      }
       case "lease.claimed": {
         const w = aid ? this.workspaces.get(aid) : undefined
         if (w) w.leases.push({ leaseId: e.data.leaseId, globs: e.data.globs, exclusive: e.data.exclusive })
@@ -787,6 +821,7 @@ export class RunState {
       tasks: [...this.tasks.values()],
       approvals: [...this.approvals.values()],
       questions: [...this.questions.values()],
+      learnOffers: [...this.learnOffers.values()],
       bus: this.bus.slice(-200),
       totals: { ...this.totals },
       lastSeq: this.lastSeq,

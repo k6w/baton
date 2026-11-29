@@ -207,7 +207,7 @@ export function startControlServer(
     },
     "bus.send": (p) => ({ messageId: rt.send({ from: p.from ?? "user", to: p.to, body: p.body, kind: p.kind, delivery: p.delivery }) }),
     "permission.respond": async (p, conn) => {
-      await rt.resolvePermission(p.agentId, p.requestId, p.optionId, "user", conn.user)
+      await rt.resolvePermission(p.agentId, p.requestId, p.optionId, "user", conn.user, typeof p.reason === "string" ? p.reason : undefined)
       return { ok: true }
     },
     "question.answer": async (p, conn) => {
@@ -327,6 +327,20 @@ export function startControlServer(
       setTimeout(() => hooks.onShutdown(update), 10)
       return update ? { ok: true, runId: rt.runId, busy } : { ok: true }
     },
+    "learn.apply": (p) => ({
+      ok: true as const,
+      ...rt.learning.apply(p.offerId, {
+        ...(p.target === "note" || p.target === "skill" || p.target === "rule" ? { target: p.target } : {}),
+        ...(typeof p.text === "string" ? { text: p.text } : {}),
+        ...(typeof p.skill === "string" && p.skill ? { skill: p.skill } : {}),
+      }),
+    }),
+    "learn.dismiss": (p) => {
+      rt.learning.dismiss(p.offerId)
+      return { ok: true }
+    },
+    "learn.list": () => rt.learning.list(),
+    "learn.undo": (p) => ({ ok: true as const, learned: rt.learning.undo(p.id) }),
     "project.check": (p) => {
       const warning = projectWarning(rt, typeof p?.cwd === "string" && p.cwd ? p.cwd : undefined)
       return warning ? { warning } : {}

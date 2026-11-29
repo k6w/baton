@@ -43,6 +43,17 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
   through without acting on it: every action route refuses it, everything it receives is redacted, it expires
   (`[remote] share_ttl`, default 2h), caps concurrent viewers and is revocable from the devices list; viewers
   show up as `2 watching: Sam (read-only), iPhone` (docs/remote.md, "Sharing a read-only view").
+**Learning from corrections**
+- When you correct the team (telling an agent "no, don't …" / "always …" / "I told you …", interrupting
+  and redirecting it, "remember …", editing a queued message, denying an approval with a reason, rejecting
+  a hunk, requesting changes in a review or on the plan), the inbox and the lead pane offer **Turn this into
+  a rule?** with text drawn from your words: <kbd>n</kbd> team note, <kbd>s</kbd> a project skill
+  (`.baton/skills/house-style/SKILL.md` by default, given to every new worker), <kbd>r</kbd> a house rule
+  (`commit_forbid` / `commit_require` / `forbid_paths`, written to `[rules]` with comments kept),
+  <kbd>e</kbd> edit, <kbd>x</kbd> dismiss (nothing similar is offered again). The lead can reword an offer
+  with `propose_rule`. `/learned` (and the web inbox) lists what was learned, with its source, and undoes it.
+  Denying with a reason (<kbd>r</kbd> in the inbox, `/deny <why>`, the web view) tells the agent why.
+
 **Agent self-test**
 - `baton selftest [agent…]` shows which agent integrations still work after a CLI update: detect, a free
   session start, and with `--real` a small real task under a cost cap. It remembers the last good version

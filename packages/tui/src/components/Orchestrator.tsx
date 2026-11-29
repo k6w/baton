@@ -125,12 +125,22 @@ export function Orchestrator(props: OrchestratorProps) {
       ui.version()
       const q = [...ui.run.questions.values()][0]
       const first = q ? `${ui.run.agents.get(q.agentId)?.name ?? "agent"}: ${q.questions[0]?.question ?? ""}` : ""
-      return { approvals: ui.run.approvals.size, questions: ui.run.questions.size, first, plan: ui.run.plan?.status, tasks: ui.run.tasks.size }
+      const offers = [...ui.run.learnOffers.values()]
+      const learn = offers.length ? { count: offers.length, text: offers[offers.length - 1]!.text } : undefined
+      return { approvals: ui.run.approvals.size, questions: ui.run.questions.size, first, plan: ui.run.plan?.status, tasks: ui.run.tasks.size, learn }
     },
     undefined,
     {
       equals: (a, b) =>
-        !!a && !!b && a.approvals === b.approvals && a.questions === b.questions && a.first === b.first && a.plan === b.plan && a.tasks === b.tasks,
+        !!a &&
+        !!b &&
+        a.approvals === b.approvals &&
+        a.questions === b.questions &&
+        a.first === b.first &&
+        a.plan === b.plan &&
+        a.tasks === b.tasks &&
+        a.learn?.count === b.learn?.count &&
+        a.learn?.text === b.learn?.text,
     },
   )
 
@@ -359,6 +369,19 @@ export function Orchestrator(props: OrchestratorProps) {
           { text: "▲ ", fg: t.warning, bold: true },
           { text: `${p.approvals} approval${p.approvals > 1 ? "s" : ""} pending`, fg: t.warning, bold: true },
           { text: " — ctrl+a to review, ctrl+y to allow the oldest", fg: t.textMuted },
+        ],
+      })
+    }
+    if (p.learn) {
+      // a correction Baton can learn from: answered in the inbox (single keys here would eat what you type)
+      const keys = " — ctrl+a: [n] note · [s] skill · [r] rule · [e] edit · [x] dismiss"
+      const what = `Turn this into a rule?${p.learn.count > 1 ? ` (${p.learn.count})` : ""}`
+      out.push({
+        segs: [
+          { text: "✎ ", fg: t.info, bold: true },
+          { text: what, fg: t.info, bold: true },
+          { text: ` ${clip(p.learn.text, Math.max(8, inner().width - sw(what) - sw(keys) - 4))}`, fg: t.text },
+          { text: keys, fg: t.textMuted },
         ],
       })
     }

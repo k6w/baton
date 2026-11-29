@@ -9,6 +9,7 @@ import {
   type BatonConfig,
   EventStore,
   gitInfo,
+  HOUSE_STYLE,
   loadRoles,
   loadSkills,
   nextTier,
@@ -50,6 +51,7 @@ import { extraBool } from "./extra-config.ts"
 import { watchForecast } from "./forecast-watch.ts"
 import { clipWithPointer, readStoredMessage, readStoredResult, resultIds, saveMessage, saveResult } from "./full-text.ts"
 import { checkEvidence, claimsPassed, doneMeansBlock, needsEvidence } from "./gates.ts"
+import { Learning } from "./learn.ts"
 import { identityBlock, loadPlaybook } from "./playbooks.ts"
 import { type Autonomy, PolicyEngine, pickOption } from "./policy.ts"
 import { AdapterRegistry } from "./registry.ts"
@@ -359,6 +361,8 @@ export class Runtime {
   private closed = false
   readonly projectRoot: string
   readonly collab: Collaboration
+  /** Learning from the user's corrections ("turn this into a rule?"). */
+  readonly learning: Learning
   /** Auto-review loops (author ↔ reviewer until approved). */
   readonly reviewLoops: ReviewLoops
   /** Workers' headless browsers and off-screen terminals (screen tools). */
@@ -404,6 +408,8 @@ export class Runtime {
     this.state.projectName = opts.config.project.name ?? projectName(opts.projectRoot)
     this.state.branch = git.branch
     this.store.subscribe((e) => this.state.apply(e))
+    this.learning = new Learning(this)
+    this.store.subscribe((e) => this.learning.observe(e))
     watchForecast(this)
     this.emit({ type: "run.started", data: { cwd: opts.projectRoot, mode: opts.config.orchestrator.mode } })
     if (opts.config.policy.autonomy !== "normal") {
@@ -584,7 +590,9 @@ export class Runtime {
       params.model ?? role?.model ?? profile?.model ?? tierModel ?? (params.isOrchestrator ? this.config.orchestrator.model : workerModel || undefined)
     // skills: the role's plus any asked for; unknown names are reported, not fatal
     const catalog = this.skills()
-    const wanted = [...new Set([...(role?.skills ?? []), ...(params.skills ?? [])].map((x) => x.toLowerCase()))]
+    // the house style the user taught the team (learned from corrections) comes with every worker
+    const houseStyle = !params.isOrchestrator && this.config.features.skills && catalog.get(HOUSE_STYLE)?.source === "project" ? [HOUSE_STYLE] : []
+    const wanted = [...new Set([...(role?.skills ?? []), ...(params.skills ?? []), ...houseStyle].map((x) => x.toLowerCase()))]
     const skills = wanted.filter((x) => catalog.has(x))
     // only worth a warning when skills are on; a role's skills are often built-in ones, so with
     // built-ins switched off their absence is expected (only the ones asked for by name are reported)
@@ -681,7 +689,7 @@ export class Runtime {
         : undefined,
       params.instructions?.trim() ? `\n## Instructions for you\n${params.instructions.trim()}` : undefined,
       doneMeansBlock({ acceptance, doneWhen: task?.doneWhen, boundaries: task?.boundaries, evidence }),
-      params.isOrchestrator || access === "read-only" ? undefined : houseRulesBlock(this.config.rules),
+      params.isOrchestrator || access === "read-only" ? undefined : houseRulesBlock(this.config.rules, this.learning.learnedHouseRules()),
       skills.length ? this.skillsBlock(skills, busless) : undefined,
       this.config.features.notes ? notesBlock(this.projectRoot, this.config.notes.max) : undefined,
     ]
@@ -2276,11 +2284,23 @@ export class Runtime {
     if (!this.closed) this.emit({ type: "run.presence", data: { viewers: [...this.viewers.values()] } })
   }
 
-  async resolvePermission(agentId: string, requestId: string, optionId: string | null, by: "user" | "policy" | "timeout" | "cancelled" = "user", who?: string) {
+  async resolvePermission(
+    agentId: string,
+    requestId: string,
+    optionId: string | null,
+    by: "user" | "policy" | "timeout" | "cancelled" = "user",
+    who?: string,
+    reason?: string,
+  ) {
+    const why = by === "user" ? reason?.replace(/\s+/g, " ").trim().slice(0, 500) || undefined : undefined
     const ask = this.asks.get(requestId)
     if (ask) {
       this.asks.delete(requestId)
-      this.emit({ type: "permission.resolved", data: { requestId, optionId, kind: optionId === "yes" ? "allow_once" : "reject_once", by, who } }, agentId)
+      const kind = optionId === "yes" ? "allow_once" : "reject_once"
+      this.emit(
+        { type: "permission.resolved", data: { requestId, optionId, kind, by, who, ...(why && kind === "reject_once" ? { reason: why } : {}) } },
+        agentId,
+      )
       ask.resolve(optionId === "yes")
       return
     }
@@ -2303,12 +2323,21 @@ export class Runtime {
     }
     this.resolvedRequests.add(requestId)
     if (this.resolvedRequests.size > 5000) this.resolvedRequests.delete(this.resolvedRequests.values().next().value as string)
-    this.emit({ type: "permission.resolved", data: { requestId, optionId, kind: opt?.kind ?? null, by, who } }, agentId)
+    const denied = !opt || opt.kind.startsWith("reject")
+    this.emit(
+      { type: "permission.resolved", data: { requestId, optionId, kind: opt?.kind ?? null, by, who, ...(why && denied ? { reason: why } : {}) } },
+      agentId,
+    )
     try {
       await rt.session.respondPermission(requestId, optionId)
     } catch (e) {
       this.emit({ type: "log", data: { level: "warn", message: `respondPermission failed: ${e instanceof Error ? e.message : e}` } }, agentId)
     }
+    // the reason goes to the agent, so it doesn't just try another way
+    if (why && denied)
+      try {
+        this.send({ from: "baton", to: agentId, body: `The user denied "${pending.title}": ${why}`, kind: "system", delivery: "steer" })
+      } catch {}
   }
 
   /**

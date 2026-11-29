@@ -282,6 +282,15 @@ export const BatonConfig = z.object({
       ui_evidence: z.boolean().default(true),
     })
     .default({ roles: true, skills: true, acceptance: true, notes: false, ui_evidence: true }),
+  /** Learning from corrections: when the user corrects the team, offer to turn it into a rule. */
+  learn: z
+    .object({
+      /** Offer "turn this into a rule?" cards in the inbox when the user corrects an agent. */
+      offer: z.boolean().default(true),
+      /** Tell the lead about each offer, so it can refine the wording with propose_rule. */
+      lead: z.boolean().default(true),
+    })
+    .default({ offer: true, lead: true }),
   /** Team notes settings (turn them on with features.notes). */
   notes: z
     .object({

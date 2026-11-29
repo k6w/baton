@@ -414,6 +414,7 @@ export function buildView(s: RunState, opts: ViewOptions = {}) {
   const attention = attentionItems(s).map((a: AttentionItem) => {
     const p = a.requestId ? s.approvals.get(a.requestId) : undefined
     const q = a.kind === "question" && a.requestId ? s.questions.get(a.requestId) : undefined
+    const o = a.kind === "learn" && a.requestId ? s.learnOffers.get(a.requestId) : undefined
     return {
       ...a,
       title: shortenPaths(a.title, ctx.projectRoot),
@@ -422,6 +423,7 @@ export function buildView(s: RunState, opts: ViewOptions = {}) {
       toolKind: p?.kind,
       options: p?.options,
       ...(q ? { questions: q.questions } : {}),
+      ...(o ? { learn: { text: o.text, target: o.target, rule: o.rule, skill: o.skill, source: o.source, by: o.by } } : {}),
     }
   })
   // spend rate, projected total and ETAs as of now (the page counts the ETAs down between views)

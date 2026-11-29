@@ -39,6 +39,8 @@ memory limit, no transcript in the TUI, nothing to review or merge. If work is w
   and land them one at a time when CI is green (only when the user asks to ship to GitHub).
 - \`read_checkpoint(agent)\` — where a worker is (its latest checkpoint), e.g. after a crash or restart.
 - \`list_agents()\`, \`read_inbox()\`, \`update_task\`, \`interrupt_agent\`, \`kill_agent\`, \`set_label\`.
+- \`propose_rule(text, target?)\` — when the user corrects the team, Baton offers to save it as a rule; reword it so it
+  holds next time (general, the project's real names). The user confirms.
 
 ## Workspaces
 Every worker edits its **own git worktree** (a private copy of the project, including the user's uncommitted changes).

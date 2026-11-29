@@ -4,14 +4,15 @@
  *   2. detect installed agent CLIs, their versions and whether they're logged in
  *   3. detect the toolchain (package manager, test/lint/build commands)
  *   4. create AGENTS.md (canonical) and a CLAUDE.md that imports it — never overwriting
- *   5. write .baton/config.toml with sensible choices + .baton/.gitignore
+ *   5. write .baton/config.toml with sensible choices (house rules detected from the project's
+ *      formatter / linters / type checker) + .baton/.gitignore
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { createInterface } from "node:readline/promises"
 import { AdapterRegistry } from "@batonsh/daemon"
-import { ensureBatonGitignore, gitInfo, loadConfig, projectPaths } from "@batonsh/kernel"
+import { ensureBatonGitignore, gitInfo, loadConfig, projectPaths, trustEntries } from "@batonsh/kernel"
 import { type DetectResult, runCapture } from "@batonsh/protocol"
 import { c } from "./style.ts"
 
@@ -56,6 +57,68 @@ export function detectToolchain(root: string): Toolchain | undefined {
   }
   if (has("Makefile")) return { kind: "make", commands: { test: "make test", build: "make" } }
   return undefined
+}
+
+export interface DetectedRules {
+  format?: string
+  checks: string[]
+  /** Lockfiles present (proposed as forbid_paths, commented out: adding a dependency changes them). */
+  lockfiles: string[]
+}
+
+/** House rules `baton init` proposes, from the formatter / linters / type checker the project uses. */
+export function detectRules(root: string): DetectedRules {
+  const has = (f: string) => existsSync(join(root, f))
+  let deps: Record<string, string> = {}
+  try {
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
+    deps = { ...pkg.dependencies, ...pkg.devDependencies }
+  } catch {}
+  const x = has("bun.lock") || has("bun.lockb") ? "bunx" : "npx"
+  const checks: string[] = []
+  let format: string | undefined
+  if (has("biome.json") || has("biome.jsonc") || deps["@biomejs/biome"]) {
+    format = `${x} biome check --write .`
+    checks.push(`${x} biome check .`)
+  } else {
+    if ([".prettierrc", ".prettierrc.json", ".prettierrc.js", "prettier.config.js", "prettier.config.mjs"].some(has) || deps.prettier) {
+      format = `${x} prettier --write .`
+      checks.push(`${x} prettier --check .`)
+    }
+    if (["eslint.config.js", "eslint.config.mjs", "eslint.config.ts", ".eslintrc.json", ".eslintrc.js", ".eslintrc.cjs"].some(has) || deps.eslint)
+      checks.push(`${x} eslint .`)
+  }
+  if (has("tsconfig.json")) checks.push(`${x} tsc --noEmit`)
+  if (has("Cargo.toml")) {
+    format ??= "cargo fmt"
+    checks.push("cargo fmt --check", "cargo clippy -- -D warnings")
+  }
+  if (has("ruff.toml") || has(".ruff.toml") || (has("pyproject.toml") && /\[tool\.ruff/.test(readFileSync(join(root, "pyproject.toml"), "utf8")))) {
+    format ??= "ruff format ."
+    checks.push("ruff check .")
+  }
+  if (has("go.mod")) {
+    format ??= "gofmt -w ."
+    checks.push("go vet ./...")
+  }
+  const lockfiles = ["bun.lock", "bun.lockb", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "Cargo.lock", "poetry.lock", "uv.lock"].filter(has)
+  return { ...(format ? { format } : {}), checks, lockfiles }
+}
+
+/** The [rules] section of a new config. */
+export function rulesToml(r?: DetectedRules): string {
+  const lines = [
+    "# House rules: Baton enforces these before a worker's result counts (and refuses merges that break the",
+    "# commit / path rules). Commands run in the worker's worktree; the formatter's changes are kept.",
+    "[rules]",
+  ]
+  lines.push(r?.format ? `format = ${JSON.stringify(r.format)}` : '# format = "bunx biome check --write ."')
+  lines.push(r?.checks.length ? `checks = ${JSON.stringify(r.checks)}` : '# checks = ["bunx tsc --noEmit"]')
+  lines.push('# commit_forbid = ["^Co-Authored-By:"]     # regexes no commit message may match')
+  lines.push("# commit_require = []                       # regexes every worker commit must match")
+  lines.push("# max_diff_lines = 2000")
+  lines.push(`# forbid_paths = ${JSON.stringify(r?.lockfiles.length ? r.lockfiles : ["*.lock"])}`)
+  return lines.join("\n")
 }
 
 export interface DetectedAgent extends DetectResult {
@@ -106,6 +169,7 @@ export function configToml(opts: {
   toolchain?: Toolchain
   /** Team notes on (opt-in at setup). */
   notes?: boolean
+  rules?: DetectedRules
 }): string {
   const installed = opts.agents.filter((a) => a.installed).map((a) => `${a.id} ${a.version ?? ""}`.trim())
   const verify = Object.entries(opts.toolchain?.commands ?? {})
@@ -152,6 +216,8 @@ theme = "baton"                      # ctrl+t to browse; "system" uses your term
 layout = "grid"                      # grid | focus | swarm | wide
 icons = "auto"                       # auto (logos when the terminal supports images) | unicode | nerd | ascii
 border = "rounded"
+
+${rulesToml(opts.rules)}
 
 # Agent profiles: spawn with /spawn reviewer, or let the orchestrator use them.
 # [agents.reviewer]
@@ -275,8 +341,18 @@ export async function initProject(opts: InitOptions): Promise<{ created: string[
       !opts.quiet &&
       process.stdin.isTTY === true &&
       (await ask(`  Let agents keep ${c.bold("team notes")} (facts about this project in .baton/notes.md that every new worker reads)?`, false))
-    writeFileSync(paths.config, configToml({ name, orchestrator, worker, agents, toolchain: tc, notes }))
+    const rules = detectRules(root)
+    writeFileSync(paths.config, configToml({ name, orchestrator, worker, agents, toolchain: tc, notes, rules }))
     created.push(".baton/config.toml")
+    // the rule commands were detected by Baton, not taken from the repository: trust exactly those
+    const wrote = { "rules.format": rules.format, "rules.checks": rules.checks }
+    trustEntries(
+      root,
+      loadConfig({ projectRoot: root }).untrusted.filter(
+        (e) => e.path in wrote && JSON.stringify(e.value) === JSON.stringify(wrote[e.path as keyof typeof wrote]),
+      ),
+    )
+    if (rules.format || rules.checks.length) say(`  ${c.green("✓")} house rules: ${[rules.format, ...rules.checks].filter(Boolean).join(" · ")}`)
     say(`  ${c.green("✓")} .baton/config.toml ${c.dim(`(orchestrator: ${orchestrator}, workers: ${worker})`)}\n`)
   } else {
     // never overwrite the user's config; point out when the detected best choice differs

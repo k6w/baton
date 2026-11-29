@@ -22,7 +22,7 @@ function failWhy(body: string): string {
     .slice(1)
     .map((l) => l.trim())
     .filter(Boolean)
-  const check = lines.find((l) => /^acceptance ✗|^UI evidence ✗/.test(l))
+  const check = lines.find((l) => /^house rules failed|^acceptance ✗|^UI evidence ✗/.test(l))
   return firstLine(check ?? lines[0] ?? "failed", 70)
 }
 

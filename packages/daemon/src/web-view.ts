@@ -178,6 +178,8 @@ export interface Handoff {
   outcome?: "ok" | "failed" | "interrupted"
   diff?: { added: number; removed: number }
   checks?: { command: string; ok: boolean; detail?: string }[]
+  /** House rules outcome (format, checks, commits, paths): the "rules ✓/✗" badge. */
+  rules?: { ok: boolean; detail: string }
   /** The worker's changes wait in its worktree for a merge. */
   unmerged?: boolean
 }
@@ -193,6 +195,14 @@ export function parseBody(from: string, kind: string, body: string): Handoff {
     if (res[2]) h.diff = { added: Number(res[2]), removed: Number(res[3]) }
     text = text.slice(res[0].length)
   }
+  text = text.replace(/\n?house rules ✓ ([^\n]*)/, (_m, what: string) => {
+    h.rules = { ok: true, detail: what }
+    return ""
+  })
+  text = text.replace(/\n?house rules failed: ([\s\S]*?)(?=\n\[changes are in|$)/, (_m, why: string) => {
+    h.rules = { ok: false, detail: why }
+    return ""
+  })
   const checks: NonNullable<Handoff["checks"]> = []
   text = text.replace(/\n?acceptance ✓ `([^`]+)` passed/g, (_m, cmd: string) => {
     checks.push({ command: cmd, ok: true })

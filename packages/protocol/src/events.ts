@@ -274,6 +274,10 @@ export const EventSchemas = {
     replyTo: z.string().optional(),
     delivery: Delivery.default("queue"),
     priority: z.enum(["low", "normal", "high", "urgent"]).default("normal"),
+    /** A worker result's stored full text (read_result / control `bus.full`). */
+    resultId: z.string().optional(),
+    /** Characters cut out of `body`; the full text is stored (read_result / read_message / `bus.full`). */
+    omitted: z.number().optional(),
   }),
   "bus.delivered": z.object({ messageId: z.string(), to: z.string(), via: z.string() }),
 

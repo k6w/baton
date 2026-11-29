@@ -132,6 +132,13 @@ Long write-ups from read-only workers (an audit, research, review notes) go thro
 Baton stores the report under `.baton/reports/<run>/`, links it in the worker's result, and the lead
 reads it with `read_report`, page by page if it is long. Nothing gets clipped to fit a message.
 
+Every worker's result is kept whole too. The bus carries a long result's head and tail with
+`… 12,340 chars omitted — read_result("claude-5") for the full text (result_id "claude-5-2")`.
+`read_result` returns the full text in ~20k-char parts ("part N of M"), so no MCP client cuts it, and
+`read_message(id)` does the same for any other clipped message. The texts live under
+`.baton/full/<run>/`. In the TUI, `/result [agent]` (<kbd>alt</kbd>+<kbd>o</kbd>, or the command palette)
+opens a result in full. In the web view, a clipped card has an **Open full result** button.
+
 ### Acceptance checks
 
 When a worker with a check finishes, Baton runs the command in the worker's own copy of the

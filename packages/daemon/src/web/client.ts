@@ -579,7 +579,40 @@ export function webClient(mdToHtml, lib) {
         ? `<div class="ho-b"><div class="msg md${long && !open ? " clamp" : ""}">${md(h.text)}</div>${long ? `<button class="btn sm ghost more" type="button" data-toggle="${esc(key)}" aria-expanded="${open}">${open ? "Show less" : "Show all"}</button>` : ""}</div>`
         : "") +
       (checks ? `<div class="checks">${checks}</div>` : "") +
+      (it.full
+        ? `<div class="ho-full"><span class="dim">${esc(it.full.omitted.toLocaleString("en-US"))} chars clipped</span><button class="btn sm ghost" type="button" data-full="${esc(it.full.msg)}" data-full-result="${esc(it.full.result || "")}" data-full-from="${esc(h.from)}">${icon("chev", "xs")} Open full ${it.full.result ? "result" : "message"}</button></div>`
+        : "") +
       "</div>"
+    )
+  }
+  /** A clipped result / message in full, in a scrollable sheet (fetched on demand). */
+  function openFull(msg, result, from) {
+    api(`/api/full?msg=${encodeURIComponent(msg)}${result ? `&result=${encodeURIComponent(result)}` : ""}`).then(
+      (r) => {
+        const layer = $("layer")
+        const title = `${result ? "Full result" : "Full message"} — ${from || "agent"}`
+        layer.innerHTML =
+          '<div class="scrim"><div class="dlg full" role="dialog" aria-modal="true" aria-labelledby="full-t"><h3 id="full-t">' +
+          esc(title) +
+          `</h3><p>${esc(r.text.length.toLocaleString("en-US"))} chars${result ? ` · ${esc(result)}` : ""}</p>` +
+          `<div class="msg md full-b">${md(r.text)}</div>` +
+          '<div class="acts"><button class="btn ghost" type="button" data-full-copy>Copy</button><button class="btn pri" type="button" data-x>Close</button></div></div></div>'
+        const shut = () => {
+          layer.innerHTML = ""
+          doc.removeEventListener("keydown", onKey)
+        }
+        const onKey = (e) => {
+          if (e.key === "Escape") shut()
+        }
+        doc.addEventListener("keydown", onKey)
+        layer.querySelector(".scrim").onclick = (e) => {
+          if (e.target === e.currentTarget) shut()
+        }
+        layer.querySelector("[data-x]").onclick = shut
+        layer.querySelector("[data-full-copy]").onclick = () => copy(r.text)
+        layer.querySelector("[data-x]").focus()
+      },
+      (e) => toast(e.message, "err"),
     )
   }
   function conversation(items, owner, live) {
@@ -1952,6 +1985,7 @@ export function webClient(mdToHtml, lib) {
       return render()
     }
     if (d.toggle) return toggle(d.toggle, t)
+    if (d.full) return openFull(d.full, d.fullResult, d.fullFrom)
     if (t.hasAttribute("data-coord")) {
       e.preventDefault()
       S.coord = true

@@ -11,6 +11,8 @@ Names come from `BATON_USER`, else your git `user.name`, else your OS user; the 
 
 ## GitHub
 
+To run Baton from issue and PR comments in GitHub Actions (`/baton <task>`), see [github.md](github.md).
+
 | | |
 |---|---|
 | `/issue 42` · `baton issue 42` | hands the issue (title, body, labels, recent comments) to the lead as a task; also `#42`, `owner/repo#42` or a URL |

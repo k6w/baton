@@ -1,0 +1,7 @@
+{
+  "action": "created",
+  "sender": { "login": "alice", "type": "User" },
+  "repository": { "full_name": "acme/app", "default_branch": "main" },
+  "issue": { "number": 12, "title": "Login button does nothing", "body": "Clicking login on Safari is a no-op.", "labels": [] },
+  "comment": { "id": 9001, "body": "Thanks for the report.\n/baton fix this and add a test", "user": { "login": "alice", "type": "User" } }
+}

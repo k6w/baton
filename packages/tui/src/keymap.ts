@@ -86,6 +86,7 @@ export const DEFAULT_COMMANDS: CommandDef[] = [
   { id: "timeline.open", title: "Team timeline: who did what, when (scrub, open replay there)", context: "global", keys: ["alt+l"] },
   { id: "talk.open", title: "Conversations between agents (reply times, unanswered requests)", context: "global", keys: ["alt+c"] },
   { id: "talk.open", title: "Conversations of the focused agent", context: "grid", keys: ["b"], hidden: true },
+  { id: "result.open", title: "Open the newest worker result in full (the focused worker's, if one is focused)", context: "global", keys: ["alt+o"] },
   { id: "radar.open", title: "Conflict radar: who touches which files, where worktrees collide", context: "global", keys: ["alt+r"] },
   { id: "mem.open", title: "Memory: RAM per agent and its processes (sleep, end, stop)", context: "global", keys: ["alt+m"] },
   { id: "pane.takeover", title: "Take the wheel: drive the focused worker in its own CLI", context: "grid", keys: ["shift+t"] },

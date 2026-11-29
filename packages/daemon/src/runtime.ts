@@ -46,6 +46,7 @@ import { BackgroundJobs, NUDGE, pendingWork } from "./background.ts"
 import { Collaboration } from "./collab.ts"
 import { extraBool } from "./extra-config.ts"
 import { watchForecast } from "./forecast-watch.ts"
+import { clipWithPointer, readStoredMessage, readStoredResult, resultIds, saveMessage, saveResult } from "./full-text.ts"
 import { checkEvidence, claimsPassed, doneMeansBlock, needsEvidence } from "./gates.ts"
 import { identityBlock, loadPlaybook } from "./playbooks.ts"
 import { type Autonomy, PolicyEngine, pickOption } from "./policy.ts"
@@ -233,12 +234,7 @@ export function isReadOnlyCommand(command: string): boolean {
  */
 /** `text` cut to at most `max` characters: its first and last halves around an "… N chars omitted …" marker. */
 export function clipMiddle(text: string, max: number): string {
-  if (text.length <= max) return text
-  const marker = (n: number) => `\n… ${n} chars omitted …\n`
-  const keep = Math.max(0, max - marker(text.length).length)
-  const first = Math.ceil(keep / 2)
-  const last = keep - first
-  return `${text.slice(0, first)}${marker(text.length - keep)}${last ? text.slice(-last) : ""}`
+  return clipWithPointer(text, max).text
 }
 
 function isOutputProgress(d: ToolUpdate): boolean {
@@ -276,6 +272,10 @@ export interface InboxMessage {
   quiet?: boolean
   /** Ends any wait (wait_for_results) right away, whatever it waits for (e.g. a worker blocked on an approval). */
   urgent?: boolean
+  /** A result's stored full text (read_result). */
+  resultId?: string
+  /** Characters cut out of `body` (read_result / read_message has them). */
+  omitted?: number
 }
 
 export interface RuntimeOptions {
@@ -1260,8 +1260,53 @@ export class Runtime {
     return one ? [one] : []
   }
 
+  /**
+   * The whole text of a bus message the bus clipped, or of a stored result: by result id, else by
+   * message id (a result's stored text, a long message's stored text, else the body as sent).
+   */
+  fullText(p: { messageId?: string; resultId?: string }): { text: string; resultId?: string; omitted?: number } | undefined {
+    const m = p.messageId ? this.state.bus.findLast((b) => b.messageId === p.messageId) : undefined
+    const resultId = p.resultId ?? m?.resultId
+    if (resultId) {
+      const text = readStoredResult(this.projectRoot, this.runId, resultId)
+      if (text !== undefined) return { text, resultId, ...(m?.omitted ? { omitted: m.omitted } : {}) }
+    }
+    if (!p.messageId) return undefined
+    const stored = readStoredMessage(this.projectRoot, this.runId, p.messageId)
+    if (stored !== undefined) return { text: stored, ...(m?.omitted ? { omitted: m.omitted } : {}) }
+    return m ? { text: m.body } : undefined
+  }
+
+  /** A worker's stored result: `ref` is a result id, or an agent name (its latest result). */
+  storedResult(ref: string): { id: string; text: string; all: string[] } | undefined {
+    const latest = (name: string) => {
+      const all = resultIds(this.projectRoot, this.runId, name)
+      const id = all.at(-1)
+      const text = id && readStoredResult(this.projectRoot, this.runId, id)
+      return id && text !== undefined ? { id, text, all } : undefined
+    }
+    // a live agent's name first ("claude" must not read result "claude-5" of an agent named claude)
+    const agent = this.findAgent(ref)
+    if (agent) return latest(agent.info.name)
+    const direct = readStoredResult(this.projectRoot, this.runId, ref)
+    if (direct !== undefined) return { id: ref, text: direct, all: [ref] }
+    return latest(ref)
+  }
+
   /** Send a bus message. Returns the message id; throws if nobody matches `to`. */
-  send(params: { from: string; to: string; body: string; kind?: BusKind; delivery?: Delivery; replyTo?: string; urgent?: boolean }): string {
+  send(params: {
+    from: string
+    to: string
+    body: string
+    kind?: BusKind
+    delivery?: Delivery
+    replyTo?: string
+    urgent?: boolean
+    /** The full text of a (clipped) result, stored by reportResult. */
+    resultId?: string
+    /** Characters reportResult already cut out of `body`. */
+    omitted?: number
+  }): string {
     const sender = this.agents.get(params.from)
     const fromName = sender?.info.name ?? params.from
     const kind = params.kind ?? "chat"
@@ -1277,19 +1322,51 @@ export class Runtime {
         if (!ok) throw new Error(`bus.contact = "tree": ${fromName} may not message ${r.info.name}`)
       }
     }
-    const body = params.body.length > this.config.bus.max_body ? `${params.body.slice(0, this.config.bus.max_body)}… [truncated]` : params.body
     const messageId = newId("msg")
+    // too long for the bus: the full text is stored and the clipped body says how to read it
+    let body = params.body
+    let omitted = params.omitted
+    if (body.length > this.config.bus.max_body) {
+      let how: string | undefined
+      try {
+        saveMessage(this.projectRoot, this.runId, messageId, body)
+        how = `read_message("${messageId}") for the full text`
+      } catch {}
+      const c = clipWithPointer(body, this.config.bus.max_body, how)
+      body = c.text
+      omitted = (omitted ?? 0) + c.omitted
+    }
+    const full = { ...(params.resultId ? { resultId: params.resultId } : {}), ...(omitted ? { omitted } : {}) }
     const toLabel = recipients.length === 1 ? (recipients[0] as AgentRuntime).info.agentId : params.to
     this.emit({
       type: "bus.message",
-      data: { messageId, from: sender?.info.agentId ?? params.from, to: toLabel, kind, body, delivery: params.delivery ?? "queue", replyTo: params.replyTo },
+      data: {
+        messageId,
+        from: sender?.info.agentId ?? params.from,
+        to: toLabel,
+        kind,
+        body,
+        delivery: params.delivery ?? "queue",
+        replyTo: params.replyTo,
+        ...full,
+      },
     })
     if (kind === "heartbeat" || kind === "progress") return messageId
     for (const r of recipients) {
       const quiet = this.isChatter(sender, r, kind, body)
       this.deliver(
         r,
-        { messageId, from: params.from, fromName, kind, body, ts: Date.now(), ...(quiet ? { quiet } : {}), ...(params.urgent ? { urgent: true } : {}) },
+        {
+          messageId,
+          from: params.from,
+          fromName,
+          kind,
+          body,
+          ts: Date.now(),
+          ...(quiet ? { quiet } : {}),
+          ...(params.urgent ? { urgent: true } : {}),
+          ...full,
+        },
         params.delivery ?? "queue",
       )
     }
@@ -1648,13 +1725,21 @@ export class Runtime {
       // summary is usually the verdict): the text keeps its beginning and its end
       const head = `result ${outcome}${diff}\n`
       const room = Math.max(1000, Math.min(12_000, this.config.bus.max_body - head.length - check.length - where.length))
-      const body = `${head}${clipMiddle(text, room)}${check}${where}`
+      // every result is kept whole (read_result); the bus carries its head and tail and says how to read the rest
+      let resultId: string | undefined
+      try {
+        resultId = saveResult(this.projectRoot, this.runId, rt.info.name, `${head}${text}${check}${where}`)
+      } catch {}
+      const how = resultId ? `read_result("${rt.info.name}") for the full text (result_id "${resultId}")` : undefined
+      const clipped = clipWithPointer(text, room, how)
+      const omitted = clipped.omitted || undefined
+      const body = `${head}${clipped.text}${check}${where}`
       // review loop: the lead gets one combined result once the reviewer approved (or rounds ran out)
       if (this.reviewLoops.onAuthorResult(rt, outcome, body, targets)) return
       for (const t of targets) {
         if (!this.agents.get(t) || this.agents.get(t)?.closing) continue
         try {
-          this.send({ from: rt.info.agentId, to: t, body, kind: "result", delivery: "queue" })
+          this.send({ from: rt.info.agentId, to: t, body, kind: "result", delivery: "queue", resultId, omitted })
         } catch {}
       }
     }

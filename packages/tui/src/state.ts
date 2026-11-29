@@ -184,6 +184,14 @@ export function layerPrefs(
   return { prefs, source }
 }
 
+/** What the full-result overlay opens: a bus message (its stored full text) and who sent it. */
+export interface FullResultRef {
+  messageId?: string
+  resultId?: string
+  from: string
+  ts: number
+}
+
 export type Overlay =
   | null
   | "palette"
@@ -198,6 +206,7 @@ export type Overlay =
   | "tasks"
   | "settings"
   | "peek"
+  | "result"
   | "welcome"
   | "guide"
   | "recipes"
@@ -283,6 +292,9 @@ export interface UiState {
   /** The daemon's last memory sample (polled while /mem is open or `{mem}` / card field `mem` is used). */
   memory: Accessor<ResourcesSnapshot | undefined>
   setMemory: Setter<ResourcesSnapshot | undefined>
+  /** The bus message / result the full-result overlay shows. */
+  fullResult: Accessor<FullResultRef | null>
+  setFullResult: Setter<FullResultRef | null>
   /** Agent whose diff the diff overlay shows. */
   diffAgent: Accessor<string | null>
   setDiffAgent: Setter<string | null>
@@ -426,6 +438,7 @@ export function createUiState(opts: {
   const [diffAgent, setDiffAgent] = createSignal<string | null>(null)
   const [peekAgent, setPeekAgent] = createSignal<string | null>(null)
   const [memory, setMemory] = createSignal<ResourcesSnapshot | undefined>(undefined)
+  const [fullResult, setFullResult] = createSignal<FullResultRef | null>(null)
   const [capturing, setCapturing] = createSignal(false)
   const [zoomAction, setZoomActionSig] = createSignal<((id: string) => void) | undefined>(undefined)
   const [composerAction, setComposerActionSig] = createSignal<ComposerAction | undefined>(undefined)
@@ -564,6 +577,8 @@ export function createUiState(opts: {
     setPeekAgent,
     memory,
     setMemory,
+    fullResult,
+    setFullResult,
     capturing,
     setCapturing,
     zoomAction,

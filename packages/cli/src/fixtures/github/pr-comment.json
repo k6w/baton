@@ -1,0 +1,7 @@
+{
+  "action": "created",
+  "sender": { "login": "alice", "type": "User" },
+  "repository": { "full_name": "acme/app", "default_branch": "main" },
+  "issue": { "number": 40, "title": "Faster search", "body": "", "pull_request": { "url": "https://api.github.com/repos/acme/app/pulls/40" } },
+  "comment": { "id": 9100, "body": "/baton rename `q` to `query` everywhere", "user": { "login": "alice", "type": "User" } }
+}

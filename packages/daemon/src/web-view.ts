@@ -263,7 +263,15 @@ export function parseRelay(text: string): { from?: string; handoffs?: Handoff[];
 export type WebItem =
   | { k: "text"; id: string; role: "assistant" | "thought"; text: string; done: boolean; ts: number }
   | { k: "prompt"; id: string; text: string; from?: string; ts: number }
-  | { k: "handoff"; id: string; to?: string; h: Handoff; ts: number }
+  | {
+      k: "handoff"
+      id: string
+      to?: string
+      h: Handoff
+      ts: number
+      /** The text was clipped (on the bus, or here): GET /api/full?msg=…&result=… has all of it. */
+      full?: { msg: string; result?: string; omitted: number }
+    }
   | {
       k: "tool"
       id: string
@@ -336,7 +344,9 @@ export function webItem(it: FeedItem, ctx: ViewContext): WebItem[] {
     }
     case "bus": {
       const h = parseBody(ctx.name(it.from), "message", it.body)
-      return [{ k: "handoff", id: it.id, to: ctx.name(it.to), h: { ...h, text: clip(h.text, MAX_TEXT) }, ts: it.ts }]
+      const cut = (it.omitted ?? 0) + Math.max(0, h.text.length - MAX_TEXT)
+      const full = cut ? { full: { msg: it.messageId ?? it.id.replace(/^b[io]_/, ""), ...(it.resultId ? { result: it.resultId } : {}), omitted: cut } } : {}
+      return [{ k: "handoff", id: it.id, to: ctx.name(it.to), h: { ...h, text: clip(h.text, MAX_TEXT) }, ts: it.ts, ...full }]
     }
     case "permission":
       return [{ k: "ask", id: it.id, text: short(it.title), resolved: it.resolved, ts: it.ts }]

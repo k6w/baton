@@ -108,6 +108,7 @@ function parseArgs(argv: string[]): Args {
           "name",
           "ref",
           "output",
+          "secret",
         ].includes(k)
       )
         out.flags[k] = argv[++i] as string
@@ -445,6 +446,21 @@ async function cmdRun(args: Args) {
   })
   client.close()
   process.exit(code)
+}
+
+/** `baton github init` writes the workflow · `baton github action` is what that workflow runs. */
+async function cmdGithub(args: Args) {
+  const [what] = args._
+  const gh = await import("./github-action.ts")
+  if (what === "init") {
+    const file = gh.githubInit(findProjectRoot(process.cwd()), args.flags)
+    console.log(`${c.green("wrote")} ${file}`)
+    console.log("Next: add ANTHROPIC_API_KEY and/or OPENAI_API_KEY as repository secrets (Settings → Secrets and variables → Actions),")
+    console.log("commit the workflow, then comment `/baton <task>` on an issue. Details: docs/github.md")
+    return
+  }
+  if (what === "action") process.exit(await gh.runGithubAction())
+  throw new Error("usage: baton github init [--force] [--secret anthropic|openai|both] [--follow-reviews] [--ref owner/repo@ref]  ·  baton github action")
 }
 
 /** A Nerd Font file in the usual font folders (or fc-list), by name. */
@@ -1187,6 +1203,7 @@ ${b("Commands")}
   baton team export <name> [-o file] · baton team import <file>   share a saved team (secrets redacted)
   baton features [name on|off]  switch roles, skills, acceptance checks, team notes
   baton issue <n>       start with a GitHub issue        baton pr [-y]         PR from what the run merged
+  baton github init     add the workflow: comment \`/baton <task>\` on issues and PRs (docs/github.md)
   baton replay [run]    watch a past run play back (space pause · , . moments · - + speed)
   baton config get|explain|path|schema|defaults            baton theme list|set <name>
 
@@ -1238,6 +1255,7 @@ const COMMANDS = [
   "update",
   "issue",
   "pr",
+  "github",
   "replay",
   "watch",
   "protocol",
@@ -1342,6 +1360,8 @@ async function main() {
       // start (or attach) with the issue as the orchestrator's task
       if (!sub._[0]) throw new Error("usage: baton issue <number|url>")
       return cmdStart({ _: ["/issue", ...sub._], flags: sub.flags })
+    case "github":
+      return cmdGithub(sub)
     case "replay":
       return cmdReplay(sub)
     case "pr": {

@@ -18,6 +18,13 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
   stores the current arrangement in `.baton/config.toml` `[ui.layouts.<name>]` (or `.baton/ui.json` with
   `ui.remember = "project"`), `/layout delete <name>` removes it. `/layout focus` now picks the focus preset;
   the single-agent layout is `/layout base focus` (or ctrl+l).
+**GitHub app mode**
+- Comment `/baton <task>` on an issue or pull request and a GitHub Action runs Baton headless: an issue gets a
+  `baton/issue-<n>` branch and a PR that closes it, a PR gets commits pushed to its branch, and a review comment
+  gets a follow-up run answered in its thread (optionally, any change request on a `baton/*` PR). Only users with
+  write/maintain/admin can trigger it, fork PRs are refused, runs are capped by time, cost and agents, and every
+  reply (summary, checks run, cost, or a failure with the log tail) is redacted. `baton github init` writes the
+  workflow; see docs/github.md.
 
 **Skills from git**
 - `baton skills add <git url | owner/repo>[#ref]` installs skills from a repository: it shows the names,
@@ -35,6 +42,8 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
   off-screen terminal (`term_run/send/screen/screenshot/close`) to test TUIs; screenshots land in `.baton/screens/`.
   Shell commands that inject keystrokes into real windows (SendKeys, keybd_event, xdotool, AppleScript `keystroke`,
   nircmd, AutoHotkey, …) now always ask, even in yolo. See [docs/screen.md](docs/screen.md).
+**Full results, never clipped away**
+- Every worker result (and every bus message too long for `bus.max_body`) is stored whole under `.baton/full/<run>/`. A clipped result keeps its head and tail and says how much was cut: `… 12,340 chars omitted — read_result("claude-5") for the full text`. New bus tools: `read_result(agent, part?)` and `read_message(id, part?)` return the full text in ~20k-char parts ("part N of M"). In the TUI, `/result [agent]` (alt+o, or the palette) opens a result in full. In the web view, clipped cards get **Open full result**. New control method: `bus.full`.
 
 **House rules**
 - `[rules]` in `.baton/config.toml`: a formatter, checks, commit-message regexes (`commit_forbid`,

@@ -348,10 +348,10 @@ export function WelcomeOverlay(props: WelcomeProps) {
         ? "↑↓ choose · → next · esc close"
         : step() === STEPS.length - 1
           ? "1-3 start a task · g guide · enter close"
-          : "→ / enter next · esc close"
+          : "enter next · ← back · esc close"
 
   return (
-    <Modal title="Welcome to Baton" width={W()} height={H()} hint={hint()}>
+    <Modal title="Welcome to Baton" icon="welcome" width={W()} height={H()} hint={hint()}>
       <Txt height={1} value={toStyled([top()], inner())} />
       <Txt height={1} value={toStyled([{ segs: [{ text: "─".repeat(inner()), fg: ui.theme().borderSubtle }] }], inner())} />
       <Show when={step() === 0}>
@@ -642,7 +642,7 @@ export function GuideOverlay(props: { onClose: () => void; onTry?: (action: stri
     return [...out.slice(0, room), ...Array.from({ length: Math.max(0, room - out.length) }, () => ({ segs: [] }) as Line), ...footer]
   })
   return (
-    <Modal title="Guide" width={W()} height={H()} hint="↑↓ lesson · t try it · 1-9 jump · esc close">
+    <Modal title="Guide" icon="guide" width={W()} height={H()} hint="↑↓ lesson · t try it · 1-9 jump · esc close">
       <box flexDirection="row" height={bodyH()}>
         <box width={leftW}>
           <Txt value={toStyled(list(), leftW, bodyH())} height={bodyH()} />
@@ -719,7 +719,7 @@ export function RecipesOverlay(props: { onClose: () => void; onPick: (name: stri
   })
   const listH = () => Math.min(9, Math.max(1, recipes()?.length ?? 1))
   return (
-    <Modal title="Recipes — proven multi-agent workflows" width={W()} height={H()} hint="↑↓ select · enter use · esc close">
+    <Modal title="Recipes" icon="recipes" context="proven multi-agent workflows" width={W()} height={H()} hint="↑↓ select · enter use · esc close">
       <ListView
         items={(recipes() ?? []).map((r) => ({
           label: [
@@ -766,7 +766,9 @@ export function tipAt(start: number, now: number): number {
 export function emptyPaneLines(ui: ReturnType<typeof useUi>, width: number, tipIndex: number): Line[] {
   const t = ui.theme()
   const out: Line[] = [{ segs: [{ text: "" }] }]
-  for (const l of wrap("Type a task for the orchestrator, @name to talk to an agent directly, or /spawn codex 3 to start agents.", width))
+  for (const l of wrap("Describe what you want built. The orchestrator plans it and hands the parts to agents, each in its own worktree.", width))
+    out.push({ segs: [{ text: l, fg: t.text }] })
+  for (const l of wrap("@name talks to one agent directly · /spawn codex 3 starts agents yourself · nothing touches your files until you merge", width))
     out.push({ segs: [{ text: l, fg: t.textMuted }] })
   const tip = TIPS[tipIndex % TIPS.length]!
   const k = tip.key ? ui.keymap.keysFor(tip.key)[0] : undefined
@@ -852,7 +854,15 @@ export function DoctorOverlay(props: { onClose: () => void; onFix: (fix: DoctorF
   const H = () => Math.min(dims().height - 2, lines().length + 3)
   const problems = () => checks().filter((c) => c.level !== "ok").length
   return (
-    <Modal title={problems() ? `Doctor · ${problems()} to look at` : "Doctor · all good"} width={W()} height={H()} hint="↑↓ pick · enter fix · esc close">
+    <Modal
+      title="Doctor"
+      icon="doctor"
+      context={problems() ? `${problems()} to look at` : "all good"}
+      tone={problems() ? "attention" : "default"}
+      width={W()}
+      height={H()}
+      hint="↑↓ pick · enter fix · esc close"
+    >
       <Txt wrapMode="none" value={toStyled(lines(), W() - 4, H() - 3)} />
     </Modal>
   )
@@ -954,6 +964,7 @@ export function InitOverlay(props: { onClose: () => void; command?: string[] }) 
   return (
     <Modal
       title="Set up this project"
+      icon="init"
       width={W()}
       height={H()}
       hint={state().phase === "running" ? "working…" : state().changes.length ? "k keep · d discard · ↑↓ scroll" : "esc close"}

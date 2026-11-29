@@ -1,8 +1,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, extname, join } from "node:path"
-import { BUILTIN_THEMES, COUNTERPARTS, paletteTheme } from "./builtin.ts"
-import { type ColorValue, type ResolvedTheme, SYNTAX_FALLBACK, type ThemeFile, TOKENS, type Token } from "./schema.ts"
+import { BUILTIN_THEMES, COUNTERPARTS, paletteTheme, semanticTokens } from "./builtin.ts"
+import { type ColorValue, DERIVED_TOKENS, type ResolvedTheme, SYNTAX_FALLBACK, type ThemeFile, TOKENS, type Token } from "./schema.ts"
 
 export interface ThemeEntry {
   name: string
@@ -96,6 +96,9 @@ export function resolveTheme(entry: ThemeEntry, appearance: "dark" | "light", ba
   for (const t of TOKENS) out[t] = resolveValue(raw[t]) ?? fallback[t]
   // syntax colors a theme leaves out follow the theme's own palette, not Baton's default
   for (const [t, from] of Object.entries(SYNTAX_FALLBACK) as [Token, Token][]) if (resolveValue(raw[t]) === undefined) out[t] = out[from]
+  // so do the semantic tokens (focus ring, attention, faint, word highlights)
+  const derived = semanticTokens(out)
+  for (const t of DERIVED_TOKENS) if (resolveValue(raw[t]) === undefined) out[t] = derived[t]
   return out
 }
 

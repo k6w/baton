@@ -20,7 +20,7 @@ import { keyString } from "../keymap.ts"
 import { clip, type Line, type Seg, width } from "../lines.ts"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
-import { mixHex, pairChangedLines, type WordSpan, wordDiff } from "../word-diff.ts"
+import { pairChangedLines, type WordSpan, wordDiff } from "../word-diff.ts"
 import { ListView, Modal } from "./Overlays.tsx"
 
 async function act<T>(ui: ReturnType<typeof useUi>, p: Promise<T> | undefined, ok: (v: T) => string | undefined) {
@@ -110,7 +110,7 @@ export function ChangesOverlay(props: { onClose: () => void }) {
     return w.files.length ? "unmerged" : "clean"
   }
   return (
-    <Modal title="Changes" width={96} height={26} hint="enter diff · m merge · u undo merge · s sync · r review · esc">
+    <Modal title="Changes" icon="changes" width={96} height={26} hint="enter diff · m merge · u undo merge · s sync · r review · esc close">
       <ListView
         items={rows().map((r) => {
           const look = agentLook(ui, r.agent!)
@@ -118,7 +118,7 @@ export function ChangesOverlay(props: { onClose: () => void }) {
             label: [
               { text: `${look.glyph} `, fg: look.color },
               { text: r.agent!.name.padEnd(14), fg: ui.theme().text },
-              { text: `${String(r.w.files.length).padStart(3)} files `, fg: ui.theme().textMuted },
+              { text: `${String(r.w.files.length).padStart(3)} ${r.w.files.length === 1 ? "file " : "files"} `, fg: ui.theme().textMuted },
               { text: `+${r.w.added}`.padStart(6), fg: ui.theme().success },
               { text: ` −${r.w.removed}`.padEnd(7), fg: ui.theme().error },
             ],
@@ -266,11 +266,15 @@ export function DiffOverlay(props: { onClose: () => void }) {
     if (patch.loading) return prev?.some((r) => r.target) ? prev : [{ line: { segs: [{ text: "loading diff…", fg: t.textMuted }] } }]
     const p = patch()
     const all = comments()
-    if (!p?.trim() && !all.length) return [{ line: { segs: [{ text: `${name} has no unmerged changes.`, fg: t.textMuted }] } }]
+    if (!p?.trim() && !all.length)
+      return [
+        { line: { segs: [{ text: `Nothing to review from ${name}.`, fg: t.text, bold: true }] } },
+        { line: { segs: [{ text: "Its worktree matches what you have, or everything is merged already.", fg: t.textMuted }] } },
+      ]
     const out: DiffRow[] = []
     const width = w() - 4
-    const strongAdd = mixHex(t.diffAddedBg, t.diffAdded, 0.3)
-    const strongDel = mixHex(t.diffRemovedBg, t.diffRemoved, 0.3)
+    const strongAdd = t.diffAddedWord
+    const strongDel = t.diffRemovedWord
     // each comment hangs under the last line it quotes, where that line still is
     const last = (c: ReviewComment) => c.lines[c.lines.length - 1]
     const placed = new Set<string>()
@@ -535,6 +539,7 @@ export function DiffOverlay(props: { onClose: () => void }) {
   return (
     <Modal
       title={title()}
+      icon="diff"
       width={w()}
       height={dims().height - 2}
       hint={
@@ -733,7 +738,7 @@ export function TasksOverlay(props: { onClose: () => void; onPrefill: (text: str
   }
   const W = () => Math.min(110, dims().width - 4)
   const H = () => Math.min(30, dims().height - 2)
-  const listH = () => Math.max(3, H() - 13)
+  const listH = () => Math.max(3, H() - 14)
 
   const header = (): Line => {
     const t = ui.theme()
@@ -859,7 +864,7 @@ export function TasksOverlay(props: { onClose: () => void; onPrefill: (text: str
   }
 
   return (
-    <Modal title="Task plan" width={W()} height={H()} hint="↑↓ select · edit with the keys below · esc close">
+    <Modal title="Task plan" icon="tasks" width={W()} height={H()} hint="↑↓ select · edit with the keys below · esc close">
       <Txt wrapMode="none" value={toStyled([header()], W() - 4)} />
       <Txt wrapMode="none" value={segs({ text: "─".repeat(W() - 4), fg: ui.theme().borderSubtle })} />
       <Show

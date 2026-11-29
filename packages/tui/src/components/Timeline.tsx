@@ -225,6 +225,7 @@ export function TimelineView(props: TimelineViewProps) {
   return (
     <Modal
       title="Timeline"
+      icon="timeline"
       width={W()}
       height={Math.min(dims().height - 2, lines().length + 3)}
       hint={`←/→ scrub · ↑/↓ lane · +/- zoom${props.onOpen ? " · enter replay here" : ""} · esc close`}

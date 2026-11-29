@@ -26,12 +26,12 @@ const html = `<!doctype html><meta charset="utf-8"><title>${title}</title>
 @font-face { font-family: Mono; src: url(${fonts}/jetbrains-mono.woff2) format("woff2"); font-weight: 100 900; }
 @font-face { font-family: MonoSym; src: url(${fonts}/jetbrains-mono-symbols.woff2) format("woff2"); }
 html, body { margin: 0; background: transparent; }
-#win { display: inline-block; margin: 0; background: #161a24; border-radius: 10px; overflow: hidden;
-  box-shadow: 0 0 0 1px #2a3040; }
-#bar { height: 34px; display: flex; align-items: center; padding: 0 14px; gap: 10px; background: #10131b;
+#win { display: inline-block; margin: 0; background: #131519; border-radius: 10px; overflow: hidden;
+  box-shadow: 0 0 0 1px #2c3039; }
+#bar { height: 34px; display: flex; align-items: center; padding: 0 14px; gap: 10px; background: #0e1013;
   font: 500 13px/1 "Segoe UI", system-ui, sans-serif; color: #8a92a8; }
 #bar b { color: #dde2ee; font-weight: 600; }
-#bar .dot { width: 9px; height: 9px; border-radius: 50%; background: #d97757; }
+#bar .dot { width: 9px; height: 9px; border-radius: 50%; background: #e0875c; }
 #term { padding: 12px 14px 14px; font-family: Mono, MonoSym, "Cascadia Mono", Consolas, "Segoe UI Symbol", monospace;
   font-size: 15px; font-variant-ligatures: none; color: #dde2ee; }
 .l { height: 20px; line-height: 20px; white-space: pre; display: flex; }
@@ -65,6 +65,16 @@ window.show = (i) => {
       }
       let run = "";
       for (const ch of chars) {
+        // full and half blocks are painted, not typeset: a font's block glyphs leave seams between rows
+        if (ch === "█" || ch === "▀" || ch === "▄") {
+          if (run) h += open(run.length) + esc(run) + "</span>";
+          run = "";
+          const under = b || "transparent";
+          const ink = c || "#e7e4dd";
+          const fill = ch === "█" ? ink : ch === "▀" ? "linear-gradient(" + ink + " 50%, " + under + " 50%)" : "linear-gradient(" + under + " 50%, " + ink + " 50%)";
+          h += '<span style="width:' + CW.toFixed(3) + "px;height:20px;background:" + fill + '"></span>';
+          continue;
+        }
         if (ch.charCodeAt(0) < 0x7f || /[\\u2500-\\u259f]/.test(ch)) { run += ch; continue }
         if (run) h += open(run.length) + esc(run) + "</span>";
         run = "";

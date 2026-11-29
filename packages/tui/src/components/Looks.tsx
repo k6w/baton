@@ -179,7 +179,7 @@ export function StylePicker(props: { onClose: () => void; onPick: (name: string)
   const H = () => Math.min(24, dims().height - 2)
   const listW = 30
   const previewW = () => Math.max(30, W() - listW - 7)
-  const previewH = () => H() - 7
+  const previewH = () => H() - 8
   const current = () => STYLES[sel()]!
   const about = createMemo<Line[]>(() => {
     const th = ui.theme()
@@ -194,7 +194,7 @@ export function StylePicker(props: { onClose: () => void; onPick: (name: string)
     ]
   })
   return (
-    <Modal title="Style" width={W()} height={H()} hint="↑↓ preview · enter keep · esc revert · ctrl+t for colors">
+    <Modal title="Style" icon="style" scrim={false} width={W()} height={H()} hint="↑↓ preview · enter keep · esc revert · ctrl+t for colors">
       <box flexDirection="row" height={previewH()}>
         <box width={listW}>
           <ListView
@@ -380,7 +380,14 @@ export function ThemePicker(props: { onClose: () => void; onPick: (name: string)
     return [{ segs }]
   }
   return (
-    <Modal title="Theme" width={showPreview() ? W() : listW + 4} height={H()} hint="↑↓ preview · type filter · tab dark/light · enter keep · esc revert">
+    <Modal
+      title="Theme"
+      icon="theme"
+      scrim={false}
+      width={showPreview() ? W() : listW + 4}
+      height={H()}
+      hint="↑↓ preview · type filter · tab dark/light · enter keep · esc revert"
+    >
       <Txt height={1} wrapMode="none" value={toStyled(head(), W() - 4, 1)} />
       <box flexDirection="row" height={H() - 4}>
         <box width={listW}>

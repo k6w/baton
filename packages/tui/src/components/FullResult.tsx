@@ -59,12 +59,18 @@ export function FullResultOverlay(props: { target: FullResultRef; onClose: () =>
   const title = () => {
     const r = full()
     const size = r ? ` · ${r.text.length.toLocaleString("en-US")} chars` : ""
-    return `${props.target.resultId ? "full result" : "full message"} — ${who()}${props.target.resultId ? ` (${props.target.resultId})` : ""}${size}`
+    return `${who()}${props.target.resultId ? ` (${props.target.resultId})` : ""}${size}`
   }
-  const hint = () =>
-    `${Math.min(lines().length, top() + 1)}–${Math.min(lines().length, top() + bodyH())} of ${lines().length} · ↑↓ pgup/pgdn scroll · y copy · esc close`
   return (
-    <Modal title={title()} width={W()} height={H()} hint={hint()}>
+    <Modal
+      title={props.target.resultId ? "Full result" : "Full message"}
+      context={title()}
+      icon="result"
+      width={W()}
+      height={H()}
+      hint="↑↓ scroll · pgup/pgdn page · y copy · esc close"
+      scroll={{ top: top(), visible: bodyH(), total: lines().length }}
+    >
       <Txt value={toStyled(lines().slice(top(), top() + bodyH()), W() - 4)} />
     </Modal>
   )

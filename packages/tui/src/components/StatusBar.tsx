@@ -238,8 +238,8 @@ export function StatusBar(props: { width: number }) {
         run.approvals.size || run.questions.size
           ? {
               text: [run.questions.size ? `? ${run.questions.size}` : "", run.approvals.size ? `▲ ${run.approvals.size}` : ""].filter(Boolean).join(" "),
-              fg: run.approvals.size ? t.warning : t.accent,
-              tone: run.approvals.size ? t.warning : t.accent,
+              fg: run.approvals.size ? t.attention : t.accent,
+              tone: run.approvals.size ? t.attention : t.accent,
             }
           : undefined,
       trust: autonomy,
@@ -247,7 +247,7 @@ export function StatusBar(props: { width: number }) {
       attention: (() => {
         const n = urgentCount(attentionItems(run))
         const ask = asking ? `? ${asking} waiting for you` : ""
-        return n ? { text: ask ? `⚑ ${n} · ${ask}` : `⚑ ${n}`, fg: t.warning, bold: true, tone: t.warning } : undefined
+        return n ? { text: ask ? `⚑ ${n} · ${ask}` : `⚑ ${n}`, fg: t.attention, bold: true, tone: t.attention } : undefined
       })(),
       spark: { text: sparkline(run.activity, ui.now()), fg: t.accent },
       theme: { text: t.name, fg: t.statusText },

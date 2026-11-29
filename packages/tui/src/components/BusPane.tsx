@@ -1,8 +1,9 @@
-/** The inter-agent message bus, as a grid cell: `⇄ bus ───── a2a`. */
+/** The inter-agent message bus, as a grid cell: threads of who asked whom, answers under them (bus-view.ts). */
 import { createMemo } from "solid-js"
 import { whoFn } from "../agent-style.ts"
+import { busViewLines, freshCount } from "../bus-view.ts"
 import { useUi } from "../context.ts"
-import { alivePeers, busLine, busThreadLine, busThreads, type Line } from "../lines.ts"
+import { alivePeers, busThreads, type Line, wrap } from "../lines.ts"
 import { Frame, innerSize } from "../ui/Frame.tsx"
 import { toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
@@ -24,20 +25,23 @@ export function BusPane(props: { width: number; height: number; focused?: boolea
     if (open()) ui.frame()
     const t = ui.theme()
     const { width, height } = inner()
-    const who = whoFn(ui)
-    const short = (ref: string) => {
-      const w = who(ref)
-      // c1 / cx2 style short names keep the log dense, like the screenshots
-      const m = /^([a-z]+)-(\d+)$/.exec(w.name)
-      return { ...w, name: m ? `${m[1]![0]}${m[2]}` : w.name }
-    }
-    // requests and their answers share a row; heartbeats only count in the footer
     const frames = ui.spinnerFrames()
-    const base = { theme: t, width, who: short, clock: ui.config.ui.timestamp_format, now: ui.now() }
-    return rows()
-      .slice(-Math.max(0, height - 1))
-      .map((r) => (r.kind === "thread" ? busThreadLine(r, { ...base, frame: frames[ui.frame() % frames.length] ?? "◐" }) : busLine(r.m, base)))
+    // ages and the "new" mark move with the clock
+    const all = busViewLines(rows(), {
+      theme: t,
+      width,
+      who: whoFn(ui),
+      now: ui.now(),
+      frame: frames[ui.frame() % frames.length] ?? "◐",
+      ascii: ui.prefs.icons === "ascii",
+    })
+    if (!all.length) {
+      const msg = "Nothing yet. Agents talk here when they ask each other, answer and hand off work."
+      return wrap(msg, width).map((l) => ({ segs: [{ text: l, fg: t.textSubtle }] }))
+    }
+    return all.slice(-Math.max(0, height - 1))
   })
+  const fresh = createMemo(() => freshCount(rows(), ui.now()))
   const footer = createMemo<Line[]>(() => {
     busVer()
     const t = ui.theme()
@@ -48,12 +52,13 @@ export function BusPane(props: { width: number; height: number; focused?: boolea
     }
     const beat = Math.max(1, ui.config.bus.heartbeat_s) * 1000
     const alive = alivePeers(ui.run.bus, ui.now(), beat * 3)
+    const heart = ui.prefs.icons === "ascii" ? "<3" : "♥"
     return [
       {
         segs: [
-          { text: "● ", fg: ui.run.running().length ? t.success : t.textMuted },
-          { text: `${ui.run.busChatCount} msgs · ${peers.size} peers`, fg: t.textMuted },
-          ...(alive ? [{ text: ` · ${alive} alive`, fg: t.textSubtle }] : []),
+          { text: `${heart} `, fg: alive ? t.success : t.textSubtle },
+          { text: `${alive} alive`, fg: alive ? t.textMuted : t.textSubtle },
+          { text: `  ·  ${peers.size} peers  ·  ${ui.run.busChatCount} msgs`, fg: t.textSubtle },
         ],
       },
     ]
@@ -63,12 +68,12 @@ export function BusPane(props: { width: number; height: number; focused?: boolea
       width={props.width}
       height={props.height}
       border={ui.prefs.border}
-      borderColor={props.focused ? ui.theme().borderActive : ui.theme().border}
+      borderColor={props.focused ? ui.theme().focus : ui.theme().border}
       focused={props.focused}
       accent={ui.theme().accent}
       icon={{ text: "⇄", fg: ui.theme().text, bold: true }}
       title={[{ text: "bus", fg: ui.theme().text, bold: true }]}
-      right={[{ text: "a2a", fg: ui.theme().textMuted }]}
+      right={fresh() ? [{ text: `${fresh()} new`, fg: ui.theme().accent, bold: true }] : [{ text: "agent to agent", fg: ui.theme().textSubtle }]}
     >
       <box flexGrow={1} overflow="hidden">
         <Txt wrapMode="none" value={toStyled(lines(), inner().width, Math.max(0, inner().height - 1))} />

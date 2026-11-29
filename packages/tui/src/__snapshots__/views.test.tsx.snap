@@ -6,7 +6,8 @@ exports[`timeline: lanes, legend, scrub to an approval, enter opens replay at it
                                                                                                               
                                                                                                               
                                                                                                               
-  ╭─ Timeline ─────────────────────────────────────────────────────────────────────────────────────────────╮  
+  ╭─ | Timeline ───────────────────────────────────────────────────────────────────────────────────────────╮  
+  │                                                                                                        │  
   │               |0s             |11s            |22s            |33s            |44s            |55s     │  
   │ ▸CC lead      ·━━━━━━━━━━━································▲········································◆·· │  
   │                                                           │                                            │  
@@ -18,8 +19,7 @@ exports[`timeline: lanes, legend, scrub to an approval, enter opens replay at it
   │   (nothing here)                                                                                       │  
   │                                                                                                        │  
   │ ━ done  ━ running  ━ failed  ┿ tool  ◆ approval  ↓▼ message  ⎇ merge                                   │  
-  │                                                                                                        │  
-  ╰────────────────────────────────────── ←/→ scrub · ↑/↓ lane · +/- zoom · enter replay here · esc close ─╯  
+  ╰─ ←/→ scrub  ↑/↓ lane  +/- zoom  enter replay here  esc close ──────────────────────────────────────────╯  
                                                                                                               
                                                                                                               
                                                                                                               
@@ -36,7 +36,8 @@ exports[`timeline: lanes, legend, scrub to an approval, enter opens replay at it
 
 exports[`conversations: pairs, latency, unanswered pinned 1`] = `
 "                                                                                                              
-  ╭─ Conversations ────────────────────────────────────────────────────────────────────────────────────────╮  
+  ╭─ > Conversations ──────────────────────────────────────────────────────────────────────────────────────╮  
+  │                                                                                                        │  
   │ Conversations              Waiting for an answer (1)                                                   │  
   │   codex-1 ↔ lead       ?1    ? codex-1 → lead 1m ago  may I touch src/api?                             │  
   │     1 msg                  ──────────────────────────────────────────────────────────────────────────  │  
@@ -60,8 +61,7 @@ exports[`conversations: pairs, latency, unanswered pinned 1`] = `
   │                                                                                                        │  
   │                                                                                                        │  
   │                                                                                                        │  
-  │                                                                                                        │  
-  ╰────────────────────────────────────────────────────── ↑/↓ conversation · pgup/pgdn scroll · esc close ─╯  
+  ╰─ ↑/↓ conversation  pgup/pgdn scroll  esc close ────────────────────────────────────────────────────────╯  
                                                                                                               
                                                                                                               
                                                                                                               
@@ -75,7 +75,8 @@ exports[`radar: overlap in red, claims, s syncs everyone on the file 1`] = `
                                                                                                               
                                                                                                               
                                                                                                               
-  ╭─ Conflict radar ───────────────────────────────────────────────────────────────────────────────────────╮  
+  ╭─ o Conflict radar ─────────────────────────────────────────────────────────────────────────────────────╮  
+  │                                                                                                        │  
   │ 3 files  ·  1 overlapping  ·  0 contended                                                              │  
   │                                                                                                        │  
   │ ▸!▾ src/                                        CXcodex-1 CCclaude-2                                   │  
@@ -84,8 +85,7 @@ exports[`radar: overlap in red, claims, s syncs everyone on the file 1`] = `
   │  !      routes.ts                               CXcodex-1 CCclaude-2  +15 -1                           │  
   │     ▾ login/                                    CXcodex-1                                              │  
   │         form.tsx                                CXcodex-1  +40 -2                                      │  
-  │                                                                                                        │  
-  ╰────────────────────────────────────────── ↑/↓ file · enter fold · s sync · m message them · esc close ─╯  
+  ╰─ ↑/↓ file  enter fold  s sync  m message them  esc close ──────────────────────────────────────────────╯  
                                                                                                               
                                                                                                               
                                                                                                               
@@ -110,14 +110,14 @@ exports[`digest card: headline and jump keys 1`] = `
                                                                                                               
                                                                                                               
                                                                                                               
-     ╭─ While you were away ────────────────────────────────────────────────────────────────────────────╮     
+     ╭─ ~ While you were away ──────────────────────────────────────────────────────────────────────────╮     
+     │                                                                                                  │     
      │ In 18 min: 1 merged · 1 failed (claude-2: merge failed: tests failed) · $0.42 · 1 question wait… │     
      │                                                                                                  │     
      │  1  1 question waiting for you (lead)                                                            │     
      │  2  claude-2 failed: merge failed: tests failed                                                  │     
      │  3  merged: codex-1 (1 file)                                                                     │     
-     │                                                                                                  │     
-     ╰───────────────────────────────────────────────────────────────────────── 1-9 jump · enter close ─╯     
+     ╰─ 1-9 jump  enter close ──────────────────────────────────────────────────────────────────────────╯     
                                                                                                               
                                                                                                               
                                                                                                               

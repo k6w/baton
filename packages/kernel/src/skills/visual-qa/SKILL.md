@@ -19,6 +19,16 @@ animation review is `motion`.
 
 ## 2. Capture at four widths
 
+**Baton's screen tools (preferred inside Baton).** `browser_open(url, { width: 1440, height: 900 })`,
+then `browser_screenshot({ path: ".baton/shots/<label>/home-1440.png", fullPage: true })`; repeat with
+each width. `browser_eval` runs the overflow check below. For a terminal UI, `term_run(command, cols, rows)`
+and `term_screenshot(path)`. They run off-screen and only load localhost and files in your worktree.
+**Never drive real windows.** No SendKeys, keybd_event / SendInput, xdotool key/type, AppleScript
+`keystroke`, nircmd, AutoHotkey, pyautogui or clipboard-paste automation into a real window, and
+never focus or type into a terminal or browser the user can see: those keystrokes land in the user's
+own windows (their editor, their Baton session). Baton asks the user before running such a command,
+at every autonomy level.
+
 Widths: **1440, 1024, 768, 390**. Save into one folder, e.g. `.baton/shots/<label>/`, named
 `<page>-<width>.png` (add `-before` / `-after` when comparing).
 

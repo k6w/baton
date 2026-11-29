@@ -197,6 +197,10 @@ warm_per_gib = 8                  # at most one warm idle worker per 8 GiB of RA
 warm_min = 2                      # …but always allow this many
 min_free_gib = 1.5                # refuse new workers while free RAM is below this (0 = off)
 
+[screen]                          # workers' screen tools (browser_* / term_*), see screen.md
+allow_hosts = []                  # hosts browser_open may load besides localhost / 127.0.0.1, e.g. ["staging.example.com", "*.internal.dev"]
+# browser = "C:/path/to/chrome.exe"   # default: playwright's Chromium if installed, else Edge / Chrome / Chromium
+
 [notify]
 desktop = true                    # via the terminal (OSC 9/777); only when Baton isn't focused…
 when_focused = false              # …unless this is on

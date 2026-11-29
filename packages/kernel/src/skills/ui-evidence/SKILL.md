@@ -13,6 +13,10 @@ reviewer should be able to check your work from the report alone, without re-run
 Capture the **before** state at 1440, 1024, 768 and 390 wide (the `visual-qa` skill shows how).
 For a brand-new page, say "new page, no before". Keep the files: `.baton/shots/<label>/<page>-<width>-before.png`.
 
+Take screenshots with Baton's screen tools (`browser_screenshot`, `term_screenshot`) or a headless
+script, never by driving a real window: no SendKeys, xdotool, AppleScript keystrokes or clipboard
+automation. Those land in the user's own windows.
+
 ## The report
 
 ### 1. Screenshots

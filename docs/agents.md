@@ -245,5 +245,9 @@ Adapter checklist (`packages/adapters/testkit` has `startHarness` and a shared `
 | `claim_files(paths)`, `release_files()`, `my_changes()` | everyone | file claims and your own unmerged changes |
 | `submit_review(verdict, notes)` | reviewers | approve or request changes |
 | `interrupt_agent`, `kill_agent`, `set_label` | orchestrator | |
+| `browser_open(url, viewport?)`, `browser_click(selector\|text)`, `browser_type(text, selector?)`, `browser_press(key)`, `browser_eval(js)`, `browser_screenshot(path?, fullPage?, selector?)`, `browser_close()` | everyone | a headless browser of your own, sandboxed to localhost and your worktree ([screen tools](screen.md)) |
+| `term_run(command, cols?, rows?)`, `term_send(keys)`, `term_screen(wait_for?)`, `term_screenshot(path?)`, `term_close()` | everyone | a program in an off-screen pseudo-terminal: read its screen, send it keys, save a PNG ([screen tools](screen.md)) |
 
 Calls to these tools are approved automatically. Baton's own coordination never waits for a human.
+The screen tools are approved the same way because they can only reach their sandbox; a shell command that
+injects keystrokes into real windows (SendKeys, xdotool, AppleScript `keystroke`, …) always asks you, even in yolo.

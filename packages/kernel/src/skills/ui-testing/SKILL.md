@@ -15,6 +15,25 @@ References (load with `load_skill("ui-testing", "references/<file>")`):
 data catalogue and failure signatures), `assertions.md` (console, network, a11y and layout checks
 in code).
 
+## 0. Look and click with Baton's screen tools
+
+For seeing and poking at a UI, use the screen tools on Baton's bus: they run off-screen, sandboxed
+to localhost and your worktree, and save every output under `.baton/screens/`.
+
+- Web: `browser_open(url, viewport?)` → `browser_click(selector | text)`, `browser_type(text, selector?)`,
+  `browser_press("Enter" | "Tab" | "Control+a")`, `browser_eval(js)`, `browser_screenshot(path?, fullPage?, selector?)`,
+  `browser_close()`.
+- Terminal programs and TUIs: `term_run(command, cols?, rows?)` → `term_send("q{Enter}" | "{Ctrl+C}" | "{Down}")`,
+  `term_screen(wait_for?)` (the text frame), `term_screenshot(path?)` (a PNG), `term_close()`.
+
+Repeatable test suites (Playwright scripts, below) are fine too: they also run headless.
+
+**Never drive real windows.** No SendKeys, keybd_event / SendInput, xdotool key/type, AppleScript
+`keystroke`, nircmd, AutoHotkey, pyautogui or clipboard-paste automation into a real window, and
+never focus or type into a terminal or browser the user can see: those keystrokes land in the user's
+own windows (their editor, their Baton session). Baton asks the user before running such a command,
+at every autonomy level.
+
 ## 1. Run the app the safe way
 
 - **Always `$PORT`** (or `$BATON_PORT_0/1`); other agents run servers on this machine. Never a fixed

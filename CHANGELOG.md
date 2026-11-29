@@ -42,6 +42,12 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 - `baton team export <name> [-o file]` writes a saved team as one portable JSON file (its roles, skills
   as pinned git sources or embedded text, and agent profiles, with env values, keys and tokens redacted);
   `baton team import <file>` shows what it adds, asks, and installs the skills the same locked, trusted way.
+**Screen tools: look at and drive UIs without touching real windows**
+- Every agent gets a sandboxed headless browser (`browser_open/click/type/press/eval/screenshot/close`, over CDP to
+  playwright's Chromium, Edge or Chrome: localhost and its own worktree only, plus `[screen] allow_hosts`) and an
+  off-screen terminal (`term_run/send/screen/screenshot/close`) to test TUIs; screenshots land in `.baton/screens/`.
+  Shell commands that inject keystrokes into real windows (SendKeys, keybd_event, xdotool, AppleScript `keystroke`,
+  nircmd, AutoHotkey, …) now always ask, even in yolo. See [docs/screen.md](docs/screen.md).
 **Full results, never clipped away**
 - Every worker result (and every bus message too long for `bus.max_body`) is stored whole under `.baton/full/<run>/`. A clipped result keeps its head and tail and says how much was cut: `… 12,340 chars omitted — read_result("claude-5") for the full text`. New bus tools: `read_result(agent, part?)` and `read_message(id, part?)` return the full text in ~20k-char parts ("part N of M"). In the TUI, `/result [agent]` (alt+o, or the palette) opens a result in full. In the web view, clipped cards get **Open full result**. New control method: `bus.full`.
 

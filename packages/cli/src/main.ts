@@ -56,6 +56,7 @@ import { ask, detectAgents, initProject, isInitialized } from "./init.ts"
 import { cmdSkillsSub, SKILLS_USAGE, skillsList } from "./skills.ts"
 import { c } from "./style.ts"
 import { exeName, installDir, isCompiled, rollback, swapInstall } from "./swap.ts"
+import { cmdTeam } from "./team.ts"
 import { update } from "./update.ts"
 import { buildFromSource, findSource, restartDaemons, startInstalledDaemon } from "./update-local.ts"
 
@@ -1125,6 +1126,7 @@ ${b("Commands")}
                --all restarts every project's daemon · --now interrupts busy agents · --no-restart
   baton roles | skills | notes   what workers can be, know and remember (role new · skill new · notes add)
   baton skills add <git url | owner/repo>[#ref]   install skills from git (update [name] · remove <name>)
+  baton team export <name> [-o file] · baton team import <file>   share a saved team (secrets redacted)
   baton features [name on|off]  switch roles, skills, acceptance checks, team notes
   baton issue <n>       start with a GitHub issue        baton pr [-y]         PR from what the run merged
   baton replay [run]    watch a past run play back (space pause · , . moments · - + speed)
@@ -1182,6 +1184,7 @@ const COMMANDS = [
   "roles",
   "skills",
   "notes",
+  "team",
   "features",
   "attach",
   "help",
@@ -1257,6 +1260,9 @@ async function main() {
       return cmdSkills(sub)
     case "notes":
       return cmdNotes(sub)
+    case "team":
+    case "teams":
+      return cmdTeam(findProjectRoot(process.cwd()), sub)
     case "features":
     case "feature":
       return cmdFeatures(sub)

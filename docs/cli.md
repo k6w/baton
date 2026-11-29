@@ -59,6 +59,8 @@ The exit code is `0` when the run finished cleanly and `1` when it failed or tim
 | `baton skill new <name>` | Scaffold `.baton/skills/<name>/SKILL.md`. |
 | `baton skills add <git url \| owner/repo>[#ref]` | Install skills from git: shows names, files and scripts, asks, then pins the commit in `skills.lock`. `--path <dir>`, `--name <name>`, `--project` (default) or `--global`, `--yes`. |
 | `baton skills update [name]` · `baton skills remove <name>` | Fetch the pinned ref again (or `--ref <new>`), show what changed and ask; or uninstall. |
+| `baton team export <name> [-o file]` | A saved team as one JSON file: the [teams] entry, its roles, skills and agent profiles, secrets redacted. |
+| `baton team import <file>` | Show what a team file adds, ask (`--yes` to skip), then write it; skills are installed and locked like `baton skills add`. |
 | `baton notes` · `baton notes add "<fact>"` | The team's notes about this project, or add one. |
 | `baton features` · `baton features <name> on\|off` | Which team features are on (roles, skills, acceptance, notes), or switch one. |
 

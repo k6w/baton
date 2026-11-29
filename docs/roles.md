@@ -264,6 +264,25 @@ same preview; `/skills confirm` installs exactly that commit, `/skills cancel` d
 `/skills remove <name>` uninstalls one. Installing works only in Baton's own terminal app, never from
 the web view, MCP clients or schedules.
 
+### Sharing a team
+
+```sh
+baton team export frontend -o frontend.team.json   # one portable JSON file (stdout without -o)
+baton team import frontend.team.json               # shows what it adds, asks (--yes for scripts)
+```
+
+The file carries the `[teams]` entry, the roles it uses (yours; built-in roles stay out), the skills
+those members and roles need, and the `[agents.<name>]` profiles the members run on. Skills installed
+from git travel as their pinned source (url, ref, commit, folder); hand-written ones travel as their
+text (binary files are left out, and the export says so). Secrets never leave: `env` values, keys
+that look secret (api keys, tokens, passwords), `cmd:` and `keychain:` references and token-shaped
+strings are written as `[REDACTED]`.
+
+On import, skills go through the same path as `baton skills add`: fetched at the exported commit,
+written to `.baton/skills/`, pinned in `.baton/skills.lock` and trusted, since you confirmed them.
+Roles go to `.baton/roles/`, the team and profiles to `.baton/config.toml`. Redacted values are left
+out for you to fill in, a profile you already have is kept as is, and anything that runs commands (a
+profile's command, args or env, a role's acceptance check) still waits for `baton trust`.
 ## Team notes
 
 Team notes are opt-in: turn them on with `baton features notes on`.

@@ -19,7 +19,7 @@
  *   baton daemon           run the daemon in the foreground (normally started automatically)
  */
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
-import { freemem, homedir, tmpdir, totalmem } from "node:os"
+import { homedir, tmpdir, totalmem } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { gcWorktrees, runDaemonProcess, socketPathFor, startDaemon, worktreeRoot } from "@batonsh/daemon"
 import {
@@ -46,7 +46,7 @@ import {
   trustEntries,
   updateCommand,
 } from "@batonsh/kernel"
-import { BATON_VERSION, CONTROL_PROTOCOL_VERSION, ControlErrorCode, REQUIRED_PARAMS } from "@batonsh/protocol"
+import { availableMemory, BATON_VERSION, CONTROL_PROTOCOL_VERSION, ControlErrorCode, REQUIRED_PARAMS } from "@batonsh/protocol"
 import { BatonClient, connect, daemonListening, discoverSocket } from "@batonsh/sdk"
 import { listThemes, loadTheme } from "@batonsh/themes"
 import { memoryCheck, strayHomeBaton } from "./doctor.ts"
@@ -488,7 +488,7 @@ async function cmdDoctor() {
   const stray = strayHomeBaton({ cwd: process.cwd(), home: homedir(), configDir: configDir() })
   if (stray) show(stray)
   console.log(c.bold("\nMemory"))
-  show(memoryCheck(freemem(), totalmem(), loaded.config.resources.min_free_gib))
+  show(memoryCheck(availableMemory(), totalmem(), loaded.config.resources.min_free_gib))
   console.log(c.bold("\nDaemon"))
   const sock = discoverSocket(root)
   if (daemonListening(sock, root)) {

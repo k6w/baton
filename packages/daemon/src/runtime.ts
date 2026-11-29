@@ -4,7 +4,7 @@
  * socket, MCP server) are thin wrappers around this class.
  */
 
-import { freemem as osFreemem, totalmem as osTotalmem } from "node:os"
+import { totalmem as osTotalmem } from "node:os"
 import {
   type BatonConfig,
   EventStore,
@@ -26,6 +26,7 @@ import {
   type AgentInfo,
   type AgentSession,
   type ApprovalMode,
+  availableMemory,
   type BatonEvent,
   type BusKind,
   type Delivery,
@@ -335,7 +336,7 @@ export class Runtime {
   private totalmem: () => number
 
   constructor(opts: RuntimeOptions) {
-    this.freemem = opts.freemem ?? osFreemem
+    this.freemem = opts.freemem ?? availableMemory
     this.totalmem = opts.totalmem ?? osTotalmem
     this.projectRoot = opts.projectRoot
     this.config = opts.config

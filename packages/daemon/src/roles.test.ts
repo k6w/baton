@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { addNote, BatonConfig, loadRoles, loadSkills, notesBlock, readNotes, readSkill, searchNotes } from "@batonsh/kernel"
+import { addNote, BatonConfig, loadConfig, loadRoles, loadSkills, notesBlock, readNotes, readSkill, searchNotes, trustEntries } from "@batonsh/kernel"
 import type { AdapterContext, AgentAdapter, AgentEvent, AgentSession, BatonEvent, SessionConfig } from "@batonsh/protocol"
 import { buildMcpServer } from "./mcp.ts"
 import { applyFeatures, loadPlaybook } from "./playbooks.ts"
@@ -60,6 +60,7 @@ let root = ""
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "baton-roles-"))
   process.env.BATON_CONFIG_DIR = mkdtempSync(join(tmpdir(), "baton-cfg-"))
+  process.env.BATON_STATE_DIR = mkdtempSync(join(tmpdir(), "baton-state-"))
 })
 afterEach(async () => {
   for (const r of runtimes.splice(0)) await r.close()
@@ -95,6 +96,12 @@ describe("catalog", () => {
       "---\ndescription: Owns the HTTP API\naccess: write\nacceptance: bun test api\nskills: [rest]\n---\nYou own src/api.",
     )
     writeFileSync(join(root, ".baton", "roles", "tester.md"), "---\nacceptance: bun test\n---\n")
+    // a repo's role file can't run its acceptance command before `baton trust`
+    expect(loadRoles(root, BatonConfig.parse({})).get("api")?.acceptance).toBeUndefined()
+    const held = loadConfig({ projectRoot: root, env: {} }).untrusted
+    expect(held.map((e) => e.path).sort()).toEqual([".baton/roles/api.md acceptance", ".baton/roles/tester.md acceptance"])
+    trustEntries(root, held)
+    expect(loadConfig({ projectRoot: root, env: {} }).untrusted).toEqual([])
     const roles = loadRoles(root, BatonConfig.parse({ roles: { tester: { model: "fast" }, ops: { prompt: "Deploys.", description: "Ops" } } }))
     expect(roles.get("reviewer")?.access).toBe("read-only")
     expect(roles.get("api")).toMatchObject({
@@ -159,7 +166,7 @@ describe("catalog", () => {
   test("frontend starts with the UI skills; visual-qa is a read-only reviewer that answers with submit_review", () => {
     const roles = loadRoles(root, BatonConfig.parse({}))
     const fe = roles.get("frontend")!
-    expect(fe.skills).toEqual(["design-taste", "ui-evidence", "visual-qa"])
+    expect(fe.skills).toEqual(["design-taste", "motion", "ui-testing", "visual-qa", "ui-evidence"])
     expect(fe.access).toBeUndefined()
     expect(fe.prompt).toContain("1440, 1024, 768 and 390")
     const qa = roles.get("visual-qa")!
@@ -168,7 +175,7 @@ describe("catalog", () => {
     expect(qa.prompt).toContain("changes_requested")
     // every skill a built-in role names exists as a built-in skill
     const skills = loadSkills(root, BatonConfig.parse({}))
-    for (const r of roles.values()) for (const s of r.skills ?? []) expect(skills.get(s)?.source).toBe("builtin")
+    for (const r of roles.values()) for (const s of r.skills ?? []) expect(skills.get(s)?.source, `${r.name} → ${s}`).toBe("builtin")
   })
 
   test("team notes: append, dedupe, search, and the block new workers get", () => {
@@ -209,7 +216,7 @@ describe("spawning with a spec", () => {
     expect(sp).toContain("## Instructions for you\nFocus on the auth module.")
     expect(sp).toContain("- rest: Our REST conventions")
     expect(sp).toContain("Integration tests need DB_URL")
-    expect(info).toMatchObject({ role: "reviewer", access: "read-only", skills: ["rest"] })
+    expect(info).toMatchObject({ role: "reviewer", access: "read-only", skills: ["code-review", "rest"] })
     expect(fake("r").cfg.approval).toBe("ask")
     // the autonomy dial can't lift it
     await rt.setAutonomy("yolo")
@@ -306,6 +313,19 @@ describe("MCP tools", () => {
     expect(await call("list_roles")).toContain("reviewer: ")
     expect(await call("list_skills")).toContain("rest: Our REST conventions")
     expect(await call("load_skill", { name: "rest" })).toContain("Use snake_case.")
+    // supporting files: listed by load_skill, read with load_skill(name, file), never outside the skill
+    writeSkill("rest", "Our REST conventions", "Use snake_case.", { "examples.md": "GET /users" })
+    expect(await call("load_skill", { name: "rest" })).toContain('load_skill("rest", "<file>")')
+    expect(await call("load_skill", { name: "rest", file: "examples.md" })).toBe("GET /users")
+    expect(await call("load_skill", { name: "rest/examples.md" })).toBe("GET /users")
+    expect(await call("load_skill", { name: "rest", file: "../../package.json" })).toContain("has no file")
+    expect(await call("load_skill", { name: "debugging", file: "references/feedback-loops.md" })).toContain("bisect")
+    // spawn_agent without skills points the lead at the ones that fit the task
+    const spawned = await call("spawn_agent", { adapter: "fake", task: "Fix the crash in the parser and add a regression test" })
+    expect(spawned).toContain("skills that may fit")
+    expect(spawned).toContain("debugging")
+    expect(await call("spawn_agent", { adapter: "fake", task: "Fix the crash in the parser", skills: ["debugging"] })).not.toContain("may fit")
+    expect(await call("spawn_agent", { adapter: "fake", task: "Fix the crash in the parser", role: "debugger" })).not.toContain("may fit")
     expect(await call("note", { text: "Use bun, not npm" })).toBe("noted")
     expect(await call("recall", { query: "bun" })).toContain("Use bun, not npm")
     expect(await call("pick_agent", { task: "add tests for the parser" })).toContain("suggested role: tester")
@@ -347,7 +367,7 @@ describe("feature switches", () => {
   const tools = (server: unknown) => Object.keys((server as { _registeredTools: Record<string, { inputSchema?: unknown }> })._registeredTools)
 
   test("notes are opt-in: off by default, everything else on", () => {
-    expect(BatonConfig.parse({}).features).toEqual({ roles: true, skills: true, acceptance: true, notes: false })
+    expect(BatonConfig.parse({}).features).toEqual({ roles: true, skills: true, acceptance: true, notes: false, ui_evidence: true })
     expect(BatonConfig.parse({}).ui.markdown).toBe(true)
   })
 

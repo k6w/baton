@@ -1,12 +1,15 @@
 /** One agent in the grid: header (icon, name, label), live activity, status line. */
 
-import { attentionItems, collapseEchoes } from "@batonsh/kernel"
+import { attentionItems, collapseEchoes, displayStatus } from "@batonsh/kernel"
 import type { AgentView } from "@batonsh/protocol"
 import { mix } from "@batonsh/themes"
 import { createMemo } from "solid-js"
 import { agentLook, whoFn } from "../agent-style.ts"
+import { cardFieldLines, cardTemplate } from "../card-fields.ts"
 import { useUi } from "../context.ts"
-import { identityLines, type Line, renderFeed, statusLine, workspaceLine } from "../lines.ts"
+import { highlightVersion } from "../highlight.ts"
+import { clip, contextGauge, FeedRenderer, identityLines, type Line, statusLine, todoSubtitle, workspaceLine } from "../lines.ts"
+import { contextPct } from "../models.ts"
 import { Frame, innerSize } from "../ui/Frame.tsx"
 import { toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
@@ -35,37 +38,45 @@ export function AgentCard(props: { agentId: string; width: number; height: numbe
     return workspaceLine(ui.run.workspaces.get(props.agentId), { theme: ui.theme(), width: inner().width, who: whoFn(ui) })
   })
 
+  const syntax = () => ui.prefs.syntax !== false
   // Body lines are recomputed only when this agent's events change (or size/theme/prefs).
   let cacheKey = ""
   let cached: Line[] = []
+  // per-item cache: a new event re-renders only the items it changed
+  const feedRenderer = new FeedRenderer()
   const body = createMemo(() => {
     const a = agent()
     const l = look()
     if (!a || !l) return []
     const v = ver()
     const { width, height } = inner()
-    const key = `${v}|${width}|${height}|${ui.theme().name}|${ui.theme().background}|${ui.prefs.render_style}|${ui.prefs.show_thoughts}|${ui.prefs.density}|${ui.prefs.icons}|${ui.config.ui.card_fields.join(",")}`
+    const key = `${v}|${width}|${height}|${ui.theme().name}|${ui.theme().background}|${ui.prefs.render_style}|${ui.prefs.show_thoughts}|${ui.prefs.verbose}|${ui.prefs.density}|${ui.prefs.icons}|${ui.config.ui.card_fields.join(",")}|${syntax()}|${highlightVersion()}`
     if (key === cacheKey) return cached
     const feed = ui.run.feed(props.agentId).items
     const compact = ui.prefs.density === "compact"
+    const bodyH = Math.max(0, height - (wsLine() ? 2 : 1))
     let lines: Line[]
     if (feed.length === 0) {
-      lines = identityLines(a, { theme: ui.theme(), glyph: l.glyph, fields: ui.config.ui.card_fields, home: ui.home })
+      lines = [
+        ...identityLines(a, { theme: ui.theme(), glyph: l.glyph, fields: ui.config.ui.card_fields, home: ui.home }),
+        ...cardFieldLines(a, ui.run, ui.now(), ui.config.ui.card_fields, ui.theme()),
+      ]
     } else {
-      lines = renderFeed(collapseEchoes(feed.slice(-80)).slice(-60), {
+      const ctx = {
         theme: ui.theme(),
         width,
         look: l.look,
-        showThoughts: ui.prefs.show_thoughts,
+        showThoughts: ui.prefs.show_thoughts || ui.prefs.verbose === true,
         markdown: ui.prefs.markdown,
+        syntax: syntax(),
         maxDiffLines: compact ? 2 : 4,
         maxOutputLines: compact ? 1 : 2,
         who: whoFn(ui),
         me: ui.me,
         compact: true,
-      })
+      }
+      lines = feedRenderer.renderTail(collapseEchoes(feed.slice(-80)).slice(-60), ctx, key.slice(key.indexOf("|") + 1), bodyH)
     }
-    const bodyH = Math.max(0, height - (wsLine() ? 2 : 1))
     cached = lines.slice(-bodyH)
     cacheKey = key
     return cached
@@ -76,9 +87,25 @@ export function AgentCard(props: { agentId: string; width: number; height: numbe
     const l = look()
     if (!a || !l) return []
     const frames = ui.spinnerFrames()
-    const line = statusLine(a, { theme: ui.theme(), look: l.look, frame: frames[ui.frame() % frames.length] ?? "·", verbs: ui.verbs, now: ui.now() })
+    const line = statusLine(a, {
+      theme: ui.theme(),
+      look: l.look,
+      frame: frames[ui.frame() % frames.length] ?? "·",
+      verbs: ui.verbs,
+      now: ui.now(),
+      shown: displayStatus(ui.run, a.agentId),
+      stallMs: ui.config.watchdog.stall_s * 1000,
+      shimmer: ui.prefs.animations,
+    })
+    // context window gauge, right after the status (only when the agent reports its context)
+    const reported = a.usage.contextTokens !== undefined || a.usage.contextPct !== undefined
+    const gauge = reported ? contextGauge(contextPct(a), ui.theme()) : []
+    const withGauge = gauge.length ? { ...line, segs: [...line.segs, { text: "  " }, ...gauge] } : line
     const ws = wsLine()
-    return ws ? [ws, line] : [line]
+    // ui.card_status: an extra line of your own above the status line
+    const extra = cardTemplate(ui.config.ui.card_status, a, ui.run, ui.now(), ui.theme())
+    const rows = extra.length ? [{ segs: extra }, withGauge] : [withGauge]
+    return ws ? [ws, ...rows] : rows
   })
 
   const borderColor = () => {
@@ -109,6 +136,7 @@ export function AgentCard(props: { agentId: string; width: number; height: numbe
       const st = attentionGlyph(it.kind)
       const words: Record<string, string> = {
         approval: "needs you",
+        question: "question",
         failed: "failed",
         stalled: "stuck?",
         looping: "looping?",
@@ -121,9 +149,12 @@ export function AgentCard(props: { agentId: string; width: number; height: numbe
       const word = words[it.kind] ?? it.kind
       return [{ text: `${st.glyph} ${word}`, fg: t[st.token], bold: true }]
     }
-    const pct = a.progress !== undefined && a.status === "busy" ? ` ${Math.round(a.progress * 100)}%` : ""
     // the role is in the title; the label says what it is doing
     const text = a.label && a.label !== a.role ? a.label : a.role ? "" : (a.label ?? "")
+    // a todo list says more than a %: the current entry and the count, after the label
+    const todo = a.status === "busy" ? todoSubtitle(a.planEntries) : undefined
+    if (todo) return [{ text: clip(text ? `${text} · ${todo}` : todo, Math.max(8, Math.floor(props.width / 2))), fg: t.textMuted }]
+    const pct = a.progress !== undefined && a.status === "busy" ? ` ${Math.round(a.progress * 100)}%` : ""
     return text || pct ? [{ text: `${text}${pct}`, fg: t.textMuted }] : []
   }
 
@@ -137,12 +168,16 @@ export function AgentCard(props: { agentId: string; width: number; height: numbe
       accent={look()?.color}
       icon={look() ? { text: look()!.glyph, fg: look()!.color, bold: true } : undefined}
       logo={look()?.logo}
-      title={[
-        { text: agent()?.name ?? "?", fg: ui.theme().text, bold: true },
-        // its role (and r/o for read-only workers) next to the name
-        ...(agent()?.role ? [{ text: ` ${agent()?.role}`, fg: ui.theme().textSubtle }] : []),
-        ...(agent()?.access === "read-only" ? [{ text: " r/o", fg: ui.theme().info }] : []),
-      ]}
+      title={
+        ui.config.ui.card_header && agent()
+          ? cardTemplate(ui.config.ui.card_header, agent()!, ui.run, ui.now(), ui.theme(), { glyph: look()?.glyph })
+          : [
+              { text: agent()?.name ?? "?", fg: ui.theme().text, bold: true },
+              // its role (and r/o for read-only workers) next to the name
+              ...(agent()?.role ? [{ text: ` ${agent()?.role}`, fg: ui.theme().textSubtle }] : []),
+              ...(agent()?.access === "read-only" ? [{ text: " r/o", fg: ui.theme().info }] : []),
+            ]
+      }
       right={label()}
       onMouseDown={() => {
         props.onSelect?.()

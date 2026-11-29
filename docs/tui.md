@@ -1,0 +1,93 @@
+# The terminal app
+
+What you can do in Baton's terminal app beyond typing a task: writing messages, reading what agents do,
+answering them, and finding old runs. Every key is listed in [keybindings](keybindings.md), and the looks
+are in [themes & styles](themes.md).
+
+## Writing messages
+
+The message box at the top talks to the lead. Start with `@name` to talk to one agent.
+
+| Do this | How |
+|---|---|
+| Send | <kbd>enter</kbd>. To a busy agent it goes into the current turn when the agent can take that (`↳ steering`), otherwise it waits for the next turn (`◌ queued`). |
+| Steer a busy agent now | <kbd>alt</kbd>+<kbd>enter</kbd>: into its current turn |
+| New line | <kbd>ctrl</kbd>+<kbd>j</kbd>, or <kbd>shift</kbd>+<kbd>enter</kbd> in terminals with the kitty keyboard protocol |
+| Mention a file | `@` and part of its path: completion is fuzzy over the project's files (`git ls-files`). With `ui.mentions_expand = true`, small text files (up to 16 KB) are added to the message so the agent needn't read them. |
+| Complete a command or agent | `/` or `@`, then <kbd>tab</kbd> |
+| Use an earlier message | <kbd>↑</kbd> / <kbd>↓</kbd>, or <kbd>ctrl</kbd>+<kbd>r</kbd> to search (again for older matches). History is kept per project across restarts (`ui.history_size`, default 1000; `ui.history_scope = "global"` shares one). |
+| Clear the box | <kbd>esc</kbd> twice; <kbd>ctrl</kbd>+<kbd>z</kbd> brings it back |
+| Park a draft | <kbd>ctrl</kbd>+<kbd>s</kbd>; again to bring it back |
+| Write it in your editor | <kbd>ctrl</kbd>+<kbd>g</kbd> opens `ui.editor`, else `$VISUAL` or `$EDITOR` (when none is set: `code --wait` or Notepad on Windows, nano or vi elsewhere) |
+| Vim keys | `/vim` or `ui.vim = true`: normal and insert modes; `{vim}` in the status line shows which |
+
+Pastes longer than `ui.paste_collapse_lines` (10) collapse to a chip such as `[Pasted text #1 · 214 lines]` and are sent in full. Backspace
+right after a chip removes it. A pasted image, or a pasted path to one, is saved under
+`.baton/attachments/` and shows as `[Image #1]`; the agent gets the file's path.
+
+Two prefixes change what a line does:
+
+- `!!command` runs a shell command in the project root and shows its output in the orchestrator pane.
+  It is killed after 2 minutes, logged, and only works from the terminal, never from the web view.
+- `#text` adds a team note (the same as `/notes add text`).
+
+`!name` and `!all` interrupt agents.
+
+## Reading the run
+
+- **Cards** show each worker's latest output, its todo list as the subtitle (`▸ Add test · 2/3`) and,
+  if you add them to `ui.card_fields` or `ui.card_status`, its context, cost, branch, elapsed time and
+  files ([configuration](configuration.md#card-templates)).
+- **Zoom** (<kbd>z</kbd> or <kbd>enter</kbd> on a card) shows one agent's whole transcript. Tool calls
+  fold to one line: <kbd>[</kbd> / <kbd>]</kbd> select one, <kbd>enter</kbd> expands it, <kbd>e</kbd>
+  expands all. Thinking is a single row.
+- **Verbose view** (<kbd>ctrl</kbd>+<kbd>o</kbd>, `/verbose`): thoughts shown, longer tool output, raw
+  tool input.
+- **Todo lists** (<kbd>alt</kbd>+<kbd>t</kbd>, `/todos`): every agent's list in one place.
+- **Code and diffs** are syntax-highlighted (`ui.syntax`). Diffs have a header per file and highlight
+  the changed words.
+- **The spinner line** under a busy agent shows elapsed time, tokens and cost, and a quiet hint when it
+  has gone silent for a while.
+- **Context use**: a gauge on cards and in zoom, and `{ctx}` in the status line, from the numbers the
+  agent reports. Claude Code and the Baton agent report it; for others it stays empty.
+- **The bus pane** (<kbd>ctrl</kbd>+<kbd>b</kbd>) shows a request and its answer as one row with the
+  reply time; open requests spin.
+
+## Answering agents
+
+Everything that needs you is in the inbox (<kbd>ctrl</kbd>+<kbd>a</kbd>):
+
+- **Approvals.** `a` allow once, `A` always, `d` deny, `D` always deny, `s` deny and stop that agent's
+  turn. The full command is shown.
+- **Questions.** An agent can ask you a multiple-choice question when a decision is yours to make.
+  Enter opens the card, number keys pick an option (several, if the question allows it), "Other…"
+  takes your own words, Enter moves on and sends, <kbd>ctrl</kbd>+<kbd>d</kbd> declines. A banner in
+  the orchestrator pane says a question is waiting, and the agent shows as waiting for you.
+- **Plans** to approve, stuck agents and conflicts.
+
+The same items can be answered from the [web view and your phone](remote.md).
+
+`ui.notify` sets which workers notify you: `needs-you` (asked a question or needs approval; the
+default), `needs-you-or-finished`, or `off`. How you are notified (desktop, sound, webhook) is under
+`[notify]` in [configuration](configuration.md).
+
+## Reviewing changes
+
+<kbd>ctrl</kbd>+<kbd>d</kbd> lists every worker's branch. In a diff, <kbd>[</kbd> / <kbd>]</kbd> move
+between hunks, <kbd>a</kbd> accepts a hunk and <kbd>x</kbd> rejects it: it is reverted in the worker's
+worktree and the worker is told. <kbd>c</kbd> comments on a line and <kbd>C</kbd> sends the comments.
+More in [workspaces & reviews](workspaces.md).
+
+## Past runs
+
+History (<kbd>ctrl</kbd>+<kbd>r</kbd> from the grid, or `/resume`) lists the project's runs:
+
+- `/` searches by task, run name, agent or date;
+- `n` names a run, `P` pins it to the top;
+- Enter resumes it, `p` replays it, `e` / `h` / `E` export it.
+
+## Built-in helpers
+
+- `/doctor` runs the `baton doctor` checks in a modal. Enter on a problem copies or runs its fix.
+- `/init` runs the project setup and shows what it wrote as a diff: `k` keeps it, `d` discards it.
+- The empty lead pane shows a rotating tip, and `/guide` has short lessons.

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { existsSync } from "node:fs"
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 
 /**
@@ -63,6 +63,35 @@ export function projectPaths(root: string) {
     playbooks: join(dir, "playbooks"),
     themes: join(dir, "themes"),
     worktrees: join(dir, "worktrees"),
+  }
+}
+
+/** What .baton/.gitignore keeps out of git: runtime files, worktrees, screenshots, pasted images, local config. */
+export const BATON_GITIGNORE = ["run/", "state.db*", "worktrees/", "shots/", "attachments/", "config.local.toml"]
+/** Entries newer than the first .baton/.gitignore Baton wrote: added to existing projects on startup. */
+const ADDED_LATER = ["attachments/"]
+
+/**
+ * Make sure .baton/.gitignore lists every entry of BATON_GITIGNORE: writes it when missing (with
+ * `create`), appends the entries an older Baton did not write. Returns the entries added.
+ */
+export function ensureBatonGitignore(root: string, opts: { create?: boolean } = {}): string[] {
+  const dir = projectPaths(root).dir
+  const file = join(dir, ".gitignore")
+  try {
+    if (!existsSync(file)) {
+      if (!opts.create || !existsSync(dir)) return []
+      writeFileSync(file, `${BATON_GITIGNORE.join("\n")}\n`)
+      return [...BATON_GITIGNORE]
+    }
+    const text = readFileSync(file, "utf8")
+    const have = new Set(text.split(/\r?\n/).map((l) => l.trim()))
+    // only what an older Baton did not write: an entry the user deleted on purpose stays deleted
+    const missing = ADDED_LATER.filter((e) => !have.has(e) && !have.has(`/${e}`))
+    if (missing.length) appendFileSync(file, `${text.length && !text.endsWith("\n") ? "\n" : ""}${missing.join("\n")}\n`)
+    return missing
+  } catch {
+    return []
   }
 }
 

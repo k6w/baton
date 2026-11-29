@@ -7,7 +7,7 @@
  * Config: [agents.x] adapter = "exec", command = "mycli", args = ["--msg", "{prompt}"]
  * Placeholders in args: {prompt} {model} {cwd}
  */
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
@@ -15,9 +15,11 @@ import {
   type AgentAdapter,
   type AgentEvent,
   type AgentSession,
+  argvProblem,
   augmentedPath,
   type DetectResult,
   diffStat,
+  flattenArg,
   IS_WINDOWS,
   killProcessTree,
   newId,
@@ -41,6 +43,13 @@ export interface ExecPreset {
   versionArgs?: string[]
   env?: Record<string, string>
   notes?: string
+  /**
+   * When the prompt can't go on the command line (Windows: a .cmd shim cuts it at the first line
+   * break; very long prompts): this template instead, with {promptFile} = a file holding the prompt…
+   */
+  fileArgs?: string[]
+  /** …or this one, with the prompt piped to stdin. Neither: the prompt goes flattened to one line. */
+  stdinArgs?: string[]
 }
 
 export const EXEC_PRESETS: ExecPreset[] = [
@@ -49,6 +58,7 @@ export const EXEC_PRESETS: ExecPreset[] = [
     displayName: "Aider",
     binaries: ["aider"],
     args: ["--yes-always", "--no-auto-commits", "--no-pretty", "--no-stream", "--no-check-update", "--message", "{prompt}"],
+    fileArgs: ["--yes-always", "--no-auto-commits", "--no-pretty", "--no-stream", "--no-check-update", "--message-file", "{promptFile}"],
     modelArgs: ["--model", "{model}"],
     notes: "aider keeps chat history per directory, so follow-up turns have context",
   },
@@ -57,6 +67,7 @@ export const EXEC_PRESETS: ExecPreset[] = [
     displayName: "Crush",
     binaries: ["crush"],
     args: ["run", "-q", "{prompt}"],
+    stdinArgs: ["run", "-q"],
     modelArgs: ["--model", "{model}"],
   },
   {
@@ -65,7 +76,9 @@ export const EXEC_PRESETS: ExecPreset[] = [
     binaries: ["agy"],
     args: ["-p", "{prompt}"],
     modelArgs: ["--model", "{model}"],
-    notes: "flags unverified — override with [agents.x] args if your version differs",
+    // its updater opens a console window on Windows (found via %LOCALAPPDATA%\agy\bin too)
+    env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+    notes: "flags unverified — override with [agents.x] args if your version differs; `agy-acp` drives it over ACP instead (untested)",
   },
 ]
 
@@ -84,6 +97,32 @@ export function cleanTerminal(raw: string): string {
     out.push(l.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, ""))
   }
   return out.join("\n")
+}
+
+/**
+ * The argv for one turn, and how the prompt travels: on the command line when it can; else as a
+ * file (preset.fileArgs) or on stdin (preset.stdinArgs); else flattened to one clipped line.
+ * `resolve` maps argv to the program that really runs (spawnable: the target behind an npm shim).
+ */
+export function planExecTurn(
+  preset: ExecPreset,
+  cfg: Pick<SessionConfig, "args" | "model" | "cwd">,
+  prompt: string,
+  bin: string,
+  opts: { windows?: boolean; promptFile?: string; resolve?: (argv: string[]) => string } = {},
+): { args: string[]; via: "argv" | "file" | "stdin" | "flattened"; stdin?: string } {
+  const windows = opts.windows ?? IS_WINDOWS
+  const resolve = opts.resolve ?? ((argv: string[]) => argv[0] as string)
+  const build = (template: string[], text: string) => {
+    const vars = { prompt: text, promptFile: opts.promptFile ?? "", model: cfg.model ?? "", cwd: cfg.cwd }
+    const own = !!cfg.args?.length
+    return [...expand(own ? (cfg.args as string[]) : template, vars), ...(cfg.model && preset.modelArgs && !own ? expand(preset.modelArgs, vars) : [])]
+  }
+  const args = build(preset.args, prompt)
+  if (!argvProblem(resolve([bin, ...args]), args, windows)) return { args, via: "argv" }
+  if (!cfg.args?.length && preset.fileArgs && opts.promptFile) return { args: build(preset.fileArgs, prompt), via: "file" }
+  if (!cfg.args?.length && preset.stdinArgs) return { args: build(preset.stdinArgs, prompt), via: "stdin", stdin: prompt }
+  return { args: build(preset.args, flattenArg(prompt)), via: "flattened" }
 }
 
 function expand(args: string[], vars: Record<string, string>): string[] {
@@ -188,11 +227,16 @@ class ExecSession implements AgentSession {
     this.firstTurn = false
     this.emit({ type: "agent.status", data: { status: "busy" } })
     this.emit({ type: "turn.started", data: { turnId, prompt: input.text } })
-    const vars = { prompt: text, model: this.cfg.model ?? "", cwd: this.cfg.cwd }
-    const args = [
-      ...(this.cfg.args?.length ? expand(this.cfg.args, vars) : expand(this.preset.args, vars)),
-      ...(this.cfg.model && this.preset.modelArgs && !this.cfg.args?.length ? expand(this.preset.modelArgs, vars) : []),
-    ]
+    const promptDir = IS_WINDOWS && this.preset.fileArgs ? mkdtempSync(join(tmpdir(), "baton-prompt-")) : undefined
+    const promptFile = promptDir ? join(promptDir, "prompt.md") : undefined
+    const plan = planExecTurn(this.preset, this.cfg, text, this.bin, { promptFile, resolve: (argv) => spawnable(argv).cmd[0] as string })
+    const args = plan.args
+    if (plan.via === "file" && promptFile) writeFileSync(promptFile, text)
+    if (plan.via !== "argv")
+      this.log(
+        "info",
+        `${this.preset.id}: prompt sent ${plan.via === "flattened" ? "on one line" : `via ${plan.via}`} (the Windows command line can't carry it)`,
+      )
     let before: string | null = null
     const toolCallId = newId("tc")
     const messageId = newId("msg")
@@ -216,7 +260,14 @@ class ExecSession implements AgentSession {
       if (IS_WINDOWS) {
         // Bun's pseudo-terminal is POSIX-only: plain pipes (most CLIs print the same either way)
         const run = spawnable([this.bin, ...args])
-        const p = Bun.spawn(run.cmd, { ...run.opts, cwd: this.cfg.cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+        const p = Bun.spawn(run.cmd, {
+          ...run.opts,
+          cwd: this.cfg.cwd,
+          env,
+          stdin: plan.stdin !== undefined ? new TextEncoder().encode(plan.stdin) : "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        })
         this.proc = p
         const pump = async (st: ReadableStream<Uint8Array>) => {
           for await (const chunk of st as unknown as AsyncIterable<Uint8Array>) onData(chunk)
@@ -265,6 +316,7 @@ class ExecSession implements AgentSession {
       this.emit({ type: "error", data: { message: e instanceof Error ? e.message : String(e), fatal: false } })
       this.emit({ type: "turn.completed", data: { turnId, stopReason: "error" } })
     } finally {
+      if (promptDir) rmSync(promptDir, { recursive: true, force: true })
       this.proc = undefined
       this.running = false
       if (!this.closed) this.emit({ type: "agent.status", data: { status: "ready" } })
@@ -278,7 +330,7 @@ class ExecSession implements AgentSession {
     this.interrupted = true
     this.queue = []
     try {
-      if (IS_WINDOWS) killProcessTree(this.proc?.pid, "SIGINT", this.proc ?? undefined)
+      if (IS_WINDOWS) void killProcessTree(this.proc?.pid, "SIGINT", this.proc ?? undefined)
       else (this.proc as unknown as { terminal?: { write(s: string): void } }).terminal?.write("\x03")
     } catch {}
     this.escalate(1500, 6000)
@@ -289,10 +341,10 @@ class ExecSession implements AgentSession {
     const p = this.proc
     if (!p) return
     setTimeout(() => {
-      if (this.proc === p) killProcessTree(p.pid, "SIGINT")
+      if (this.proc === p) void killProcessTree(p.pid, "SIGINT")
     }, intMs)
     setTimeout(() => {
-      if (this.proc === p) killProcessTree(p.pid, "SIGKILL")
+      if (this.proc === p) void killProcessTree(p.pid, "SIGKILL")
     }, killMs)
   }
 
@@ -305,7 +357,7 @@ class ExecSession implements AgentSession {
     if (this.proc) {
       this.interrupted = true
       try {
-        if (IS_WINDOWS) killProcessTree(this.proc?.pid, "SIGINT", this.proc ?? undefined)
+        if (IS_WINDOWS) void killProcessTree(this.proc?.pid, "SIGINT", this.proc ?? undefined)
         else (this.proc as unknown as { terminal?: { write(s: string): void } }).terminal?.write("\x03")
       } catch {}
       this.escalate(300, 2000)

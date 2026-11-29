@@ -93,7 +93,7 @@ export async function git(
   let timedOut = false
   const timer = setTimeout(() => {
     timedOut = true
-    killProcessTree(proc.pid, "SIGKILL", proc)
+    void killProcessTree(proc.pid, "SIGKILL", proc)
   }, timeoutMs)
   const output = Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()])
   const code = await proc.exited

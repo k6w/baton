@@ -3,20 +3,25 @@
  * a phone or another machine — the inbox (approve / deny), the lead's thread, every agent's
  * activity, a task input, the autonomy dial, merge and interrupt.
  *
- * Off until started (`baton web`, `/web`). Bound to 127.0.0.1 unless `lan` is asked for. Every
- * request carries the project's access token (`Authorization: Bearer …`; the page keeps it in the
- * URL fragment, which browsers never send to servers). One-tap approve/deny links in
- * notifications use per-request HMAC signatures instead, so the token never leaves the machine.
+ * Off until started (`baton web`, `/web`). Bound to 127.0.0.1 unless `lan` is asked for. A phone pairs
+ * by scanning a QR code with a one-time code (in the URL fragment, which browsers never send to servers)
+ * and gets its own token (`Authorization: Bearer …`), revocable on its own; the older shared link token
+ * still works until revoked ("legacy link"). Whatever the token, the API is a fixed allowlist and slash
+ * commands are limited to `[remote] commands` (remote-allow.ts). One-tap approve/deny links in
+ * notifications use per-request HMAC signatures instead, so no token leaves the machine.
  */
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { hostname, networkInterfaces } from "node:os"
 import { join } from "node:path"
-import { stateDir } from "@batonsh/kernel"
+import { digest, digestText, redactSecrets, stateDir } from "@batonsh/kernel"
 import qrcode from "qrcode-generator"
 import { hostAllowed, hostOf, misdirected } from "./host-guard.ts"
 import { handleInput } from "./input.ts"
 import { pickOption } from "./policy.ts"
+import { remoteAutonomyRefusal, remoteInputRefusal } from "./remote-allow.ts"
+import { type Caller, type DeviceInfo, deviceName, deviceStore } from "./remote-devices.ts"
+import { projectFiles } from "./remote-files.ts"
 import { REMOTE_PAGE } from "./remote-page.ts"
 import type { Runtime } from "./runtime.ts"
 import { buildView, type WebView } from "./web-view.ts"
@@ -38,26 +43,88 @@ export interface RemoteServer {
   stop(): void
 }
 
-interface Secrets {
-  token: string
-  secret: string
+/** A one-time pairing link for a new device: what the QR code carries. */
+export interface Pairing {
+  pairUrl: string
+  pairCode: string
+  pairExpiresAt: number
 }
 
-/** Token + signing secret per project, kept across restarts so bookmarks keep working. */
+interface Secrets {
+  /** The shared link token ("legacy link"): works for whoever holds it until revoked or rotated. */
+  token: string
+  secret: string
+  legacyRevoked?: boolean
+}
+
+const remoteDir = () => join(stateDir(), "remote")
+const secretsFile = (projectRoot: string) => join(remoteDir(), `${createHash("sha1").update(projectRoot).digest("hex").slice(0, 16)}.json`)
+
+function writeSecrets(projectRoot: string, s: Secrets): void {
+  mkdirSync(remoteDir(), { recursive: true, mode: 0o700 })
+  writeFileSync(secretsFile(projectRoot), JSON.stringify(s), { mode: 0o600 })
+}
+
+/** Token + signing secret per project, kept across restarts so bookmarks keep working. `rotate` also re-enables a revoked link. */
 export function remoteSecrets(projectRoot: string, rotate = false): Secrets {
-  const dir = join(stateDir(), "remote")
-  const file = join(dir, `${createHash("sha1").update(projectRoot).digest("hex").slice(0, 16)}.json`)
-  if (!rotate && existsSync(file)) {
+  const file = secretsFile(projectRoot)
+  let old: Partial<Secrets> = {}
+  if (existsSync(file)) {
     try {
-      const s = JSON.parse(readFileSync(file, "utf8")) as Secrets
-      if (s.token && s.secret) return s
+      old = JSON.parse(readFileSync(file, "utf8")) as Secrets
+      if (!rotate && old.token && old.secret) return old as Secrets
     } catch {}
   }
-  const s: Secrets = { token: randomBytes(24).toString("base64url"), secret: randomBytes(32).toString("base64url") }
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  writeFileSync(file, JSON.stringify(s), { mode: 0o600 })
+  // rotating replaces the link token only: the signing secret keeps one-tap links already sent working
+  const s: Secrets = { token: randomBytes(24).toString("base64url"), secret: old.secret || randomBytes(32).toString("base64url") }
+  writeSecrets(projectRoot, s)
   return s
 }
+
+/** Turn the shared link token off (paired devices keep working). `baton web --rotate` makes a new one. */
+export function revokeLegacy(projectRoot: string): void {
+  writeSecrets(projectRoot, { ...remoteSecrets(projectRoot), legacyRevoked: true })
+  closeStreams(projectRoot, "legacy")
+}
+
+export interface DeviceList {
+  devices: DeviceInfo[]
+  /** Whether the shared link token still works. */
+  legacy: boolean
+}
+
+export function remoteDevices(projectRoot: string): DeviceList {
+  return { devices: deviceStore(projectRoot).list(), legacy: !remoteSecrets(projectRoot).legacyRevoked }
+}
+
+/** Sign a device out (`legacy`: the shared link; `all`: every device and the shared link). */
+export function revokeRemote(projectRoot: string, what: { deviceId?: string; all?: boolean; legacy?: boolean }): { ok: boolean; revoked: number } {
+  const store = deviceStore(projectRoot)
+  let revoked = 0
+  if (what.all) {
+    for (const d of store.list()) closeStreams(projectRoot, d.id)
+    revoked += store.revokeAll()
+  } else if (what.deviceId && store.revoke(what.deviceId)) {
+    closeStreams(projectRoot, what.deviceId)
+    revoked++
+  }
+  if ((what.all || what.legacy) && !remoteSecrets(projectRoot).legacyRevoked) {
+    revokeLegacy(projectRoot)
+    revoked++
+  }
+  return { ok: revoked > 0, revoked }
+}
+
+export function renameDevice(projectRoot: string, deviceId: string, name: string): { ok: boolean } {
+  return { ok: deviceStore(projectRoot).rename(deviceId, name) }
+}
+
+/** Open streams per caller, so a revoked device is cut off at once (not just on its next request). */
+const streams = new Map<string, Set<() => void>>()
+function closeStreams(projectRoot: string, caller: string): void {
+  for (const close of [...(streams.get(`${projectRoot}|${caller}`) ?? [])]) close()
+}
+const callerId = (c: Caller) => (c.kind === "device" ? c.device.id : "legacy")
 
 function same(a: string, b: string): boolean {
   const x = Buffer.from(a)
@@ -102,6 +169,28 @@ export function qrLines(text: string): string[] {
 /** The whole view (every feed): GET /api/view. The stream sends feeds only when they change. */
 export function remoteView(rt: Runtime, opts: { sent?: Map<string, number>; versions?: Map<string, number> } = {}): WebView {
   return buildView(rt.state, { projectRoot: rt.projectRoot, ...opts })
+}
+
+/** The run's digest since `since` for the web view: every text redacted (it can quote agents' results). */
+export function remoteDigest(rt: Runtime, since: number) {
+  const g = digest(rt.store.query({ runId: rt.runId }), since, Date.now())
+  const r = (t: string) => redactSecrets(t).text
+  const items = <T extends { detail?: string }>(xs: T[]) => xs.map((x) => (x.detail ? { ...x, detail: r(x.detail) } : x))
+  return {
+    digest: {
+      ...g,
+      headline: r(g.headline),
+      merged: items(g.merged),
+      failed: items(g.failed),
+      completed: items(g.completed),
+      reviews: items(g.reviews),
+      spawned: items(g.spawned),
+      exited: items(g.exited),
+      questionsWaiting: items(g.questionsWaiting),
+      approvalsWaiting: items(g.approvalsWaiting),
+    },
+    text: r(digestText(g)),
+  }
 }
 
 // ───────────────────────────── server ─────────────────────────────
@@ -182,11 +271,17 @@ export function tailscaleUnserve(): void {
 
 export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: number; tls?: boolean } = {}): RemoteServer {
   const certificate = opts.tls ? remoteCertificate(rt.projectRoot) : undefined
-  const { token, secret } = remoteSecrets(rt.projectRoot)
-  const authed = (req: Request, url: URL) => {
+  const { secret } = remoteSecrets(rt.projectRoot)
+  const devices = deviceStore(rt.projectRoot)
+  const authed = (req: Request, url: URL): Caller | undefined => {
     const bearer = /^Bearer\s+(\S+)$/i.exec(req.headers.get("authorization") ?? "")?.[1]
     const t = bearer ?? url.searchParams.get("t") ?? ""
-    return t !== "" && same(t, token)
+    if (!t) return undefined
+    const device = devices.check(t)
+    if (device) return { kind: "device", device }
+    // read each time: revoking or rotating the link applies to a running server
+    const s = remoteSecrets(rt.projectRoot)
+    return !s.legacyRevoked && same(t, s.token) ? { kind: "legacy" } : undefined
   }
   const respond = async (agentId: string, requestId: string, decision: "allow" | "deny" | string, who?: string) => {
     const p = rt.state.approvals.get(requestId)
@@ -200,7 +295,7 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
     port: opts.port ?? 0,
     idleTimeout: 0,
     ...(certificate ? { tls: { cert: certificate.cert, key: certificate.key } } : {}),
-    async fetch(req) {
+    async fetch(req, srv) {
       // DNS rebinding: tailnet names (*.ts.net) are Tailscale's DNS, not an attacker's
       const host = hostOf(req.headers.get("host"))
       if (!host.endsWith(".ts.net") && !hostAllowed(host, rt.config.remote.public_url ? [rt.config.remote.public_url] : [])) return misdirected()
@@ -235,7 +330,20 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
         })
       }
       if (!path.startsWith("/api/")) return new Response("not found", { status: 404 })
-      if (!authed(req, url)) return json({ error: "unauthorized" }, 401)
+      // a scanned QR code: trade the one-time code for this device's own token
+      if (path === "/api/pair") {
+        if (req.method !== "POST") return json({ error: "method not allowed" }, 405)
+        const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+        const name = typeof body.name === "string" && body.name.trim() ? body.name : deviceName(req.headers.get("user-agent"))
+        const from = srv.requestIP(req)?.address ?? ""
+        if (devices.pairBlocked(from)) return json({ error: "Too many wrong pairing codes from this device. Try again later." }, 429)
+        const paired = devices.pair(String(body.code ?? ""), name, from)
+        if (!paired) return json({ error: "This pairing code is wrong, used or expired. Show a new one with baton web (or /web)." }, 403)
+        rt.emit({ type: "log", data: { level: "info", message: `web view: paired ${paired.device.name}` } })
+        return json(paired)
+      }
+      const caller = authed(req, url)
+      if (!caller) return json({ error: "unauthorized" }, 401)
       // the person on the other end, as they introduced themselves (shared runs)
       // URL-encoded by the page (headers can't carry most scripts); older pages send it plain
       const raw = req.headers.get("x-baton-user") ?? ""
@@ -246,14 +354,26 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
       const who = name.trim().slice(0, 40) || undefined
       try {
         if (req.method === "GET" && path === "/api/view") return json(remoteView(rt))
-        if (req.method === "GET" && path === "/api/stream") return stream(rt, req.signal, who)
+        if (req.method === "GET" && path === "/api/stream") return stream(rt, req.signal, who, callerId(caller))
+        if (req.method === "GET" && path === "/api/devices") return json({ ...remoteDevices(rt.projectRoot), current: callerId(caller) })
+        // names of the project's files for @path completion: read-only, git ls-files only
+        if (req.method === "GET" && path === "/api/files") return json(await projectFiles(rt.projectRoot, url.searchParams.get("q") ?? ""))
+        // "while you were away": what happened since a moment (ms epoch), secrets redacted like notifications
+        if (req.method === "GET" && path === "/api/digest") {
+          const since = Number(url.searchParams.get("since"))
+          if (!Number.isFinite(since) || since <= 0) return json({ error: "since (ms) required" }, 400)
+          return json(remoteDigest(rt, since))
+        }
         if (req.method !== "POST") return json({ error: "method not allowed" }, 405)
         const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
         switch (path) {
           case "/api/submit": {
             const text = String(body.text ?? "").trim()
             if (!text) return json({ error: "empty" }, 400)
-            return json(await handleInput(rt, text, { who }))
+            const refused = remoteInputRefusal(rt, text)
+            if (refused) return json({ error: refused, refused: true }, 403)
+            const delivery = body.delivery === "steer" || body.delivery === "queue" ? body.delivery : undefined
+            return json(await handleInput(rt, text, { who, delivery, origin: "remote" }))
           }
           case "/api/cancel":
             rt.cancelInput(String(body.inputId))
@@ -263,13 +383,40 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
             return json({ ok: true })
           case "/api/respond":
             return json({ ok: await respond(String(body.agentId), String(body.requestId), String(body.decision ?? body.optionId), who) })
+          case "/api/answer": {
+            // answers: { [question]: "label" | "a, b" | own text }; null / decline: true declines it
+            const a = body.answers
+            const answers =
+              body.decline === true || a === null
+                ? null
+                : a && typeof a === "object" && !Array.isArray(a)
+                  ? Object.fromEntries(Object.entries(a).map(([k, v]) => [k, String(v)]))
+                  : undefined
+            if (answers === undefined) return json({ error: "answers required" }, 400)
+            await rt.answerQuestion(String(body.agentId), String(body.requestId), answers, who)
+            return json({ ok: true })
+          }
           case "/api/autonomy": {
             const mode = String(body.mode)
             if (!["normal", "ask", "auto", "yolo"].includes(mode)) return json({ error: "bad mode" }, 400)
+            const refused = remoteAutonomyRefusal(rt, mode)
+            if (refused) return json({ error: refused, refused: true }, 403)
             return json(await rt.setAutonomy(mode as "normal"))
           }
           case "/api/merge":
+            // landing work in the project is never a stray tap: the page asks first and says so
+            if (body.confirm !== true) return json({ error: "confirm the merge (send confirm: true)" }, 400)
             return json(await rt.collab.merge(String(body.agentId)))
+          case "/api/devices/rename":
+            return json(renameDevice(rt.projectRoot, String(body.deviceId), String(body.name ?? "")))
+          case "/api/devices/revoke":
+            return json(
+              revokeRemote(rt.projectRoot, {
+                deviceId: typeof body.deviceId === "string" ? body.deviceId : undefined,
+                all: body.all === true,
+                legacy: body.legacy === true,
+              }),
+            )
           case "/api/interrupt":
             await rt.interrupt(String(body.agentId))
             return json({ ok: true })
@@ -285,10 +432,12 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
   const port = server.port as number
   const scheme = certificate ? "https" : "http"
   const local = `${scheme}://127.0.0.1:${port}`
-  const lanUrls = opts.lan ? lanAddresses().map((a) => `${scheme}://${a}:${port}/#t=${token}`) : []
+  const { token, legacyRevoked } = remoteSecrets(rt.projectRoot)
+  const key = legacyRevoked ? "" : `#t=${token}`
+  const lanUrls = opts.lan ? lanAddresses().map((a) => `${scheme}://${a}:${port}/${key}`) : []
   return {
     url: opts.lan && lanAddresses()[0] ? `${scheme}://${lanAddresses()[0]}:${port}` : local,
-    openUrl: lanUrls[0] ?? `${local}/#t=${token}`,
+    openUrl: lanUrls[0] ?? `${local}/${key}`,
     lanUrls,
     port,
     lan: !!opts.lan,
@@ -299,7 +448,7 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
 }
 
 /** Newline-delimited JSON views, pushed when the run changes (at most ~4 per second). */
-function stream(rt: Runtime, signal: AbortSignal, who?: string): Response {
+function stream(rt: Runtime, signal: AbortSignal, who: string | undefined, caller: string): Response {
   const viewerId = `web_${Math.random().toString(36).slice(2)}`
   if (who) rt.joinViewer(viewerId, who, "web")
   signal.addEventListener("abort", () => rt.leaveViewer(viewerId), { once: true })
@@ -309,6 +458,11 @@ function stream(rt: Runtime, signal: AbortSignal, who?: string): Response {
   let timer: ReturnType<typeof setTimeout> | undefined
   let off: (() => void) | undefined
   let ping: ReturnType<typeof setInterval> | undefined
+  const liveKey = `${rt.projectRoot}|${caller}`
+  let cut: (() => void) | undefined
+  const forget = () => {
+    if (cut) streams.get(liveKey)?.delete(cut)
+  }
   const body = new ReadableStream<Uint8Array>({
     start(ctrl) {
       const send = () => {
@@ -330,16 +484,26 @@ function stream(rt: Runtime, signal: AbortSignal, who?: string): Response {
           ctrl.enqueue(enc.encode("\n"))
         } catch {}
       }, 15_000)
-      signal.addEventListener("abort", () => {
+      const end = () => {
+        forget()
         off?.()
         if (timer) clearTimeout(timer)
         clearInterval(ping)
         try {
           ctrl.close()
         } catch {}
-      })
+      }
+      signal.addEventListener("abort", end)
+      // revoked: end the stream now; the page's reconnect then gets a 401
+      cut = () => {
+        rt.leaveViewer(viewerId)
+        end()
+      }
+      if (!streams.has(liveKey)) streams.set(liveKey, new Set())
+      streams.get(liveKey)?.add(cut)
     },
     cancel() {
+      forget()
       rt.leaveViewer(viewerId)
       off?.()
       if (timer) clearTimeout(timer)
@@ -376,7 +540,8 @@ export function ensureRemote(rt: Runtime, opts: { lan?: boolean; port?: number; 
   if (tailscale) {
     try {
       s.publicUrl = tailscaleServe(s.port)
-      s.openUrl = `${s.publicUrl}/#t=${remoteSecrets(rt.projectRoot).token}`
+      const sec = remoteSecrets(rt.projectRoot)
+      s.openUrl = `${s.publicUrl}/${sec.legacyRevoked ? "" : `#t=${sec.token}`}`
       s.url = s.publicUrl
     } catch (e) {
       s.stop()
@@ -410,6 +575,14 @@ function listenWithRetry(rt: Runtime, o: { lan: boolean; tls: boolean }, configu
       return startRemoteServer(rt, { ...o, port: 0 })
     }
   }
+}
+
+/** A fresh one-time pairing link (10 minutes) for the running web view: what the QR code shows. */
+export function remotePairing(rt: Runtime): Pairing {
+  const s = running.get(rt)
+  if (!s) throw new Error("the web view isn't running")
+  const { code, expiresAt } = deviceStore(rt.projectRoot).newCode()
+  return { pairUrl: `${s.url.replace(/\/$/, "")}/#p=${code}`, pairCode: code, pairExpiresAt: expiresAt }
 }
 
 export function stopRemote(rt: Runtime): void {

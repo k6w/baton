@@ -19,9 +19,9 @@
  *   baton daemon           run the daemon in the foreground (normally started automatically)
  */
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
-import { homedir, tmpdir } from "node:os"
+import { freemem, homedir, tmpdir, totalmem } from "node:os"
 import { basename, join, resolve } from "node:path"
-import { runDaemonProcess, socketPathFor, startDaemon } from "@batonsh/daemon"
+import { gcWorktrees, runDaemonProcess, socketPathFor, startDaemon, worktreeRoot } from "@batonsh/daemon"
 import {
   addNote,
   BatonConfig,
@@ -49,6 +49,7 @@ import {
 import { BATON_VERSION, CONTROL_PROTOCOL_VERSION, ControlErrorCode, REQUIRED_PARAMS } from "@batonsh/protocol"
 import { BatonClient, connect, daemonListening, discoverSocket } from "@batonsh/sdk"
 import { listThemes, loadTheme } from "@batonsh/themes"
+import { memoryCheck, strayHomeBaton } from "./doctor.ts"
 import { runHeadless } from "./headless.ts"
 import { ask, detectAgents, initProject, isInitialized } from "./init.ts"
 import { c } from "./style.ts"
@@ -143,13 +144,13 @@ async function tuiConfig(client: BatonClient, root: string, flags: Args["flags"]
 }
 
 /** Play back a past run in the TUI (read-only). */
-async function replayRun(client: BatonClient, config: BatonConfig, runId: string): Promise<void> {
+async function replayRun(client: BatonClient, config: BatonConfig, runId: string, atSeq?: number): Promise<void> {
   const { runTui } = await import("@batonsh/tui")
   const { events } = await client.call("events.query", { runId })
   if (!events.length) throw new Error(`no events for run ${runId} (baton history lists runs)`)
   const runs = (await client.call("runs.list", { limit: 200 })).runs
   const title = runs.find((r) => r.runId === runId)?.title ?? runId
-  await runTui({ client, config, replay: { events, title: `${title} · ${new Date(events[0]!.ts).toLocaleString()}` } })
+  await runTui({ client, config, replay: { events, title: `${title} · ${new Date(events[0]!.ts).toLocaleString()}`, atSeq } })
 }
 
 async function startTui(client: BatonClient, root: string, flags: Args["flags"], first?: { overlay?: "history" }): Promise<void> {
@@ -163,7 +164,7 @@ async function startTui(client: BatonClient, root: string, flags: Args["flags"],
     await live.stop().catch(() => {})
     // history → replay: show it, then come back to the live run
     if (res.replay && !client.closed) {
-      await replayRun(client, config, res.replay).catch((e) => console.error(e instanceof Error ? e.message : e))
+      await replayRun(client, config, res.replay, res.replayAt).catch((e) => console.error(e instanceof Error ? e.message : e))
       continue
     }
     if (res.shutdown) await client.shutdown().catch(() => {})
@@ -483,6 +484,11 @@ async function cmdDoctor() {
   for (const e of loaded.errors) bad(e)
   if (loaded.untrusted.length)
     warn(`${loaded.untrusted.length} project setting(s) held back until trusted: ${loaded.untrusted.map((e) => e.path).join(", ")} — run \`baton trust\``)
+  const show = (x: { level: "ok" | "warn" | "bad"; text: string }) => (x.level === "ok" ? ok : x.level === "warn" ? warn : bad)(x.text)
+  const stray = strayHomeBaton({ cwd: process.cwd(), home: homedir(), configDir: configDir() })
+  if (stray) show(stray)
+  console.log(c.bold("\nMemory"))
+  show(memoryCheck(freemem(), totalmem(), loaded.config.resources.min_free_gib))
   console.log(c.bold("\nDaemon"))
   const sock = discoverSocket(root)
   if (daemonListening(sock, root)) {
@@ -845,6 +851,27 @@ async function cmdWeb(args: Args) {
     cl.close()
     return console.log("web view stopped")
   }
+  if (args.flags.devices) {
+    const { devices, legacy } = await cl.call("remote.devices", {})
+    cl.close()
+    if (!devices.length) console.log(c.dim("no paired devices (scan the QR code from baton web to pair one)"))
+    for (const d of devices)
+      console.log(
+        `  ${c.dim(d.id)}  ${d.name.padEnd(24)} ${c.dim(`last seen ${new Date(d.lastSeen).toLocaleString()} · paired ${new Date(d.createdAt).toLocaleDateString()}`)}`,
+      )
+    console.log(c.dim(legacy ? "\n  legacy link: active (baton web --revoke legacy turns it off)" : "\n  legacy link: revoked"))
+    return console.log(c.dim("  baton web --revoke <id|legacy|all> signs a device out"))
+  }
+  if (typeof args.flags.revoke === "string" || args.flags.revoke === true) {
+    const what = typeof args.flags.revoke === "string" ? args.flags.revoke : ""
+    if (!what) {
+      cl.close()
+      throw new Error("baton web --revoke <device id|legacy|all>")
+    }
+    const r = await cl.call("remote.revoke", what === "all" ? { all: true } : what === "legacy" ? { legacy: true } : { deviceId: what })
+    cl.close()
+    return console.log(r.ok ? `signed out (${r.revoked})` : `nothing to revoke for "${what}" (baton web --devices lists them)`)
+  }
   const r = await cl.call("remote.start", {
     lan: args.flags.lan ? true : undefined,
     port: typeof args.flags.port === "string" ? Number(args.flags.port) : undefined,
@@ -856,13 +883,59 @@ async function cmdWeb(args: Args) {
   console.log(`${c.bold("Baton web view")} ${c.dim(r.lan ? "· reachable from your network" : "· this machine only (add --lan for your phone)")}\n`)
   // always light-on-dark, whatever the terminal's colors: scanners need the contrast the right way round
   for (const l of r.qr) console.log(`  \x1b[97;40m${l}\x1b[0m`)
-  console.log(`\n  ${c.cyan(r.openUrl)}`)
-  for (const u of r.lanUrls.slice(1)) console.log(`  ${c.dim(u)}`)
+  const mins = Math.max(1, Math.round((r.pairExpiresAt - Date.now()) / 60_000))
+  console.log(`\n  ${c.cyan(r.pairUrl)}`)
+  console.log(`  ${c.dim(`scan it to pair this phone · code ${r.pairCode} · works once, for ${mins} minutes`)}`)
   console.log(
     c.dim(`
-  The link carries an access token — treat it like a password (\`baton web --rotate\` makes a new one).
+  Each paired device gets its own key: \`baton web --devices\` lists them, \`--revoke <id|all>\` signs one out.
+  Older shared links keep working until \`baton web --revoke legacy\` (or \`--rotate\` for a new one).
   It keeps running in the daemon; \`baton web --stop\` turns it off.${r.lan && !r.tls && !r.publicUrl ? "\n  Plain HTTP on your network: use it on networks you trust, or add --https (self-signed) or --tailscale." : ""}${r.fingerprint ? `\n  HTTPS with Baton's own certificate: your browser asks to trust it once. SHA-256 fingerprint:\n  ${r.fingerprint}` : ""}${r.publicUrl ? "\n  Published on your tailnet with a real certificate: reachable wherever you're signed in to Tailscale." : ""}`),
   )
+}
+
+/** `baton gc`: worktrees (and base pins) of ended runs that hold nothing unmerged. */
+async function cmdGc(args: Args) {
+  const root = findProjectRoot(process.cwd())
+  const ws = loadConfig({ projectRoot: root }).config.workspace
+  const dryRun = !!args.flags["dry-run"]
+  // the running daemon's own worktrees are never touched
+  // (and neither are the worktrees its agents adopted from a resumed run, asked again before each removal)
+  const activeRuns: string[] = []
+  let inUse: (() => Promise<{ paths: string[]; branches: string[] }>) | undefined
+  let cl: Awaited<ReturnType<typeof connect>> | undefined
+  if (daemonListening(discoverSocket(root), root)) {
+    cl = await connect({ cwd: root, autostart: false, clientName: "cli" }).catch(() => undefined)
+    if (!cl) throw new Error("a daemon seems to be running but doesn't answer: run `baton stop` first, or try again")
+    const client = cl
+    activeRuns.push(client.runId)
+    inUse = () => client.call("workspaces.inUse", {})
+  }
+  try {
+    await runGc(root, ws, dryRun, activeRuns, inUse)
+  } finally {
+    cl?.close()
+  }
+}
+
+async function runGc(
+  root: string,
+  ws: ReturnType<typeof loadConfig>["config"]["workspace"],
+  dryRun: boolean,
+  activeRuns: string[],
+  inUse: (() => Promise<{ paths: string[]; branches: string[] }>) | undefined,
+) {
+  const items = await gcWorktrees(root, { activeRuns, inUse, worktreeDir: worktreeRoot(root, ws), exclude: [...ws.link, ...ws.copy], dryRun: true })
+  if (!items.length) return console.log(c.dim("nothing to clean: no Baton worktrees or pins left over"))
+  const show = (it: (typeof items)[number], verb: string) =>
+    console.log(`  ${verb} ${it.path ?? it.pin}${it.branch ? c.dim(` (${it.branch})`) : ""} ${c.dim(`— ${it.reason}`)}`)
+  for (const it of items) show(it, it.action === "remove" ? c.yellow(dryRun ? "would remove" : "remove") : c.dim("keep"))
+  const doomed = items.filter((i) => i.action === "remove").length
+  if (dryRun || !doomed) return console.log(c.dim(doomed ? `\n${doomed} to remove: run \`baton gc\` without --dry-run` : "\nnothing to remove"))
+  const done = await gcWorktrees(root, { activeRuns, inUse, worktreeDir: worktreeRoot(root, ws), exclude: [...ws.link, ...ws.copy] })
+  const removed = done.filter((i) => i.action === "remove").length
+  for (const it of done.filter((i) => i.action === "keep" && i.reason.startsWith("git worktree remove failed"))) show(it, c.red("failed"))
+  console.log(`  ${c.green("✓")} removed ${removed}`)
 }
 
 async function cmdHistory() {
@@ -906,7 +979,8 @@ ${b("Commands")}
   baton run "<task>"    headless run (--json)              baton history         past runs (resume: ctrl+r)
   baton init            re-run project setup               baton export <run>    run as Markdown / --format html
   baton ps | stop       daemon status / stop everything    baton trust           allow project commands
-  baton web [--lan]     follow & approve from your phone (QR code)
+  baton gc [--dry-run]  remove worktrees of ended runs that hold nothing unmerged
+  baton web [--lan]     follow & approve from your phone (QR code to pair · --devices · --revoke <id|all>)
   baton mcp             Baton as an MCP server: let Claude Desktop / Cursor / any agent run your team
   baton a2a [--stop]    serve this team as an A2A agent (other agents send it tasks)
   baton login [agent]   sign in to an agent with its own login (Claude Code, Codex, OpenCode, …)
@@ -954,6 +1028,7 @@ const COMMANDS = [
   "history",
   "resume",
   "compact",
+  "gc",
   "export",
   "web",
   "mcp",
@@ -1022,6 +1097,8 @@ async function main() {
       return cmdHistory()
     case "resume":
       return cmdStart({ _: sub._.slice(1), flags: { ...sub.flags, resume: sub._[0] ?? "last" } })
+    case "gc":
+      return cmdGc(sub)
     case "compact":
       return compactLog(findProjectRoot(process.cwd()), { force: true })
     case "web":

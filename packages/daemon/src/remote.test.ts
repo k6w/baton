@@ -1,10 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { mkdtempSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { stateDir } from "@batonsh/kernel"
 import { BatonClient } from "@batonsh/sdk"
 import { type Daemon, startDaemon } from "./daemon.ts"
-import { approvalLinks, ensureRemote, qrLines, type RemoteServer, remoteSecrets, stopRemote } from "./remote.ts"
+import { approvalLinks, ensureRemote, qrLines, type RemoteServer, remoteDevices, remotePairing, remoteSecrets, revokeRemote, stopRemote } from "./remote.ts"
+import { DeviceStore, deviceName, deviceStore, PAIR_MAX_FAILURES } from "./remote-devices.ts"
+import { FILES_LIMIT, rankFiles, safeRelative } from "./remote-files.ts"
 import { postWebhook } from "./remote-notify.ts"
 
 let d: Daemon
@@ -31,12 +34,22 @@ afterAll(async () => {
 })
 
 const base = () => `http://127.0.0.1:${web.port}`
-const api = (path: string, body?: unknown, auth = true) =>
+const api = (path: string, body?: unknown, auth: boolean | string = true) =>
   fetch(`${base()}${path}`, {
     method: body ? "POST" : "GET",
-    headers: { ...(auth ? { Authorization: `Bearer ${token}` } : {}), "content-type": "application/json" },
+    headers: { ...(auth ? { Authorization: `Bearer ${auth === true ? token : auth}` } : {}), "content-type": "application/json" },
     body: body ? JSON.stringify(body) : undefined,
   })
+const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1"
+const pair = async (ua = IPHONE) => {
+  const { pairCode } = remotePairing(d.runtime)
+  const r = await fetch(`${base()}/api/pair`, {
+    method: "POST",
+    headers: { "user-agent": ua, "content-type": "application/json" },
+    body: JSON.stringify({ code: pairCode }),
+  })
+  return { status: r.status, code: pairCode, ...((await r.json()) as { token?: string; device?: { id: string; name: string } }) }
+}
 
 describe("web view", () => {
   test("a page on another domain rebound to this address is refused (Host check)", async () => {
@@ -61,8 +74,9 @@ describe("web view", () => {
     const w = await d.runtime.spawn({ adapter: "mock", name: "w", options: { speed: 0 } })
     const r = (await (await api("/api/submit", { text: "@w hello" })).json()) as { routedTo: string[] }
     expect(r.routedTo).toEqual(["w"])
-    expect(((await (await api("/api/autonomy", { mode: "auto" })).json()) as { mode: string }).mode).toBe("auto")
-    expect(d.runtime.state.autonomy).toBe("auto")
+    // a stricter mode is always fine from the web view (looser ones: see the allowlist test)
+    expect(((await (await api("/api/autonomy", { mode: "ask" })).json()) as { mode: string }).mode).toBe("ask")
+    expect(d.runtime.state.autonomy).toBe("ask")
     await api("/api/autonomy", { mode: "normal" })
     d.runtime.emit(
       {
@@ -83,6 +97,8 @@ describe("web view", () => {
     const item = v.attention.find((a) => a.requestId === "rq1")
     expect(item?.kind).toBe("approval")
     expect(item?.options?.length).toBe(2)
+    // merging from the web view needs an explicit confirm
+    expect((await api("/api/merge", { agentId: w.agentId })).status).toBe(400)
     expect(((await (await api("/api/respond", { agentId: w.agentId, requestId: "rq1", decision: "deny" })).json()) as { ok: boolean }).ok).toBe(true)
     expect(d.runtime.state.approvals.has("rq1")).toBe(false)
   })
@@ -243,6 +259,42 @@ describe("web view", () => {
     }
   })
 
+  test("/api/digest: what happened since a moment, redacted; needs auth and a since", async () => {
+    const secret = ["sk-ant-", "api03-", "Qa1Ws2Ed3Rf4Tg5Yh6Uj7Ik8Ol9Pz0Xc"].join("")
+    const since = Date.now() - 1
+    d.runtime.emit({
+      type: "bus.message",
+      data: {
+        messageId: "m-dg",
+        from: "worker-x",
+        to: "lead",
+        kind: "result",
+        body: `result failed
+token ${secret} rejected`,
+        delivery: "queue",
+        priority: "normal",
+      },
+    })
+    expect((await api(`/api/digest?since=${since}`, undefined, false)).status).toBe(401)
+    expect((await api("/api/digest")).status).toBe(400)
+    const r = await api(`/api/digest?since=${since}`)
+    expect(r.status).toBe(200)
+    const body = (await r.json()) as { digest: { failed: { detail?: string }[]; empty: boolean; headline: string }; text: string }
+    expect(body.digest.empty).toBe(false)
+    expect(body.digest.failed.length).toBeGreaterThan(0)
+    const all = JSON.stringify(body)
+    expect(all).not.toContain(secret)
+    expect(all).toContain("[REDACTED]")
+    expect(typeof body.text).toBe("string")
+  })
+
+  test("the view carries the forecast: spend rate, projection and per-agent ETAs", async () => {
+    const v = (await (await api("/api/view")).json()) as { forecast: { spendPerHour: number; projectedUsd: number }; agents: { eta?: unknown }[] }
+    expect(typeof v.forecast.spendPerHour).toBe("number")
+    expect(typeof v.forecast.projectedUsd).toBe("number")
+    expect(Array.isArray(v.agents)).toBe(true)
+  })
+
   test("the stream pushes a view right away", async () => {
     const ac = new AbortController()
     const res = await fetch(`${base()}/api/stream`, { headers: { Authorization: `Bearer ${token}` }, signal: ac.signal })
@@ -283,5 +335,193 @@ describe("web view", () => {
     expect(ensureRemote(d.runtime, { tls: true }).fingerprint).toBe(s.fingerprint)
     stopRemote(d.runtime)
     web = ensureRemote(d.runtime)
+  })
+
+  test("pairing: a one-time code becomes a per-device token, named from the user agent", async () => {
+    const p = await pair()
+    expect(p.status).toBe(200)
+    expect(p.token?.startsWith("d_")).toBe(true)
+    expect(p.device?.name).toBe("iPhone · Safari")
+    expect((await api("/api/view", undefined, p.token)).status).toBe(200)
+    // used up
+    expect((await fetch(`${base()}/api/pair`, { method: "POST", body: JSON.stringify({ code: p.code }) })).status).toBe(403)
+    expect((await fetch(`${base()}/api/pair`, { method: "POST", body: JSON.stringify({ code: "AAAA-AAAA" }) })).status).toBe(403)
+    // GET never pairs
+    expect((await fetch(`${base()}/api/pair`)).status).toBe(405)
+    // listed, with "current" for the caller; renamed
+    const list = (await (await api("/api/devices", undefined, p.token)).json()) as { devices: { id: string }[]; legacy: boolean; current: string }
+    expect(list.current).toBe(p.device!.id)
+    expect(list.legacy).toBe(true)
+    expect(list.devices.some((x) => x.id === p.device!.id)).toBe(true)
+    const renamed = (await (await api("/api/devices/rename", { deviceId: p.device!.id, name: "Sam's phone" }, p.token)).json()) as { ok: boolean }
+    expect(renamed.ok).toBe(true)
+    expect(remoteDevices(d.runtime.projectRoot).devices.find((x) => x.id === p.device!.id)?.name).toBe("Sam's phone")
+    // only hashes on disk, owner-only like the link token
+    const dir = join(stateDir(), "remote")
+    const file = join(dir, readdirSync(dir).find((f) => f.endsWith(".devices.json"))!)
+    expect((await Bun.file(file).text()).includes(p.token!)).toBe(false)
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o077).toBe(0)
+  })
+
+  test("pairing codes expire after 10 minutes", () => {
+    let t = 1_000_000
+    const store = new DeviceStore(`${d.runtime.projectRoot}-clock`, () => t)
+    const { code, expiresAt } = store.newCode()
+    expect(expiresAt - t).toBe(10 * 60_000)
+    t += 10 * 60_000 + 1
+    expect(store.pair(code, "x")).toBeUndefined()
+    // typed by hand: case and the dash don't matter
+    const c2 = store.newCode().code
+    expect(store.pair(c2.toLowerCase().replace("-", ""), "x")?.token).toBeDefined()
+  })
+
+  test("wrong pairing codes are limited per address: one device can't lock out the others", () => {
+    let t = 1_000_000
+    const store = new DeviceStore(`${d.runtime.projectRoot}-limit`, () => t)
+    const { code } = store.newCode()
+    for (let i = 0; i < PAIR_MAX_FAILURES + 5; i++) expect(store.pair("AAAA-AAAA", "x", "10.0.0.66")).toBeUndefined()
+    // the noisy address is turned away, even with the right code…
+    expect(store.pairBlocked("10.0.0.66")).toBe(true)
+    expect(store.pair(code, "x", "10.0.0.66")).toBeUndefined()
+    // …while the code still works for the phone that scanned it
+    expect(store.pairBlocked("10.0.0.7")).toBe(false)
+    expect(store.pair(code, "x", "10.0.0.7")?.token).toBeDefined()
+    // the limit lifts after the window
+    t += 10 * 60_000 + 1
+    expect(store.pairBlocked("10.0.0.66")).toBe(false)
+    expect(store.pair(store.newCode().code, "x", "10.0.0.66")?.token).toBeDefined()
+  })
+
+  test("/api/pair answers 429 once an address has sent too many wrong codes", async () => {
+    // earlier tests sent wrong codes from here too: start from a clean count
+    const failures = (deviceStore(d.runtime.projectRoot) as unknown as { failures: Map<string, unknown> }).failures
+    failures.clear()
+    for (let i = 0; i < PAIR_MAX_FAILURES; i++)
+      expect((await fetch(`${base()}/api/pair`, { method: "POST", body: JSON.stringify({ code: "AAAA-AAAA" }) })).status).toBe(403)
+    expect((await fetch(`${base()}/api/pair`, { method: "POST", body: JSON.stringify({ code: "AAAA-AAAA" }) })).status).toBe(429)
+    // the open code was not dropped for everyone; lift this address's block for the tests that follow
+    failures.clear()
+    expect((await pair()).status).toBe(200)
+  })
+
+  test("revoking one device, the legacy link, or everything; open streams end too", async () => {
+    const a = await pair()
+    const b = await pair("Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP1A) AppleWebKit/537.36 Chrome/126 Mobile Safari/537.36")
+    expect(b.device?.name).toBe("Pixel 8 · Chrome")
+    const res = await fetch(`${base()}/api/stream`, { headers: { Authorization: `Bearer ${a.token}` } })
+    const reader = res.body!.getReader()
+    await reader.read()
+    const r = (await (await api("/api/devices/revoke", { deviceId: a.device!.id }, b.token)).json()) as { ok: boolean }
+    expect(r.ok).toBe(true)
+    // the revoked device's stream closes
+    for (;;) if ((await reader.read()).done) break
+    expect((await api("/api/view", undefined, a.token)).status).toBe(401)
+    expect((await api("/api/view", undefined, b.token)).status).toBe(200)
+    // the legacy link is revocable on its own
+    revokeRemote(d.runtime.projectRoot, { legacy: true })
+    expect((await api("/api/view")).status).toBe(401)
+    expect(remoteDevices(d.runtime.projectRoot).legacy).toBe(false)
+    expect((await api("/api/view", undefined, b.token)).status).toBe(200)
+    // everything
+    expect(revokeRemote(d.runtime.projectRoot, { all: true }).revoked).toBeGreaterThan(0)
+    expect((await api("/api/view", undefined, b.token)).status).toBe(401)
+    expect(remoteDevices(d.runtime.projectRoot).devices).toEqual([])
+    // rotating brings back a (new) legacy link
+    stopRemote(d.runtime)
+    web = ensureRemote(d.runtime, { rotate: true })
+    token = remoteSecrets(d.runtime.projectRoot).token
+    expect(web.openUrl).toBe(`http://127.0.0.1:${web.port}/#t=${token}`)
+    expect((await api("/api/view")).status).toBe(200)
+  })
+
+  test("allowlist: risky slash commands and looser autonomy are refused from a phone", async () => {
+    const p = await pair()
+    const submit = async (text: string) => {
+      const r = await api("/api/submit", { text }, p.token)
+      return { status: r.status, body: (await r.json()) as { error?: string; output?: string } }
+    }
+    for (const cmd of [
+      "/yolo",
+      "/features roles on",
+      "/spawn mock",
+      "/spawn mock 3",
+      "/mode solo",
+      "/model w x",
+      "/pr confirm",
+      "/autonomy yolo",
+      "/autonomy auto",
+      "/team x",
+    ]) {
+      const r = await submit(cmd)
+      expect(r.status).toBe(403)
+      expect(r.body.error).toContain("isn't allowed from a phone")
+      expect(r.body.error).toContain("[remote] commands")
+    }
+    expect(d.runtime.state.autonomy).toBe("normal")
+    expect((await submit("/label w phone")).status).toBe(200)
+    expect((await submit("/autonomy ask")).status).toBe(200)
+    expect((await api("/api/autonomy", { mode: "yolo" }, p.token)).status).toBe(403)
+    expect((await api("/api/autonomy", { mode: "auto" }, p.token)).status).toBe(403)
+    expect((await api("/api/autonomy", { mode: "normal" }, p.token)).status).toBe(200)
+    // plain tasks and @messages pass
+    expect((await submit("@w hi")).status).toBe(200)
+    // the user can allow more
+    const saved = d.runtime.config.remote.commands
+    d.runtime.config.remote.commands = [...saved, "yolo", "spawn:any"]
+    try {
+      expect((await api("/api/autonomy", { mode: "yolo" }, p.token)).status).toBe(200)
+      expect(d.runtime.state.autonomy).toBe("yolo")
+      await api("/api/autonomy", { mode: "normal" }, p.token)
+      expect((await submit("/spawn mock")).status).toBe(200)
+    } finally {
+      d.runtime.config.remote.commands = saved
+    }
+  })
+
+  test("device names from user agents", () => {
+    expect(deviceName("Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/120 Mobile/15E148 Safari/604.1")).toBe(
+      "iPad · Chrome",
+    )
+    expect(deviceName("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126 Safari/537.36 Edg/126")).toBe("Windows · Edge")
+    expect(deviceName(undefined)).toBe("Browser")
+  })
+})
+
+describe("files for @path completion", () => {
+  test("safeRelative keeps only paths inside the project", () => {
+    expect(safeRelative(["src/a.ts", "../secret", "a/../../b", "/etc/passwd", "C:/x", "c:\\y", "", "docs\\b.md"])).toEqual(["src/a.ts", "docs/b.md"])
+  })
+
+  test("rankFiles: fuzzy, best first, capped, with matched positions", () => {
+    const files = ["packages/daemon/src/app.ts", "src/app.tsx", "README.md", ...Array.from({ length: 100 }, (_, i) => `gen/file-${i}.ts`)]
+    const r = rankFiles(files, "src/ap")
+    expect(r[0]?.path).toBe("src/app.tsx")
+    expect(r[0]?.hits).toEqual([0, 1, 2, 3, 4, 5])
+    expect(rankFiles(files, "zzz")).toEqual([])
+    expect(rankFiles(files, "").length).toBe(FILES_LIMIT)
+    expect(rankFiles(files, "@READ")[0]?.path).toBe("README.md")
+  })
+
+  test("GET /api/files lists git ls-files matches, never ignored files, and needs the key", async () => {
+    const root = d.runtime.projectRoot
+    Bun.spawnSync(["git", "init", "-q"], { cwd: root })
+    mkdirSync(join(root, "src"), { recursive: true })
+    writeFileSync(join(root, "src", "app.ts"), "export {}\n")
+    writeFileSync(join(root, "notes.md"), "hi\n")
+    writeFileSync(join(root, ".env"), "TOKEN=secret\n")
+    writeFileSync(join(root, ".gitignore"), ".env\n*.sock\n.baton/\n")
+    expect((await api("/api/files?q=app", undefined, false)).status).toBe(401)
+    expect((await api("/api/files?q=app", undefined, "wrong")).status).toBe(401)
+    const r = await api("/api/files?q=app")
+    expect(r.status).toBe(200)
+    const j = (await r.json()) as { files: { path: string; hits: number[] }[] }
+    expect(j.files[0]?.path).toBe("src/app.ts")
+    const all = (await (await api("/api/files?q=")).json()) as { files: { path: string }[] }
+    const paths = all.files.map((f) => f.path)
+    expect(paths).toContain("notes.md")
+    expect(paths).not.toContain(".env")
+    expect(paths.every((p) => !p.startsWith("/") && !p.includes(".."))).toBe(true)
+    // read-only: no other method
+    expect((await api("/api/files", { q: "x" })).status).toBe(404)
   })
 })

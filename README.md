@@ -114,18 +114,27 @@ The full tour: [how Baton works](docs/concepts.md) and [workspaces & reviews](do
   <img src="docs/assets/screenshot.png" alt="The Baton terminal app: the lead's conversation, worker panes with live tool calls, and the inbox" width="100%">
 </p>
 
-- **Inbox** (<kbd>ctrl</kbd>+<kbd>a</kbd>): approvals, plans to confirm, stuck agents and conflicts in
-  one list. <kbd>ctrl</kbd>+<kbd>y</kbd> approves the oldest.
+- **Inbox** (<kbd>ctrl</kbd>+<kbd>a</kbd>): approvals, questions, plans to confirm, stuck agents and
+  conflicts in one list. <kbd>ctrl</kbd>+<kbd>y</kbd> approves the oldest.
+- **Questions:** when a decision is yours, an agent asks a multiple-choice question instead of guessing
+  (Claude Code's `AskUserQuestion`, the Baton agent's `ask_user`). Answer it in the terminal, the browser
+  or on your phone.
 - **Approvals show the full command**, not a shortened title, so you know exactly what you allow.
 - **Steering:** talk to the lead, or to any agent with `@name`. A message to a busy agent is marked
-  queued, or steering when it goes into the current turn, and the lead stops waiting on workers to
-  answer you. The same markers show in the terminal, the browser and on the phone.
+  queued, or steering when it goes into the current turn (<kbd>alt</kbd>+<kbd>enter</kbd> forces
+  steering), and the lead stops waiting on workers to answer you. The same markers show in the terminal, the browser and on the phone.
 - **One autonomy dial** for every agent, live (<kbd>shift</kbd>+<kbd>tab</kbd>): `normal` (each
   agent's defaults), `ask` (everything waits for you), `auto` (anything inside the project) and `yolo`
   (no prompts, no sandbox). Your deny rules hold in every mode.
-- **Web and phone:** `baton web --lan` prints a QR code. Follow the run, approve, steer and send tasks
-  from a browser or phone, with one-tap approve and deny from ntfy or Slack notifications.
-- **Changes** (<kbd>ctrl</kbd>+<kbd>d</kbd>): every agent's diff, to merge or review by hand.
+- **Web and phone:** `baton web --lan` prints a QR code that pairs your phone (one-time code, a key per
+  device, sign out any time). Follow the run, approve, answer, steer and send tasks from a browser or
+  phone; a phone may only run the slash commands you allow.
+- **Composer:** saved history with <kbd>ctrl</kbd>+<kbd>r</kbd> search, fuzzy `@file` mentions, your
+  `$EDITOR`, paste chips and images, vim keys, `!!command` for a quick shell command.
+- **Transcripts:** syntax-highlighted code and diffs, tool calls folded to one line, todo lists, a
+  context gauge, and a verbose view (<kbd>ctrl</kbd>+<kbd>o</kbd>).
+- **Changes** (<kbd>ctrl</kbd>+<kbd>d</kbd>): every agent's diff, to merge or review by hand, down to
+  accepting or rejecting single hunks.
 - **Costs** (<kbd>ctrl</kbd>+<kbd>e</kbd>): spend per agent, against your budget.
 
 ### Quality
@@ -136,11 +145,26 @@ The full tour: [how Baton works](docs/concepts.md) and [workspaces & reviews](do
   visual-qa, or your own in `.baton/roles/*.md`. Each sets instructions, an access level (read-only
   roles can't edit, even in `yolo`), a model size and a "done when" check. `/spawn tester` starts one.
 - **Skills:** `.baton/skills/<name>/SKILL.md` (or `.claude/skills`), loaded on demand by any agent, not
-  only Claude. Three ship built in for UI work: `design-taste`, `visual-qa` (screenshots at four widths,
-  reviewed) and `ui-evidence`.
+  only Claude. Fourteen ship built in: `debugging`, `test-driven`, `code-review`, `lean-code`, `planning`,
+  `shipping`, `prototyping`, `writing-skills`, `security-audit`, and for UI work `design-taste`, `motion`,
+  `ui-testing`, `visual-qa` and `ui-evidence`. Roles start with the ones that fit, and the lead gets
+  suggestions for the rest.
+- **Done means done:** plan tasks carry `done_when` conditions, boundaries and evidence. UI workers
+  must show screenshots that exist, and a summary that claims passing tests against a failed check is
+  flagged.
 - **Team notes** (opt-in): facts agents learn go into `.baton/notes.md`, and new workers start with them.
 - **Track record:** Baton learns which agent does what well in your project (`/scores`), and the lead
   uses it to pick.
+
+### Running a team
+
+- **Review loops:** a reviewer checks the work and sends notes back until it approves.
+- **Polls:** `/ask-all` asks every worker the same question and shows the answers side by side.
+- **Templates, schedules and forecasts:** save a team with `/team save`, run commands on a schedule
+  (`/schedule`, `/after`), and see ETAs, the spend rate and a projected total.
+- **Reports:** `baton export <run> --format html` writes one shareable page with a timeline per agent.
+
+More in [running a team](docs/orchestration.md).
 
 Each feature has its own switch: `baton features notes on`, or `/settings` → Team features. More in
 [roles, skills & notes](docs/roles.md).
@@ -155,8 +179,11 @@ Each feature has its own switch: `baton features notes on`, or `/settings` → T
   repository need `baton trust` first.
 - **Redaction:** secrets are masked in notifications and exports. `baton export --no-redact` keeps them
   when you need the raw run.
-- **History:** every run is saved. `baton --continue` (or <kbd>ctrl</kbd>+<kbd>r</kbd>) resumes it,
-  `baton replay` plays it back and `baton export` writes Markdown or HTML.
+- **Memory:** idle workers sleep after two minutes (session closed, worktree kept) and wake on the next
+  message, and no new worker starts while free RAM is low (`[resources]`).
+- **History:** every run is saved. `baton --continue` (or History, <kbd>ctrl</kbd>+<kbd>r</kbd>) resumes
+  it, with search, names and pins. `baton replay` plays it back, `baton export` writes Markdown or HTML,
+  and `baton gc` removes worktrees that ended runs left with nothing unmerged.
 
 ### Beyond the terminal
 
@@ -173,7 +200,8 @@ Each feature has its own switch: `baton features notes on`, or `/settings` → T
 | **Claude Code** | Agent SDK, with your Claude Code login or API key |
 | **Codex** | `codex app-server`, with your ChatGPT login or API key |
 | **OpenCode** | `opencode serve` |
-| **Gemini, Cursor, Copilot, Goose, Kiro, Qwen, Cline, Kimi, Droid and others** | [Agent Client Protocol](https://agentclientprotocol.com) |
+| **Gemini, Cursor, Copilot, Goose, Kiro, Qwen, Cline, Kimi, Droid, Grok and others** | [Agent Client Protocol](https://agentclientprotocol.com) |
+| **Pi** | its RPC mode |
 | **Aider, Crush and any other CLI** | a terminal session (PTY) |
 | **Remote agents** | [A2A](https://a2a-protocol.org) |
 | **Baton's own agent** | built in, for any model provider, local models included |
@@ -202,8 +230,8 @@ about 50 themes (<kbd>ctrl</kbd>+<kbd>t</kbd>) and five layouts (<kbd>ctrl</kbd>
 
 | Start here | Guides | Reference |
 |---|---|---|
-| [Quickstart](docs/quickstart.md) | [Roles, skills & notes](docs/roles.md) | [Configuration](docs/configuration.md) |
-| [How Baton works](docs/concepts.md) | [Workspaces & reviews](docs/workspaces.md) | [Command line](docs/cli.md) |
+| [Quickstart](docs/quickstart.md) | [The terminal app](docs/tui.md) · [Running a team](docs/orchestration.md) | [Configuration](docs/configuration.md) |
+| [How Baton works](docs/concepts.md) | [Roles, skills & notes](docs/roles.md) · [Workspaces & reviews](docs/workspaces.md) | [Command line](docs/cli.md) |
 | [Troubleshooting & FAQ](docs/troubleshooting.md) | [Agents & providers](docs/agents.md) | [Keybindings](docs/keybindings.md) |
 | | [Phone & web](docs/remote.md) · [Teams & GitHub](docs/integrations.md) | [Themes & styles](docs/themes.md) |
 | | [The Baton agent](docs/native-agent.md) · [A2A](docs/a2a.md) | [SDK & protocol](docs/sdk.md) · [Changelog](CHANGELOG.md) |

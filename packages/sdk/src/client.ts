@@ -51,6 +51,9 @@ export class BatonClient {
   private early: { subscriptionId: string; event: BatonEvent }[] = []
   /** events.subscribe calls awaiting their response (only then can events race ahead). */
   private subscribing = 0
+  /** Subscriptions whose paced replay has caught up, and who waits for that. */
+  private replayed = new Set<string>()
+  private replayWaiters = new Map<string, () => void>()
   private closeAfterFlush = false
   closed = false
   projectRoot = ""
@@ -66,6 +69,12 @@ export class BatonClient {
       if (h) h(p.event)
       // raced ahead of events.subscribe's response; anything else is for a closed subscription
       else if (this.subscribing > 0 && this.early.length < 100_000) this.early.push(p)
+    })
+    this.peer.onNotification("events.replayed", (p: { subscriptionId: string }) => {
+      const waiter = this.replayWaiters.get(p.subscriptionId)
+      if (waiter) waiter()
+      // raced ahead of events.subscribe's response (later ones, after a resync, need nothing)
+      else if (this.subscribing > 0) this.replayed.add(p.subscriptionId)
     })
     this.peer.onNotification("daemon.closing", (p: { reason: string }) => this.handleClose(p.reason))
   }
@@ -169,8 +178,9 @@ export class BatonClient {
   async subscribe(handler: (e: BatonEvent) => void, opts: { fromSeq?: number; types?: string[]; agentId?: string } = {}): Promise<() => Promise<void>> {
     this.subscribing++
     let subscriptionId: string
+    let replay: boolean | undefined
     try {
-      ;({ subscriptionId } = await this.call("events.subscribe", opts))
+      ;({ subscriptionId, replay } = await this.call("events.subscribe", opts))
     } finally {
       this.subscribing--
     }
@@ -178,6 +188,19 @@ export class BatonClient {
     const mine = this.early.filter((p) => p.subscriptionId === subscriptionId)
     this.early = this.early.filter((p) => p.subscriptionId !== subscriptionId)
     for (const p of mine) handler(p.event)
+    // the daemon sends the backlog in paced pages after the response: resolve once it's all here
+    if (replay && !this.replayed.has(subscriptionId) && !this.closed) {
+      await new Promise<void>((resolve) => {
+        const off = this.onClose(() => done())
+        const done = () => {
+          off()
+          this.replayWaiters.delete(subscriptionId)
+          resolve()
+        }
+        this.replayWaiters.set(subscriptionId, done)
+      })
+    }
+    this.replayed.delete(subscriptionId)
     return async () => {
       this.eventHandlers.delete(subscriptionId)
       if (!this.closed) await this.call("events.unsubscribe", { subscriptionId }).catch(() => {})
@@ -218,8 +241,10 @@ export class BatonClient {
   }
 
   // ── convenience wrappers ──
-  submit(text: string) {
-    return this.call("input.submit", { text })
+  /** `delivery`: for a busy target, `steer` into its turn or `queue` until it ends (`auto`, the default: steer when it can). */
+  /** `plain`: send it as a message to the lead even if it starts with `/`, `!` or `@` (pasted content). */
+  submit(text: string, delivery?: "auto" | "steer" | "queue", opts: { plain?: boolean } = {}) {
+    return this.call("input.submit", { text, ...(delivery && delivery !== "auto" ? { delivery } : {}), ...(opts.plain ? { plain: true } : {}) })
   }
   /** Withdraw a queued message before the agent gets it. */
   cancelInput(inputId: string) {
@@ -243,6 +268,10 @@ export class BatonClient {
   }
   respond(agentId: string, requestId: string, optionId: string | null) {
     return this.call("permission.respond", { agentId, requestId, optionId })
+  }
+  /** Answer an agent's question (question text → label(s) or own text); `null` declines it. */
+  answerQuestion(agentId: string, requestId: string, answers: Record<string, string> | null) {
+    return this.call("question.answer", { agentId, requestId, answers })
   }
   send(to: string, body: string, opts: { from?: string; delivery?: "queue" | "steer" | "interrupt" } = {}) {
     return this.call("bus.send", { to, body, ...opts })

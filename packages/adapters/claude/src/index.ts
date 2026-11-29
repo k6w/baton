@@ -14,14 +14,18 @@ import {
   query,
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk"
-import type { AgentAdapter, AgentEvent, AgentSession, DetectResult, PermissionOptionKind, PromptInput, SessionConfig } from "@batonsh/protocol"
+import type { AgentAdapter, AgentEvent, AgentSession, DetectResult, ModelDetail, PermissionOptionKind, PromptInput, SessionConfig } from "@batonsh/protocol"
 import { AsyncQueue, DEFAULT_PERMISSION_OPTIONS, deferred, defineAdapter, newId, parseVersion, runCapture } from "@batonsh/protocol"
+import { cachedModels, FALLBACK_MODELS, probeModels, readModels } from "./models.ts"
 import { baseOptions, buildEnv, permissionModeFor, resolveBinary } from "./options.ts"
+import { ASK_TOOL, askUser, cancelQuestions, type QuestionHost } from "./questions.ts"
 import { carrySession, claudeConfigDir, SESSION_NOT_FOUND } from "./session.ts"
 import { treeSpawner } from "./spawn.ts"
 import { ClaudeTranslator } from "./translator.ts"
 
+export { cachedModels, FALLBACK_MODELS, probeModels, readModels, resetModelCache, toDetails } from "./models.ts"
 export { baseOptions, buildEnv, permissionModeFor } from "./options.ts"
+export { askUser, cleanAnswers, parseQuestions } from "./questions.ts"
 export { ClaudeTranslator } from "./translator.ts"
 
 const PROTOCOLS = ["agent-sdk", "stream-json"]
@@ -164,6 +168,10 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
   const allowAlways = new Set<string>()
   const denyAlways = new Set<string>()
   const pendingPerms = new Map<string, ReturnType<typeof deferred<string | null>>>()
+  const questions: QuestionHost = { emit: (events) => emit(events), pending: new Map() }
+  const settle = () => {
+    if (tr.status === "awaiting_approval" && pendingPerms.size === 0 && questions.pending.size === 0) emit(tr.setStatus(tr.busy ? "busy" : "ready"))
+  }
   let closing = false
   /** Set once start() has returned the session; before that a dead CLI makes start() throw. */
   let started = false
@@ -173,6 +181,14 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
   let interruptTimer: ReturnType<typeof setTimeout> | undefined
 
   const canUseTool: CanUseTool = async (toolName, toolInput, opts): Promise<PermissionResult> => {
+    // questions are the user's to answer, whatever the autonomy level or "always" rules say
+    if (toolName === ASK_TOOL) {
+      emit(tr.setStatus("awaiting_approval"))
+      const r = await askUser(questions, toolInput, opts.toolUseID, opts.signal)
+      settle()
+      if (r.behavior === "allow") emit(tr.toolStarted(opts.toolUseID))
+      return r
+    }
     if (denyAlways.has(toolName)) return { behavior: "deny", message: DENY_MESSAGE }
     if (allowAlways.has(toolName)) {
       emit(tr.toolStarted(opts.toolUseID))
@@ -196,7 +212,7 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
         data: { requestId, optionId: kind ? optionId : null, kind, by: kind ? "user" : "cancelled" },
       },
     ])
-    if (tr.status === "awaiting_approval" && pendingPerms.size === 0) emit(tr.setStatus(tr.busy ? "busy" : "ready"))
+    settle()
     switch (kind) {
       case "allow_once":
         emit(tr.toolStarted(opts.toolUseID))
@@ -294,6 +310,7 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
       if (interruptTimer) clearTimeout(interruptTimer)
       interruptTimer = undefined
       for (const d of pendingPerms.values()) d.resolve(null)
+      cancelQuestions(questions)
       snapshots.clear()
       // A failed start() throws instead of reporting the exit as events.
       if (started) {
@@ -335,6 +352,7 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
       if (!tr.busy || dead) return
       tr.markInterrupting()
       for (const d of pendingPerms.values()) d.resolve(null)
+      cancelQuestions(questions)
       try {
         await q.interrupt()
       } catch (e) {
@@ -348,6 +366,9 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
     },
     async respondPermission(requestId, optionId) {
       pendingPerms.get(requestId)?.resolve(optionId)
+    },
+    async answerQuestion(requestId, answers) {
+      questions.pending.get(requestId)?.resolve(answers)
     },
     async setModel(model) {
       ensureOpen()
@@ -366,6 +387,7 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
       closing = true
       if (interruptTimer) clearTimeout(interruptTimer)
       for (const d of pendingPerms.values()) d.resolve(null)
+      cancelQuestions(questions)
       // Graceful: end the input stream and let the CLI finish; abort only if it lingers.
       input.close()
       const done = await withTimeout(
@@ -408,11 +430,22 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
     throw new Error(`claude failed to start: ${msg}`)
   }
   started = true
+  // the live model list (and effort levels), once per session; the fallback stays until it answers
+  void readModels(q).catch(() => undefined)
   if (tr.status === "starting") emit(tr.setStatus("ready"))
   return session
 }
 
 type AdapterContextLike = Parameters<AgentAdapter["start"]>[1]
+
+/** Live from the CLI when it can say (a session's answer, else a short probe), else the built-in aliases. */
+async function modelDetails(detected?: DetectResult): Promise<ModelDetail[]> {
+  const hit = cachedModels()
+  if (hit) return hit
+  const binary = detected?.installed === false ? undefined : (detected?.path ?? resolveBinary())
+  const live = binary ? await probeModels(binary) : undefined
+  return live ?? FALLBACK_MODELS.map((id) => ({ id }))
+}
 
 export const claudeAdapter: AgentAdapter = defineAdapter({
   id: "claude",
@@ -430,8 +463,12 @@ export const claudeAdapter: AgentAdapter = defineAdapter({
     cost: true,
     permissions: true,
     mcp: true,
-    models: ["sonnet", "opus", "haiku"],
+    models: cachedModels()?.map((m) => m.id) ?? [...FALLBACK_MODELS],
   }),
+  async listModels(detected?: DetectResult) {
+    return (await modelDetails(detected)).map((m) => m.id)
+  },
+  modelDetails,
   start,
 })
 

@@ -1,23 +1,65 @@
 /**
  * The orchestrator pane: the lead agent's thread interleaved with agent↔agent bus traffic,
- * an approvals banner, the spinner line and the main input (with @mention / slash-command
- * completion and history).
+ * an approvals banner, the spinner line and the main input (with @mention / @file / slash-command
+ * completion, saved history with ctrl+r search, paste chips, stash, esc-esc clear with undo,
+ * the external editor, vim mode, and `!!` shell / `#` note input modes).
  */
+import { existsSync } from "node:fs"
+import { join } from "node:path"
 
 import type { FeedItem } from "@batonsh/kernel"
-import { collapseEchoes, formatCost } from "@batonsh/kernel"
-import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
+import { collapseEchoes, displayStatus, formatCost } from "@batonsh/kernel"
+import type { KeyEvent, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
+import { useRenderer } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js"
 import { agentLook, whoFn } from "../agent-style.ts"
 import { AUTONOMY_INFO, currentAutonomy } from "../autonomy.ts"
-import { type Completion, completions } from "../completion.ts"
+import { type Completion, completions, fileMentions, quoteLeadingFiles } from "../completion.ts"
 import { useUi } from "../context.ts"
-import { clip, type Line, renderFeed, type Seg, statusLine, width as sw, wrap } from "../lines.ts"
-import { directMessages, lastQueued, pendingSends, type SendView, sentLines } from "../outbox.ts"
+import { editInEditor } from "../editor.ts"
+import { expandMentions } from "../file-index.ts"
+import { highlightRuns } from "../fuzzy.ts"
+import { composerConfig, HistoryCursor, historyFor } from "../input-history.ts"
+import { clip, type Line, renderFeed, type Seg, statusLine, width as sw } from "../lines.ts"
+import { busyTargets, directMessages, lastQueued, pendingSends, type SendView, sentLines } from "../outbox.ts"
+import { PasteStore } from "../paste.ts"
 import { Frame, innerSize } from "../ui/Frame.tsx"
-import { MessageInput, setMessage } from "../ui/MessageInput.tsx"
+import { keyChar, MessageInput, setMessage } from "../ui/MessageInput.tsx"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
+import { type VimState, vimGlyph, vimKey } from "../vim.ts"
+import { emptyPaneLines, tipAt } from "./Learn.tsx"
+
+/** What the draft's first characters make it (the prompt glyph and colour follow). */
+export type InputMode = "message" | "shell" | "note" | "interrupt"
+
+export function inputMode(text: string): InputMode {
+  const t = text.trimStart()
+  if (t.startsWith("!!")) return "shell"
+  if (t.startsWith("!")) return "interrupt"
+  if (t.startsWith("#")) return "note"
+  return "message"
+}
+
+/** `#text` is a team note: the daemon's `/notes add`. */
+export function noteCommand(text: string): string | undefined {
+  const t = text.trim()
+  if (!t.startsWith("#")) return undefined
+  const body = t.slice(1).trim()
+  return body ? `/notes add ${body}` : undefined
+}
+
+/** How long the second esc has to clear the draft. */
+export const ESC_CLEAR_MS = 1000
+
+interface HistorySearch {
+  query: string
+  /** Index of the shown match in the history (-1: none yet). */
+  index: number
+  /** The draft before the search (esc puts it back). */
+  original: string
+  miss?: boolean
+}
 
 export interface OrchestratorProps {
   width: number
@@ -25,16 +67,41 @@ export interface OrchestratorProps {
   focused: boolean
   /** Selected like an agent card (tab / ↑ from the grid): z zooms, d diff, space peek; esc goes back to typing. */
   selected?: boolean
-  onSubmit: (text: string) => void
+  /** `plain`: the message starts with pasted content: never a command. */
+  onSubmit: (text: string, opts?: { plain?: boolean }) => void
   /** Swarm layout: a single prompt row instead of a full pane. */
   slim?: boolean
 }
 
+/** Shown beside the input while the message's target is working. */
+const DELIVERY_HINT = " ⏎ auto · alt+⏎ steer"
+
 export function Orchestrator(props: OrchestratorProps) {
   const ui = useUi()
+  const renderer = useRenderer()
   const [selected, setSelected] = createSignal(0)
-  const history: string[] = []
-  let historyIdx = -1
+  const cfg = () => composerConfig(ui.config.ui)
+  const root = () => ui.run.projectRoot || process.cwd()
+  const history = () => historyFor(root(), { size: cfg().historySize, scope: cfg().historyScope })
+  const cursor = new HistoryCursor(history)
+  const paste = createMemo(() => new PasteStore(root()))
+  const [search, setSearch] = createSignal<HistorySearch>()
+  const [stash, setStash] = createSignal<string>()
+  const [undo, setUndo] = createSignal<string>()
+  const [escHint, setEscHint] = createSignal(false)
+  /** The queued message ↑ / ctrl+x act on while the queue list is open (alt+↑ / alt+↓), newest = last. */
+  const [queueSel, setQueueSel] = createSignal<number>()
+  const [vim, setVim] = createSignal<VimState>({ mode: "insert" })
+  const vimOn = () => !!ui.prefs.vim
+  // the status bar ({vim}) and the hint bar follow the composer's modes
+  createEffect(() => ui.setVimMode(vimOn() ? vim().mode : undefined))
+  createEffect(() => ui.setInputMode(search() ? "history" : undefined))
+  onCleanup(() => {
+    ui.setVimMode(undefined)
+    ui.setInputMode(undefined)
+  })
+  let escAt = 0
+  let escTimer: ReturnType<typeof setTimeout> | undefined
   let inputRef: TextareaRenderable | undefined
   let scroll: ScrollBoxRenderable | undefined
   const [inputRows, setInputRows] = createSignal(1)
@@ -56,10 +123,15 @@ export function Orchestrator(props: OrchestratorProps) {
   const pending = createMemo(
     () => {
       ui.version()
-      return { approvals: ui.run.approvals.size, plan: ui.run.plan?.status, tasks: ui.run.tasks.size }
+      const q = [...ui.run.questions.values()][0]
+      const first = q ? `${ui.run.agents.get(q.agentId)?.name ?? "agent"}: ${q.questions[0]?.question ?? ""}` : ""
+      return { approvals: ui.run.approvals.size, questions: ui.run.questions.size, first, plan: ui.run.plan?.status, tasks: ui.run.tasks.size }
     },
     undefined,
-    { equals: (a, b) => !!a && !!b && a.approvals === b.approvals && a.plan === b.plan && a.tasks === b.tasks },
+    {
+      equals: (a, b) =>
+        !!a && !!b && a.approvals === b.approvals && a.questions === b.questions && a.first === b.first && a.plan === b.plan && a.tasks === b.tasks,
+    },
   )
 
   const workers = createMemo(
@@ -105,7 +177,7 @@ export function Orchestrator(props: OrchestratorProps) {
 
   const suggestions = createMemo<Completion[]>(() => {
     ui.version()
-    if (!props.focused) return []
+    if (!props.focused || search()) return []
     return completions(ui.input(), ui.run, ui.config, ui.client)
   })
 
@@ -155,6 +227,7 @@ export function Orchestrator(props: OrchestratorProps) {
     threadKey()
     const id = ui.run.orchestratorId
     const items: FeedItem[] = id ? [...collapseEchoes(ui.run.feed(id).items), ...directMessages(ui.run)] : [...directMessages(ui.run)]
+    items.push(...ui.shellRuns())
     for (const m of ui.run.bus.slice(-300)) {
       if (m.kind === "heartbeat" || m.kind === "progress") continue
       if (m.from === id || m.to === id) continue // already in the lead's own feed
@@ -173,9 +246,18 @@ export function Orchestrator(props: OrchestratorProps) {
     return pendingSends(ui.run)
   })
 
+  const queuedList = () => sent().filter((v) => v.cancellable)
+  /** The queued message ↑ / ctrl+x act on: the one picked in the open list, else the newest. */
+  const targetQueued = (): SendView | undefined => {
+    const q = queuedList()
+    const i = queueSel()
+    return i !== undefined ? q[Math.min(i, q.length - 1)] : lastQueued(sent())
+  }
+
   /** ↑ on an empty input: take the newest queued message back to edit it (it leaves the queue). */
   const editQueued = (): boolean => {
-    const v = lastQueued(sent())
+    const v = targetQueued()
+    setQueueSel(undefined)
     if (!v || !ui.client) return false
     void ui.client.cancelInput(v.input.inputId).then(
       () => applyCompletion({ replace: v.input.text, label: "", detail: "" }),
@@ -186,7 +268,8 @@ export function Orchestrator(props: OrchestratorProps) {
 
   /** ctrl+x: withdraw the newest queued message. */
   const cancelQueued = (): boolean => {
-    const v = lastQueued(sent())
+    const v = targetQueued()
+    setQueueSel(undefined)
     if (!v || !ui.client) return false
     void ui.client.cancelInput(v.input.inputId).then(
       () => ui.toast(`cancelled: ${clip(v.input.text.split("\n")[0]!, 40)}`),
@@ -217,14 +300,8 @@ export function Orchestrator(props: OrchestratorProps) {
     const mine = sent()
     const last = lastQueued(mine)
     for (const v of mine) lines.push(...sentLines(v, width, t, { last: v === last, me: ui.me }))
-    if (!o && thread().length === 0 && mine.length === 0) {
-      lines.push({ segs: [{ text: "" }] })
-      for (const l of wrap(
-        "Type a task for the orchestrator, @name to talk to an agent directly, or /spawn codex 3 to start agents. ctrl+p for everything else.",
-        width,
-      ))
-        lines.push({ segs: [{ text: l, fg: t.textMuted }] })
-    }
+    // empty lead pane: what to do, plus a rotating tip (TIPS in Learn.tsx)
+    if (thread().length === 0 && mine.length === 0) lines.push(...emptyPaneLines(ui, width, tipAt(ui.tipStart, ui.now())))
     return lines
   })
 
@@ -247,6 +324,18 @@ export function Orchestrator(props: OrchestratorProps) {
         ],
       })
     }
+    if (p.questions) {
+      const keys = " — ctrl+a to answer"
+      const what = p.questions > 1 ? `${p.questions} questions for you` : "question for you"
+      out.push({
+        segs: [
+          { text: "? ", fg: t.accent, bold: true },
+          { text: what, fg: t.accent, bold: true },
+          { text: ` · ${clip(p.first, Math.max(8, inner().width - what.length - keys.length - 6))}`, fg: t.text },
+          { text: keys, fg: t.textMuted },
+        ],
+      })
+    }
     if (p.approvals) {
       out.push({
         segs: [
@@ -257,8 +346,33 @@ export function Orchestrator(props: OrchestratorProps) {
       })
     }
     const queued = sent().filter((v) => v.marker === "queued")
-    if (queued.length) {
-      const keys = " · ↑ edit · ctrl+x cancel"
+    const open = queueSel()
+    if (queued.length && open !== undefined) {
+      // the list: alt+↑/↓ pick, ↑ edit, ctrl+x cancel, esc close
+      const pick = Math.min(open, queued.length - 1)
+      out.push({
+        segs: [
+          { text: "◌ ", fg: t.warning, bold: true },
+          { text: `${queued.length} queued`, fg: t.warning, bold: true },
+          { text: " · alt+↑/↓ pick · ↑ edit · ctrl+x cancel · esc close", fg: t.textSubtle },
+        ],
+      })
+      queued.slice(-5).forEach((v, k, shown) => {
+        const i = queued.length - shown.length + k
+        const active = i === pick
+        const to = v.to ? `→ @${v.to} ` : ""
+        out.push({
+          segs: [
+            { text: active ? "  › " : "    ", fg: t.primary },
+            { text: `${i + 1}. `, fg: active ? t.text : t.textSubtle },
+            ...(to ? [{ text: to, fg: t.accent }] : []),
+            { text: clip(v.input.text.split("\n")[0]!, Math.max(8, inner().width - 10 - sw(to))), fg: active ? t.text : t.textMuted, bold: active },
+          ],
+          bg: active ? t.selection : undefined,
+        })
+      })
+    } else if (queued.length) {
+      const keys = ` · ↑ edit · ctrl+x cancel${queued.length > 1 ? " · alt+↑ list" : ""}`
       out.push({
         segs: [
           { text: "◌ ", fg: t.warning, bold: true },
@@ -268,6 +382,42 @@ export function Orchestrator(props: OrchestratorProps) {
         ],
       })
     }
+    const s = search()
+    if (s) {
+      const label = s.miss ? "(failed reverse-i-search)" : "(reverse-i-search)"
+      const match = s.index >= 0 ? (history().at(s.index) ?? "") : ""
+      out.push({
+        segs: [
+          { text: `${label} `, fg: s.miss ? t.warning : t.accent, bold: true },
+          { text: `'${s.query}'`, fg: t.text, bold: true },
+          { text: ": ", fg: t.textMuted },
+          { text: clip(match.split("\n")[0]!, Math.max(8, inner().width - sw(label) - sw(s.query) - 44)), fg: t.textMuted },
+          { text: "  ctrl+r older · enter send · → edit · esc cancel", fg: t.textSubtle },
+        ],
+      })
+    }
+    if (escHint())
+      out.push({
+        segs: [
+          { text: "esc again to clear", fg: t.textMuted },
+          { text: " · ctrl+z brings it back", fg: t.textSubtle },
+        ],
+      })
+    else if (undo() !== undefined && !ui.input())
+      out.push({
+        segs: [
+          { text: "↶ draft cleared", fg: t.textMuted },
+          { text: " · ctrl+z to restore", fg: t.textSubtle },
+        ],
+      })
+    if (stash() !== undefined)
+      out.push({
+        segs: [
+          { text: "◇ stashed draft", fg: t.accent },
+          { text: ` · ${clip(stash()!.split("\n")[0]!, Math.max(8, inner().width - 44))}`, fg: t.textMuted },
+          { text: " · ctrl+s to restore", fg: t.textSubtle },
+        ],
+      })
     if (o && o.status !== "ready") {
       const busyWorkers = workers().filter((w) => w.status === "busy").length
       out.push(
@@ -279,16 +429,19 @@ export function Orchestrator(props: OrchestratorProps) {
           now: ui.now(),
           orchestrator: true,
           subagents: busyWorkers,
+          shown: displayStatus(ui.run, o.agentId),
         }),
       )
     }
     return out
   }
 
-  const applyCompletion = (c: Completion) => {
-    ui.setInput(c.replace)
-    setMessage(inputRef, c.replace)
+  /** Put `value` in the box (cursor at the end) and keep the shared input signal in sync. */
+  const setDraft = (value: string) => {
+    ui.setInput(value)
+    setMessage(inputRef, value)
   }
+  const applyCompletion = (c: Completion) => setDraft(c.replace)
 
   // programmatic input changes (prefill from m / palette "Message: …") → the input element
   createEffect(() => {
@@ -296,92 +449,320 @@ export function Orchestrator(props: OrchestratorProps) {
     setMessage(inputRef, v)
   })
 
-  const submit = (value: string) => {
-    const text = value.trim()
-    if (!text) return
-    history.unshift(text)
-    if (history.length > 200) history.length = 200
-    historyIdx = -1
-    ui.setInput("")
-    setMessage(inputRef, "")
-    props.onSubmit(text)
+  /** Clear the draft, keeping it for ctrl+z. */
+  const clearDraft = () => {
+    const text = ui.input()
+    if (text.trim()) setUndo(text)
+    cursor.reset()
+    setDraft("")
   }
 
-  // keys that the input itself doesn't handle: completion + history
-  const onKey = (key: { name: string; ctrl?: boolean; preventDefault?: () => void }) => {
+  // ── ctrl+r: reverse incremental search through the saved history ──
+  const showMatch = (s: HistorySearch) => {
+    setSearch(s)
+    setDraft(s.index >= 0 ? (history().at(s.index) ?? s.original) : s.original)
+  }
+  const searchFor = (query: string, from: number, base: HistorySearch) => {
+    const r = history().search(query, from)
+    if (r) showMatch({ ...base, query, index: r.index, miss: false })
+    else setSearch({ ...base, query, miss: true })
+  }
+  const historySearch = (): boolean => {
+    const s = search()
+    if (!s) {
+      if (!history().length) return false
+      const first = { query: "", index: -1, original: ui.input() }
+      searchFor("", 0, first)
+      return true
+    }
+    searchFor(s.query, s.index + 1, s)
+    return true
+  }
+  const endSearch = (accept: boolean) => {
+    const s = search()
+    if (!s) return
+    setSearch(undefined)
+    if (!accept) setDraft(s.original)
+  }
+  /** Keys while the search row is open: type to narrow, backspace, enter sends, → edits, esc cancels. */
+  const searchKey = (key: KeyEvent): boolean => {
+    const s = search()
+    if (!s) return false
+    key.preventDefault()
+    const ch = keyChar(key)
+    if (key.name === "return" || key.name === "kpenter") {
+      endSearch(true)
+      submit(ui.input())
+    } else if (key.name === "right" || key.name === "tab" || key.name === "end") endSearch(true)
+    else if (key.name === "backspace") searchFor(s.query.slice(0, -1), 0, s)
+    else if (ch.length === 1) searchFor(s.query + ch, Math.max(0, s.index), s)
+    else if (key.name === "left" || key.name === "up" || key.name === "down") endSearch(true)
+    return true
+  }
+
+  // ── ctrl+s stash · ctrl+z undo a clear ──
+  const stashDraft = (): boolean => {
+    const cur = ui.input()
+    const st = stash()
+    if (!cur.trim() && st === undefined) return false // nothing to do: ctrl+s keeps its global meaning
+    setStash(cur.trim() ? cur : undefined)
+    setDraft(st ?? "")
+    if (cur.trim()) ui.toast(st === undefined ? "draft stashed · ctrl+s to restore" : "drafts swapped")
+    return true
+  }
+  const undoClear = (): boolean => {
+    const u = undo()
+    if (u === undefined) return false
+    const cur = ui.input()
+    setUndo(cur.trim() ? cur : undefined)
+    setDraft(u)
+    return true
+  }
+
+  // ── ctrl+g: the draft in $EDITOR ──
+  let editing = false
+  const openEditor = async () => {
+    if (editing) return
+    editing = true
+    try {
+      const out = await editInEditor(ui.input(), { renderer, editor: { configured: cfg().editor } })
+      setDraft(out)
+    } catch (e) {
+      ui.toast(e instanceof Error ? e.message : String(e), "warn")
+    } finally {
+      editing = false
+    }
+  }
+
+  // ── esc: close what's open, leave vim insert mode, then esc twice to clear ──
+  const onEscape = (): boolean => {
+    if (search()) {
+      endSearch(false)
+      return true
+    }
+    if (queueSel() !== undefined) {
+      setQueueSel(undefined)
+      return true
+    }
+    if (vimOn() && vim().mode === "insert") {
+      const r = vimKey(vim(), ui.input(), inputRef?.cursorOffset ?? ui.input().length, "escape")
+      setVim(r.state)
+      if (inputRef) inputRef.cursorOffset = r.cursor
+      return true
+    }
+    if (!ui.input().trim()) return false
+    clearTimeout(escTimer)
+    if (Date.now() - escAt <= ESC_CLEAR_MS) {
+      escAt = 0
+      setEscHint(false)
+      clearDraft()
+      return true
+    }
+    escAt = Date.now()
+    setEscHint(true)
+    escTimer = setTimeout(() => setEscHint(false), ESC_CLEAR_MS)
+    return true
+  }
+
+  const composer = (id: string): boolean => {
+    switch (id) {
+      case "input.historySearch":
+        return historySearch()
+      case "input.editor":
+        // with an empty draft ctrl+g keeps its global job (the task plan: "plan proposed — ctrl+g to review")
+        if (!ui.input()) return false
+        void openEditor()
+        return true
+      case "input.stash":
+        return stashDraft()
+      case "input.undoClear":
+        return undoClear()
+      case "input.escape":
+        return onEscape()
+    }
+    return false
+  }
+  ui.setComposerAction(composer)
+  onCleanup(() => {
+    clearTimeout(escTimer)
+    if (ui.composerAction() === composer) ui.setComposerAction(undefined)
+  })
+
+  /** `/vim [on|off]`: handled here (it is the composer's own setting). */
+  const vimCommand = (text: string): boolean => {
+    const m = /^\/vim(?:\s+(on|off))?\s*$/.exec(text)
+    if (!m) return false
+    const on = m[1] ? m[1] === "on" : !vimOn()
+    ui.setPrefs("vim", on)
+    ui.persistPrefs()
+    setVim({ mode: "insert" })
+    ui.toast(on ? "vim mode: esc for normal mode, i to insert" : "vim mode off")
+    return true
+  }
+
+  /** Agents the line being typed would reach that are working now: alt+enter steers into their turn. */
+  const busyTo = createMemo(() => {
+    ui.version()
+    return busyTargets(ui.input(), ui.run)
+  })
+
+  /** `steer`: alt+enter — into the target's running turn now (plain enter: auto, steer when the adapter can). */
+  const submit = (value: string, delivery?: "steer") => {
+    const raw = value.trim()
+    if (!raw) return
+    const store = paste()
+    // decided on what was typed: a message that starts with a paste chip is a plain message
+    const plain = store.startsWithChip(raw)
+    const expanded = store.expand(raw)
+    history().add(expanded)
+    cursor.reset()
+    setSearch(undefined)
+    setQueueSel(undefined)
+    setUndo(undefined)
+    setDraft("")
+    store.prune("")
+    if (vimOn()) setVim({ mode: "insert" })
+    if (vimCommand(raw)) return
+    let text = plain ? expanded : (noteCommand(expanded) ?? expanded)
+    if (plain || (!text.startsWith("/") && !text.startsWith("!"))) {
+      const files = fileMentions(text, ui.run).filter((f) => existsSync(join(root(), f)))
+      if (files.length) {
+        if (cfg().mentionsExpand) text = expandMentions(text, root(), files)
+        text = quoteLeadingFiles(text, files)
+      }
+    }
+    if (delivery && ui.client && (plain || (text[0] !== "/" && text[0] !== "!"))) {
+      void ui.client.submit(text, delivery, { plain }).then(
+        (r) => {
+          if (r.output) ui.toast(r.output)
+        },
+        (e: unknown) => ui.toast(e instanceof Error ? e.message : String(e), "error"),
+      )
+    } else props.onSubmit(text, plain ? { plain } : undefined)
+    // a stashed draft comes back once the quick message is out
+    const st = stash()
+    if (st !== undefined) {
+      setStash(undefined)
+      setDraft(st)
+    }
+  }
+
+  const browse = (dir: "up" | "down"): boolean => {
+    const v = dir === "up" ? cursor.up(ui.input()) : cursor.down()
+    if (v === undefined) return false
+    setDraft(v)
+    return true
+  }
+
+  // keys that the input itself doesn't handle: completion, history, the queue list
+  const onKey = (key: KeyEvent) => {
+    if (searchKey(key)) return
+    if (escHint() && key.name !== "escape") {
+      escAt = 0
+      setEscHint(false)
+    }
     const sug = suggestions()
     if (sug.length) {
       if (key.name === "tab") {
         applyCompletion(sug[Math.min(selected(), sug.length - 1)]!)
         setSelected(0)
-        key.preventDefault?.()
+        key.preventDefault()
         return
       }
       if (key.name === "down") {
         setSelected((s) => (s + 1) % sug.length)
-        key.preventDefault?.()
+        key.preventDefault()
         return
       }
       if (key.name === "up") {
         setSelected((s) => (s - 1 + sug.length) % sug.length)
-        key.preventDefault?.()
+        key.preventDefault()
+        return
+      }
+    }
+    // alt+↑ / alt+↓: open the queue list and pick a queued message
+    if ((key.name === "up" || key.name === "down") && (key.meta || key.option)) {
+      const n = queuedList().length
+      if (n > 1 || (n === 1 && queueSel() === undefined)) {
+        const cur = queueSel() ?? n
+        setQueueSel(Math.max(0, Math.min(n - 1, cur + (key.name === "up" ? -1 : 1))))
+        key.preventDefault()
         return
       }
     }
     if (key.name === "x" && key.ctrl && cancelQueued()) {
-      key.preventDefault?.()
+      key.preventDefault()
       return
     }
     // ↑ in an empty input edits the newest queued message before it falls back to history
-    if (key.name === "up" && historyIdx < 0 && !ui.input().trim() && editQueued()) {
-      key.preventDefault?.()
+    if (key.name === "up" && !key.meta && cursor.index < 0 && (!ui.input().trim() || queueSel() !== undefined) && editQueued()) {
+      key.preventDefault()
       return
     }
+    if (vimOn() && vim().mode === "normal") return // j/k browse history there (onVimHistory)
     // multi-line text: up/down move the cursor between rows; history only from the first/last row
     const cur = inputRef?.visualCursor
     const rowsTotal = inputRef?.virtualLineCount ?? 1
     const atTop = !cur || cur.visualRow <= 0
     const atBottom = !cur || cur.visualRow >= rowsTotal - 1
-    if (key.name === "up" && history.length && atTop) {
-      historyIdx = Math.min(history.length - 1, historyIdx + 1)
-      applyCompletion({ replace: history[historyIdx]!, label: "", detail: "" })
-      key.preventDefault?.()
-    } else if (key.name === "down" && historyIdx >= 0 && atBottom) {
-      historyIdx--
-      applyCompletion({ replace: historyIdx >= 0 ? history[historyIdx]! : "", label: "", detail: "" })
-      key.preventDefault?.()
-    }
+    if (key.name === "up" && !key.meta && atTop && browse("up")) key.preventDefault()
+    else if (key.name === "down" && !key.meta && atBottom && browse("down")) key.preventDefault()
   }
 
+  const mode = () => inputMode(ui.input())
   const prompt = () => {
     const t = ui.theme()
-    return segs({ text: "❯ ", fg: props.focused ? t.primary : t.textMuted, bold: true })
+    const m = mode()
+    const dim = !props.focused
+    if (m === "shell") return segs({ text: "! ", fg: dim ? t.textMuted : t.warning, bold: true })
+    if (m === "note") return segs({ text: "# ", fg: dim ? t.textMuted : t.accent, bold: true })
+    if (m === "interrupt") return segs({ text: "! ", fg: dim ? t.textMuted : t.error, bold: true })
+    if (vimOn()) return segs({ text: vimGlyph(vim()), fg: dim ? t.textMuted : vim().mode === "normal" ? t.accent : t.primary, bold: true })
+    return segs({ text: "❯ ", fg: dim ? t.textMuted : t.primary, bold: true })
+  }
+  const promptW = () => (vimOn() && mode() === "message" ? 3 : 2)
+
+  const placeholder = () => {
+    if (ui.replay) return "replay — read only · space play/pause · esc back"
+    if (vimOn() && vim().mode === "normal") return "normal mode · i insert · esc esc clear"
+    return orch()
+      ? "message the orchestrator · @agent @file · /command · !! shell · # note · shift+enter newline · alt+enter steer"
+      : "what should we build? · @agent · /spawn codex 3 · !! shell · # note"
+  }
+
+  const deliveryHint = () => {
+    const t = ui.theme()
+    return segs({ text: " ⏎ auto", fg: t.textMuted }, { text: " · ", fg: t.textSubtle }, { text: "alt+⏎ steer", fg: t.accent })
   }
 
   const inputEl = () => (
     <box height={inputRows()} flexDirection="row">
-      <Txt value={prompt()} />
+      <Txt value={prompt()} width={promptW()} />
       <MessageInput
         ref={(r) => {
           inputRef = r
         }}
-        cols={Math.max(1, props.width - (props.slim ? 2 : 6))}
+        cols={Math.max(1, props.width - (props.slim ? promptW() : promptW() + 4) - (busyTo().length > 0 && props.width >= 40 ? DELIVERY_HINT.length + 1 : 0))}
         onRows={setInputRows}
         focused={props.focused && ui.overlay() === null && !ui.overlayClosing() && !ui.replay}
-        placeholder={
-          ui.replay
-            ? "replay — read only · space play/pause · esc back"
-            : orch()
-              ? "message the orchestrator · @agent · /command · shift+enter newline"
-              : "what should we build? · @agent · /spawn codex 3"
-        }
+        placeholder={placeholder()}
         onInput={(v) => {
           ui.setInput(v)
           setSelected(0)
         }}
-        onSubmit={submit}
+        onSubmit={(v) => submit(v)}
+        onSubmitAlt={(v) => submit(v, "steer")}
         onKeyDown={onKey}
+        paste={paste()}
+        collapseLines={cfg().pasteCollapseLines}
+        root={root()}
+        vim={vimOn() ? vim() : undefined}
+        onVim={setVim}
+        onVimHistory={(dir) => browse(dir)}
       />
+      <Show when={busyTo().length > 0 && props.width >= 40}>
+        <Txt value={deliveryHint()} width={DELIVERY_HINT.length + 1} />
+      </Show>
     </box>
   )
 
@@ -396,15 +777,23 @@ export function Orchestrator(props: OrchestratorProps) {
     const w = inner().width
     return sug.slice(start, start + SUGGEST_ROWS).map((s, k) => {
       const active = start + k === sel
+      const bg = active ? t.selection : undefined
       const more = k === SUGGEST_ROWS - 1 && start + SUGGEST_ROWS < sug.length ? ` +${sug.length - start - SUGGEST_ROWS}` : ""
+      // the characters the query matched are bold in the accent colour
+      const label: Seg[] = highlightRuns(s.label, s.hits ?? []).map((r) => ({
+        text: r.text,
+        fg: r.hit ? t.accent : active ? t.text : t.textMuted,
+        bold: active || r.hit,
+        bg,
+      }))
       return {
         segs: [
-          { text: active ? "› " : "  ", fg: t.primary, bg: active ? t.selection : undefined },
-          { text: s.label, fg: active ? t.text : t.textMuted, bold: active, bg: active ? t.selection : undefined },
-          { text: `  ${clip(s.detail, Math.max(0, w - sw(s.label) - 6 - more.length))}`, fg: t.textSubtle, bg: active ? t.selection : undefined },
+          { text: active ? "› " : "  ", fg: t.primary, bg },
+          ...label,
+          { text: `  ${clip(s.detail, Math.max(0, w - sw(s.label) - 6 - more.length))}`, fg: t.textSubtle, bg },
           { text: more, fg: t.textSubtle },
         ],
-        bg: active ? t.selection : undefined,
+        bg,
       }
     })
   }

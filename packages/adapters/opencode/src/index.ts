@@ -68,7 +68,7 @@ function groupAlive(pgid: number): boolean {
 
 /** Signal the process group of a {@link spawnWatched} process (falls back to the pid itself). */
 export function killGroup(proc: { pid: number; exitCode?: number | null; kill(sig?: NodeJS.Signals | number): void }, sig: NodeJS.Signals): void {
-  killProcessTree(proc.pid, sig, proc.exitCode === undefined ? undefined : { exitCode: proc.exitCode })
+  void killProcessTree(proc.pid, sig, proc.exitCode === undefined ? undefined : { exitCode: proc.exitCode })
 }
 
 function randomPassword(): string {

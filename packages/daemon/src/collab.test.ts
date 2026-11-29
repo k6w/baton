@@ -8,6 +8,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { matchGlob } from "./collab.ts"
 import { type Daemon, startDaemon } from "./daemon.ts"
 import { git } from "./git.ts"
+import { takeOver } from "./takeover.ts"
 
 // real git work: slow machines / busy CI need more than the 5s default
 setDefaultTimeout(30_000)
@@ -168,6 +169,26 @@ describe("collaboration", () => {
     await lead.callTool({ name: "spawn_agent", arguments: { adapter: "mock", task: "pong", task_id: "fix", isolation: "shared" } })
     await until(() => d.runtime.state.tasks.get("fix")?.state === "completed")
     await lead.close()
+  })
+
+  test("a taken-over worker can't be merged until it's handed back (/handback)", async () => {
+    const w = await client.spawn({ adapter: "mock", name: "held1", options: { speed: 0 } })
+    await until(() => d.runtime.state.agents.get(w.agentId)?.status === "ready")
+    const p = d.runtime.state.workspaces.get(w.agentId)!.path
+    writeFileSync(join(p, "held.ts"), "export const h = 1\n")
+    await d.runtime.collab.refresh(w.agentId)
+    await takeOver(d.runtime, w.agentId, { by: "ana" })
+    const r = await d.runtime.collab.merge(w.agentId)
+    expect(r.status).toBe("failed")
+    expect(r.detail).toContain("taken over by ana")
+    expect(existsSync(join(root, "held.ts"))).toBe(false)
+    const back = await client.submit("/handback held1")
+    expect(back.output).toBe("handed back: held1")
+    expect(d.runtime.agents.get(w.agentId)?.held).toBeUndefined()
+    // now only the usual gates apply (review required here)
+    expect((await d.runtime.collab.merge(w.agentId)).detail).toContain("review")
+    expect((await failure(client.submit("/handback held1"))).message).toContain("isn't taken over")
+    await client.kill(w.agentId)
   })
 
   test("killing an agent removes clean worktrees and keeps unmerged ones", async () => {

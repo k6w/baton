@@ -100,7 +100,7 @@ describe("dialect normalization", () => {
 
 describe("adapters", () => {
   test("registry + capabilities", () => {
-    expect(streamJsonAdapters.map((a) => a.id)).toEqual(["claude-cli", "amp", "qwen-stream"])
+    expect(streamJsonAdapters.map((a) => a.id)).toEqual(["claude-cli", "amp", "qwen-stream", "pi"])
     for (const a of streamJsonAdapters) expect(a.family).toBe("stream-json")
     expect(claudeCliAdapter.capabilities()).toMatchObject({ steer: true, permissions: true, cost: true })
     expect(ampAdapter.capabilities()).toMatchObject({ steer: true, permissions: false })
@@ -116,4 +116,17 @@ describe("amp contract", () => {
 })
 describe("qwen-stream contract", () => {
   contractSuite(qwenStreamAdapter, { test, expect })
+})
+
+describe("system prompt through Windows shims", () => {
+  test("a multi-line prompt to a .cmd shim moves to the first message; an exe keeps the flag", async () => {
+    const { systemPromptVia } = await import("./session.ts")
+    const cfg = { systemPrompt: "line one\nline two" }
+    expect(systemPromptVia(claudeCliPreset, cfg, "C:\\npm\\claude.cmd", true)).toBe("first-message")
+    expect(systemPromptVia(qwenStreamPreset, cfg, "C:\\npm\\qwen.cmd", true)).toBe("first-message")
+    expect(systemPromptVia(claudeCliPreset, cfg, "C:\\bin\\claude.exe", true)).toBe("args")
+    expect(systemPromptVia(claudeCliPreset, { systemPrompt: "x".repeat(20_000) }, "C:\\bin\\claude.exe", true)).toBe("first-message")
+    expect(systemPromptVia(claudeCliPreset, cfg, "/usr/bin/claude", false)).toBe("args")
+    expect(systemPromptVia(ampPreset, cfg, "C:\\npm\\amp.cmd", true)).toBe(ampPreset.systemPrompt)
+  })
 })

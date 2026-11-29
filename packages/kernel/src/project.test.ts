@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { findProjectRoot } from "./project.ts"
+import { ensureBatonGitignore, findProjectRoot } from "./project.ts"
 
 describe("findProjectRoot", () => {
   const make = () => mkdtempSync(join(tmpdir(), "baton-root-"))
@@ -36,5 +36,20 @@ describe("findProjectRoot", () => {
     mkdirSync(wt)
     writeFileSync(join(wt, ".git"), "gitdir: elsewhere\n")
     expect(findProjectRoot(wt)).toBe(wt)
+  })
+})
+
+describe("ensureBatonGitignore", () => {
+  test("init writes attachments/; an older project's file gets it appended once; user edits stay", () => {
+    const root = mkdtempSync(join(tmpdir(), "baton-gi-"))
+    mkdirSync(join(root, ".baton"))
+    expect(ensureBatonGitignore(root)).toEqual([])
+    expect(ensureBatonGitignore(root, { create: true })).toContain("attachments/")
+    expect(readFileSync(join(root, ".baton", ".gitignore"), "utf8")).toContain("attachments/\n")
+    // what an older Baton wrote (no attachments/), with the user's own "shots/" removed
+    writeFileSync(join(root, ".baton", ".gitignore"), "run/\nstate.db*\nworktrees/\nconfig.local.toml")
+    expect(ensureBatonGitignore(root)).toEqual(["attachments/"])
+    expect(readFileSync(join(root, ".baton", ".gitignore"), "utf8")).toBe("run/\nstate.db*\nworktrees/\nconfig.local.toml\nattachments/\n")
+    expect(ensureBatonGitignore(root)).toEqual([])
   })
 })

@@ -401,6 +401,6 @@ export class CodexSession implements AgentSession {
   }
 
   private killTree(sig: NodeJS.Signals): void {
-    killProcessTree(this.proc?.pid, sig, this.proc)
+    void killProcessTree(this.proc?.pid, sig, this.proc)
   }
 }

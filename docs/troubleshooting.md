@@ -28,6 +28,16 @@ usually explains it ("retrying…", a long build). Peek with `space`, nudge it w
 interrupt it with `!name`, or let the orchestrator reassign the work. The threshold is
 `watchdog.stall_s`.
 
+**An agent shows "sleeping"**
+It was idle for `resources.idle_sleep_s` (2 minutes), so Baton closed its session to save memory. Its
+worktree, claims and name are kept; the next message or task wakes it with its conversation. Set
+`resources.idle_sleep_s = 0` to keep idle workers running.
+
+**"low memory: … GB free" when a worker starts**
+Free RAM is below `resources.min_free_gib` (1.5 GiB). Wait for workers to finish or stop idle ones,
+then spawn again. `baton doctor` shows free RAM against the limit; `resources.min_free_gib = 0` turns
+the check off.
+
 **Agents keep asking for permission**
 Raise the autonomy dial (`shift+tab`: normal → auto → yolo), or allow specific actions:
 
@@ -60,7 +70,9 @@ notices the older daemon and offers to restart it (the agents that were running 
 **Where is everything stored?**
 - `.baton/config.toml`: project settings (commit it).
 - `.baton/state.db`: the event log of every run, used by history, replay and export (ignored by git).
-- Worktrees: `~/.local/state/baton/worktrees/`.
+- Worktrees: `~/.local/state/baton/worktrees/`. `baton gc` removes the ones ended runs left behind
+  with nothing unmerged in them.
+- `.baton/reports/`: long reports workers handed back; `.baton/attachments/`: images you pasted.
 - Global settings: `~/.config/baton/config.toml`.
 
 ## Terminal
@@ -87,7 +99,10 @@ with `irm https://k6w.github.io/baton/install.ps1 | iex` in PowerShell, and use 
 - It needs [Git for Windows](https://git-scm.com/download/win) for worktrees. Its bash is also
   what the Baton agent runs commands with (PowerShell otherwise).
 - Agent CLIs installed with npm (`codex.cmd`, `claude.cmd`, …) are found and started like any
-  other program. `baton doctor` shows what Baton found.
+  other program. `baton doctor` shows what Baton found. When it can, Baton runs the `.exe` behind
+  an npm `.cmd` shim directly, and a multi-line prompt for a shimmed CLI goes through a file or stdin
+  (a `.cmd` shim cuts arguments at the first line break).
+- Sounds (`notify.sound = "system"` or `"builtin"`) play through PowerShell.
 - There are no OS sandboxes on Windows: for confinement, use `sandbox = "container"` with Docker
   Desktop, or run Baton in WSL with the Linux installer.
 

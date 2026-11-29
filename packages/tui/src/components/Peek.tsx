@@ -3,15 +3,17 @@
  * Pending approval → a/A/d/D answer it; otherwise type a reply (sent to that agent, injected
  * into its current turn when the agent supports steering).
  */
-import { collapseEchoes } from "@batonsh/kernel"
-import type { TextareaRenderable } from "@opentui/core"
+import { collapseEchoes, displayStatus } from "@batonsh/kernel"
+import type { KeyEvent, TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import { createMemo, createSignal, Show } from "solid-js"
 import { agentLook, whoFn } from "../agent-style.ts"
 import { useUi } from "../context.ts"
+import { composerConfig, HistoryCursor, historyFor } from "../input-history.ts"
 import { keyString } from "../keymap.ts"
 import { type Line, renderFeed, statusLine, workspaceLine } from "../lines.ts"
 import { pendingSends, sentLines } from "../outbox.ts"
+import { PasteStore } from "../paste.ts"
 import { MessageInput, setMessage } from "../ui/MessageInput.tsx"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
@@ -34,6 +36,23 @@ export function PeekOverlay(props: { agentId: string; onClose: () => void; onZoo
   const [replying, setReplying] = createSignal(!approval())
   let inputRef: TextareaRenderable | undefined
   const [replyRows, setReplyRows] = createSignal(1)
+  // the same saved history as the orchestrator input, and paste chips
+  const cfg = () => composerConfig(ui.config.ui)
+  const root = () => ui.run.projectRoot || process.cwd()
+  const history = () => historyFor(root(), { size: cfg().historySize, scope: cfg().historyScope })
+  const cursor = new HistoryCursor(history)
+  const paste = new PasteStore(root())
+  const browse = (key: KeyEvent) => {
+    if ((key.name !== "up" && key.name !== "down") || key.meta || !inputRef) return
+    const cur = inputRef.visualCursor
+    const rows = inputRef.virtualLineCount ?? 1
+    if (key.name === "up" && cur && cur.visualRow > 0) return
+    if (key.name === "down" && cur && cur.visualRow < rows - 1) return
+    const v = key.name === "up" ? cursor.up(inputRef.plainText) : cursor.down()
+    if (v === undefined) return
+    key.preventDefault()
+    setMessage(inputRef, v)
+  }
   /** rows left for the feed: the modal chrome + footer take 8, the reply line(s) the rest */
   const feedH = () => H() - 8 - (replying() ? replyRows() : 1)
 
@@ -99,7 +118,16 @@ export function PeekOverlay(props: { agentId: string; onClose: () => void; onZoo
     const t = ui.theme()
     const look = agentLook(ui, a)
     const frames = ui.spinnerFrames()
-    const out: Line[] = [statusLine(a, { theme: t, look: look.look, frame: frames[ui.frame() % frames.length] ?? "·", verbs: ui.verbs, now: ui.now() })]
+    const out: Line[] = [
+      statusLine(a, {
+        theme: t,
+        look: look.look,
+        frame: frames[ui.frame() % frames.length] ?? "·",
+        verbs: ui.verbs,
+        now: ui.now(),
+        shown: displayStatus(ui.run, a.agentId),
+      }),
+    ]
     const ws = workspaceLine(ui.run.workspaces.get(props.agentId), { theme: t, width: W() - 4, who: whoFn(ui) })
     if (ws) out.push(ws)
     const p = approval()
@@ -140,10 +168,17 @@ export function PeekOverlay(props: { agentId: string; onClose: () => void; onZoo
             onRows={setReplyRows}
             focused
             placeholder={`message ${agent()?.name ?? "agent"} · read at its next step when it is busy · shift+enter newline`}
+            onKeyDown={browse}
+            paste={paste}
+            collapseLines={cfg().pasteCollapseLines}
+            root={root()}
             onSubmit={(v) => {
-              const text = v.trim()
+              const text = paste.expand(v.trim())
               const a = agent()
               if (!text || !a || !ui.client) return
+              history().add(text)
+              cursor.reset()
+              paste.prune("")
               setMessage(inputRef, "")
               void ui.client.submit(`@${a.name} ${text}`).then(
                 () => ui.toast(`sent to ${a.name}`),

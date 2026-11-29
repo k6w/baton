@@ -19,6 +19,24 @@ export function mentionsOf(text: string): string[] | undefined {
   return out.length ? out : undefined
 }
 
+/**
+ * The agents a composer line would reach that are working right now (where steer vs queue
+ * matters): its leading @mentions, else the lead. Commands, `!` and `#` lines reach nobody.
+ */
+export function busyTargets(text: string, run: Pick<RunState, "agents" | "orchestratorId">): string[] {
+  const t = text.trimStart()
+  if (!t || t[0] === "/" || t[0] === "!" || t[0] === "#") return []
+  const agents = [...run.agents.values()]
+  const busy = (a: { status: string }) => a.status === "busy" || a.status === "awaiting_approval"
+  const names = mentionsOf(t)
+  if (!names) {
+    const lead = run.orchestratorId ? run.agents.get(run.orchestratorId) : undefined
+    return lead && busy(lead) ? [lead.name] : []
+  }
+  const hit = (n: string, a: { name: string }) => n === "all" || n === "*" || a.name === n || (n.endsWith("*") && a.name.startsWith(n.slice(0, -1)))
+  return agents.filter((a) => busy(a) && names.some((n) => hit(n, a))).map((a) => a.name)
+}
+
 export interface SendView {
   input: PendingInput
   /** The agent's name when it isn't the lead (a direct @message). */

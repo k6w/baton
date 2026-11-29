@@ -65,7 +65,7 @@ In the app: `/features [name on|off]`, `/roles`, `/skills`, `/notes [add <text>]
 
 | Command | What it does |
 |---|---|
-| `baton history` | List past runs in this project (in the app: <kbd>ctrl</kbd>+<kbd>r</kbd> or `/resume` to resume one). |
+| `baton history` | List past runs in this project. In the app, History (<kbd>ctrl</kbd>+<kbd>r</kbd> from the grid, or `/resume`) resumes one; `/` there searches by task, run name, agent or date, `n` names a run and `P` pins it to the top. |
 | `baton resume [run]` | Resume a run: the agents that were still running when it ended come back with their conversations. The last run by default. |
 | `baton compact` | Shrink this project's event log (`.baton/state.db`). Logs from before 0.3.7 are compacted once automatically. Stop the daemon first (`baton stop`). |
 | `baton replay [run]` | Play a run back like a video: <kbd>space</kbd> pause, <kbd>,</kbd> <kbd>.</kbd> jump between moments, <kbd>-</kbd> <kbd>+</kbd> speed. |
@@ -76,7 +76,7 @@ In the app: `/features [name on|off]`, `/roles`, `/skills`, `/notes [add <text>]
 
 | Command | What it does |
 |---|---|
-| `baton web` | Follow, approve and send tasks from a browser. `--lan` lets your phone on the same Wi-Fi connect (it prints a QR code), `--https` adds encryption with a certificate Baton makes for you, `--tailscale` publishes it on your tailnet, `--rotate` makes a new access link, `--stop` turns it off. |
+| `baton web` | Follow, approve and send tasks from a browser. `--lan` lets your phone on the same Wi-Fi connect (it prints a QR code), `--https` adds encryption with a certificate Baton makes for you, `--tailscale` publishes it on your tailnet, `--rotate` makes a new legacy access link, `--devices` lists paired devices, `--revoke <id\|legacy\|all>` signs one out, `--stop` turns it off ([pairing](remote.md#pairing-and-devices)). |
 | `baton mcp` | Run Baton as an MCP server, so Claude Desktop, Cursor or any MCP client can hand tasks to your team ([remote](remote.md)). |
 | `baton a2a` | Serve your team as an A2A agent. `--port`, `--host`, `--public-url`, `--rotate`, `--stop` ([A2A](a2a.md)). |
 | `baton issue <number\|url>` | Start with a GitHub issue as the task. |
@@ -88,6 +88,7 @@ In the app: `/features [name on|off]`, `/roles`, `/skills`, `/notes [add <text>]
 |---|---|
 | `baton ps` | Is Baton running in this project? Which agents? |
 | `baton stop` | Stop Baton and every agent in this project. |
+| `baton gc [--dry-run]` | Remove the worktrees (and base pins) of ended runs that hold nothing unmerged. Anything with uncommitted or unmerged work, or that can't be checked, is kept and listed. `--dry-run` only reports. The daemon does the same sweep when it starts. |
 | `baton trust [--revoke]` | Allow (or take back) commands and safety changes that come from this project's `.baton/config.toml`. A cloned repo can't run anything until you do. |
 | `baton config path` | Where the config files are. |
 | `baton config get [key]` | The effective value of a setting (all of them without a key). |
@@ -97,6 +98,24 @@ In the app: `/features [name on|off]`, `/roles`, `/skills`, `/notes [add <text>]
 | `baton update [--check] [version]` | Update to the latest release (checksum-verified). Installed through npm or Homebrew? It tells you the right command instead. |
 | `baton protocol` | Protocol versions and handshake details (for SDK authors). |
 | `baton --version` · `--help` | |
+
+## Commands in the app
+
+Type `/` in the message box for the full list, with completion. A few that have no key:
+
+| Command | What it does |
+|---|---|
+| `/ask-all [--agents a,b] [--fresh n] <question>` | Ask every live worker the same read-only question; the answers come back side by side ([running a team](orchestration.md#poll-the-team)). |
+| `/schedule "<when>" <command>` · `list` · `cancel <id>` | Run a command later or on repeat: `"every weekday 9:00"`, `every 30m`, `"in 20m"` or a cron line ([schedules](orchestration.md#scheduled-and-chained-runs)). |
+| `/after <agent> <command>` | Run a command once that agent next reports. |
+| `/team save <name>` · `/team <name> [task]` | Save the running workers as a team, or start a saved one. |
+| `/doctor` · `/init` | The `baton doctor` checks in a modal (Enter on a problem runs or copies its fix); project setup, shown as a diff to keep or discard. |
+| `/vim` · `/verbose` · `/todos` | Vim modes in the message box; the verbose transcript (<kbd>ctrl</kbd>+<kbd>o</kbd>); every agent's todo list (<kbd>alt</kbd>+<kbd>t</kbd>). |
+| `/theme export [name]` | Write the current theme, every colour spelled out, to `.baton/themes/` to edit. |
+| `/web` | The phone and web link with its QR code, and your paired devices. |
+
+In the message box, `!!command` runs a shell command in the project root and shows its output in the
+orchestrator pane, and `#text` adds a team note. Every key is in [keybindings](keybindings.md).
 
 ## Environment variables
 

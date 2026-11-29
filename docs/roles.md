@@ -55,14 +55,14 @@ A role gives a worker:
 
 | Role | For | Access | Size |
 |---|---|---|---|
-| `reviewer` | reviewing another agent's changes (Baton uses it for every review) | read-only | medium |
-| `tester` | writing and fixing tests, without weakening them | write | medium |
-| `debugger` | reproducing a bug, finding the root cause, a minimal fix with a regression test | write | large |
-| `refactorer` | restructuring code without changing behaviour | write | large |
+| `reviewer` | reviewing another agent's changes (Baton uses it for every review; starts with `code-review`) | read-only | medium |
+| `tester` | writing and fixing tests, without weakening them (starts with `test-driven`, `ui-testing`) | write | medium |
+| `debugger` | reproducing a bug, finding the root cause, a minimal fix with a regression test (starts with `debugging`) | write | large |
+| `refactorer` | restructuring code without changing behaviour (starts with `lean-code`) | write | large |
 | `docs` | READMEs, guides, comments | write | small |
-| `security` | auditing for vulnerabilities, with severity and fixes | read-only | large |
+| `security` | auditing for vulnerabilities, with severity and fixes (starts with `security-audit`) | read-only | large |
 | `researcher` | answering a question about the code with evidence | read-only | small |
-| `frontend` | UI with a designer's eye, proven with screenshots at four widths (starts with `design-taste`, `ui-evidence`, `visual-qa`) | write | medium |
+| `frontend` | UI with a designer's eye, proven with screenshots at four widths (starts with `design-taste`, `motion`, `ui-testing`, `visual-qa`, `ui-evidence`) | write | medium |
 | `visual-qa` | screenshots a UI at 1440/1024/768/390, reviews what it sees, answers with `submit_review` (starts with `visual-qa`, `design-taste`) | read-only | medium |
 
 A UI change works best as a pair: a `frontend` worker builds it and hands back screenshots, then a
@@ -122,9 +122,15 @@ The orchestrator (or a script, through the SDK) can give a worker more than a ta
 | `files` | files / globs it owns, claimed for it: other workers are warned before they touch them |
 | `acceptance` | a command that proves it is done (see below) |
 | `access` | `read-only` to forbid edits |
+| `task_id` | the plan task it works on; it starts with that task's "Done means" block ([task plans](workspaces.md#task-plans)) |
+| `review` | `true`: a review loop until a reviewer approves; `false`: left out of a configured loop ([review until approved](orchestration.md#review-until-approved)) |
 
 The orchestrator's instructions include a brief template (objective, context, files, check,
 report), so its workers get specific, verifiable tasks.
+
+Long write-ups from read-only workers (an audit, research, review notes) go through `submit_report`:
+Baton stores the report under `.baton/reports/<run>/`, links it in the worker's result, and the lead
+reads it with `read_report`, page by page if it is long. Nothing gets clipped to fit a message.
 
 ### Acceptance checks
 
@@ -134,6 +140,8 @@ project. It shows up in the worker's feed as `Acceptance: bun test`.
 - **Passes:** the result goes to the lead with `acceptance ✓`.
 - **Fails:** the worker gets the output and fixes it, up to two more tries. After that, the lead
   hears the result failed, with the output.
+- **Claims are checked:** if a summary says the tests passed but Baton's acceptance run failed, the
+  result reaches the lead with a warning on top.
 - **Your rules apply:** the check goes through your approval rules like any command. One your
   rules would ask about lands in your inbox first.
 
@@ -158,7 +166,23 @@ description: How to deploy this service to staging and production
 
 ### Built-in skills
 
-Baton ships three skills, aimed at UI work:
+Baton ships skills for engineering work and for UI work. Each owns one job and points to the
+others where they meet.
+
+**Engineering:**
+
+| Skill | What it covers |
+|---|---|
+| `debugging` | One command that reproduces the bug, shrinking it, ranked falsifiable hypotheses, a minimal root-cause fix and a regression test that failed first; no guess-fixes |
+| `test-driven` | Red/green/refactor in vertical slices, what makes a test worth keeping, mocking only at system boundaries, making flaky tests deterministic |
+| `code-review` | For reviewers: no concrete failing case, no finding; severity groups, plain-English findings with `path:line` and a fix, an architecture and maintainability pass, and the `submit_review` verdict |
+| `lean-code` | The least code that solves the task: reuse first, delete before adding, design key interfaces twice, deep modules over thin wrappers, refactoring in behaviour-preserving steps |
+| `planning` | For the lead: a short spec with assumptions, only shape-changing questions, `plan_tasks` with deps, owned files and acceptance commands, disjoint files for parallel workers, review, merge and a retro |
+| `shipping` | Focused commits, a PR description, a changelog line when users would notice, and the hand-off report back to the lead |
+| `prototyping` | Throwaway spikes that answer one question: how to scope, label, contain, report and dispose of them |
+| `writing-skills` | How to write a Baton skill: layout, frontmatter, `references/` files, agent-agnostic wording, and testing that workers pick it up |
+
+**UI:**
 
 | Skill | What it covers |
 |---|---|
@@ -174,6 +198,21 @@ Screenshots go under `.baton/shots/`, which `baton init` keeps out of git.
 **How agents use them:**
 - Workers see each skill's name and one-line description. They load the full text with the
   `load_skill` tool when they reach the work it covers, which keeps their instructions short.
+- A skill can come with extra files (`references/*.md`, examples, templates). `load_skill(name)`
+  lists them and `load_skill(name, file)` reads one, e.g.
+  `load_skill("test-driven", "references/mocking.md")`. Built-in skills carry theirs inside the
+  binary; folder skills read them from disk (never outside the skill's folder).
+- When the lead spawns a worker without skills (and its role has none), `spawn_agent` answers with
+  the skills that fit the task best, matched on each skill's description and its optional
+  `keywords:` header list:
+
+  ```markdown
+  ---
+  name: deploy
+  description: How to deploy this service to staging and production
+  keywords: [release, rollout, staging]
+  ---
+  ```
 - This works with every agent (Claude, Codex, OpenCode, Gemini, …), not just Claude.
 - Agents that can't use Baton's tools get the full text of their assigned skills up front.
 

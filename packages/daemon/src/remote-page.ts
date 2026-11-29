@@ -6,6 +6,7 @@
  */
 import { mdToHtml } from "./md-html.ts"
 import { webClient } from "./web/client.ts"
+import { expandPastes, fuzzyMatch, highlight, isLongPaste, pasteLabel } from "./web/compose.ts"
 import { ICON_SPRITE } from "./web/icons.ts"
 import { STYLES } from "./web/styles.ts"
 
@@ -44,8 +45,9 @@ ${ICON_SPRITE}
     <form class="composer" id="composer" autocomplete="off">
       <div class="suggest" id="suggest" role="listbox" aria-label="Suggestions" hidden></div>
       <div class="cbox">
-        <textarea id="text" rows="1" placeholder="Give the lead a task…" aria-label="Message" aria-describedby="to" enterkeyhint="send" autocapitalize="sentences"></textarea>
-        <div class="crow"><span class="to" id="to"></span><span class="grow"></span><span class="hint"><kbd>Enter</kbd> send · <kbd>Shift Enter</kbd> new line · <kbd>@</kbd> agent · <kbd>/</kbd> command</span>
+        <div class="pastes" id="pastes" hidden></div>
+        <textarea id="text" rows="1" placeholder="Give the lead a task…" aria-label="Message" aria-describedby="to" aria-autocomplete="list" aria-controls="suggest" enterkeyhint="send" autocapitalize="sentences"></textarea>
+        <div class="crow"><span class="to" id="to"></span><span class="dlv" id="dlv" role="group" aria-label="While it's working" hidden><button type="button" data-dlv="auto" class="on" aria-pressed="true" title="Steer into its turn when it can, else wait">Auto</button><button type="button" data-dlv="steer" aria-pressed="false" title="Into the turn it's running now">Steer</button><button type="button" data-dlv="queue" aria-pressed="false" title="Wait until its turn ends">Queue</button></span><span class="grow"></span><span class="hint"><kbd>Enter</kbd> send · <kbd>Shift Enter</kbd> new line · <span class="h-hist"><kbd>↑</kbd> history ·</span> <kbd>@</kbd> agent or file · <kbd>/</kbd> command</span>
           <button class="btn pri icon send" type="submit" title="Send" aria-label="Send message">${'<svg class="i"><use href="#i-send"/></svg>'}</button></div>
       </div>
     </form>
@@ -56,6 +58,6 @@ ${ICON_SPRITE}
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 <div class="sr" id="announce" role="status" aria-live="polite"></div>
 <div id="layer"></div>
-<script>(${webClient.toString()})(${mdToHtml.toString()})</script>
+<script>(${webClient.toString()})(${mdToHtml.toString()}, { fuzzyMatch: ${fuzzyMatch.toString()}, highlight: ${highlight.toString()}, isLongPaste: ${isLongPaste.toString()}, pasteLabel: ${pasteLabel.toString()}, expandPastes: ${expandPastes.toString()} })</script>
 </body>
 </html>`

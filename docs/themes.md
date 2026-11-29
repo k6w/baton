@@ -37,7 +37,9 @@ A style is a preset over these settings, each of which can be changed on its own
 
 ## Themes
 
-Pick a theme live with `ctrl+t`: moving the selection previews the theme and Enter keeps it. You can also use
+Pick a theme live with `ctrl+t`: moving the selection previews the theme on the whole app, in a mini Baton
+drawn in your style, and on a code block and a diff. Type to filter by name, `tab` switches between all,
+dark and light themes, Enter keeps one and Escape puts back what you had. You can also use
 `/theme nord`, `baton theme set nord`, `[ui] theme = "nord"` or `BATON_THEME=nord`. `baton theme list` shows
 them all with colour swatches.
 
@@ -100,7 +102,12 @@ A color value can be:
 - an ANSI number from 0 to 255
 - `"none"` (transparent)
 
-Tokens you leave out fall back to Baton's default theme, so a theme can be three lines long.
+Tokens you leave out fall back to Baton's default theme, so a theme can be three lines long. Syntax
+colours you leave out follow the theme's own palette instead (see Tokens). An optional
+`"appearance": "dark"` or `"light"` puts the theme in the right tab of the picker.
+
+**Start from a theme you like:** `/theme export` writes the current theme, every token spelled out, to
+`.baton/themes/<name>-custom.json` (`/theme export mine` names it). Edit it, then `/theme <name>`.
 
 **base16 / base24:** drop a scheme `.yaml` file (with `base00`…`base0F`) into the same folders. Hundreds of
 schemes from [tinted-theming](https://github.com/tinted-theming/schemes) work this way.
@@ -114,7 +121,15 @@ schemes from [tinted-theming](https://github.com/tinted-theming/schemes) work th
 | diffs | `diffAdded diffRemoved diffContext diffAddedBg diffRemovedBg diffLineNumber diffAddedLineNumberBg diffRemovedLineNumberBg` |
 | agent states | `stateIdle stateBusy stateWaiting stateError stateDone spinner` |
 | chrome | `statusBar statusText busTime busFrom busTo busBody mention toolName toolArgs thought` |
+| syntax | `syntaxKeyword syntaxString syntaxComment syntaxFunction syntaxNumber syntaxType syntaxOperator` |
 | agent brands | `agentClaude agentCodex agentOpencode agentGemini agentCursor agentCopilot agentAmp agentGoose agentQwen agentKiro agentDroid agentCline agentDefault` |
+
+The syntax tokens colour code blocks and diffs (`ui.syntax = false` turns highlighting off). They use the
+same names as OpenCode's themes. Every built-in theme sets them from its palette (keywords magenta,
+strings green, functions blue, numbers orange, types yellow, operators cyan, comments subtle), kept at
+3:1 contrast or better. A theme file without them falls back to its own colours: keyword → `secondary`,
+string → `success`, comment → `textMuted`, function → `primary`, number → `warning`, type → `info`,
+operator → `accent`.
 
 ## Beyond colors
 
@@ -124,10 +139,12 @@ schemes from [tinted-theming](https://github.com/tinted-theming/schemes) work th
 | `ui.border` | `rounded single heavy double ascii none` |
 | `ui.icons` | `auto` (real logos when the terminal supports Kitty graphics or Sixel, otherwise Unicode) · `unicode` (✱ >_ ⌬ ✦ ◆ …) · `nerd` · `ascii` (`[CX]`) |
 | `ui.render_style` | `native` (each agent looks like its own CLI: Claude `● Read(…)` / `⎿`, Codex `• Ran …` / `└`) · `unified` |
-| `ui.spinner` | `star dots circle moon arc pulse bounce line diamond` |
+| `ui.spinner` | `star dots circle moon arc pulse bounce line diamond`, or your own: `spinner = { frames = ["◐", "◓", "◑", "◒"], interval = 120 }` (Settings: Spinner frames / speed) |
+| `ui.spinner_color` | a theme token (`accent`, `primary`, `success`, …) or `#rrggbb`; empty = the theme's `spinner` |
 | `ui.verbs` | your own spinner words (`Spelunking…`, `Wrangling…`) |
 | `ui.density` | `comfy compact` |
-| `ui.card_fields` | which fields an idle agent's card shows |
+| `ui.card_fields` | which fields a card shows before its agent has output: `adapter version model dir approval role session context cost todo branch elapsed files` |
+| `ui.card_header` / `ui.card_status` | card title and an extra bottom line as format strings (see configuration.md) |
 | `ui.status_left` / `ui.status_right` | format strings (see configuration.md) |
 | `[agent_style.<adapter or name>]` | `icon`, `color`, `name_pattern` |
 

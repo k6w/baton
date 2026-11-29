@@ -224,3 +224,118 @@ function myers(a: string[], b: string[], budget: number): Op[] | undefined {
   }
   return ops.reverse()
 }
+
+/** One `@@` hunk of a unified diff: its header and raw body lines (each still prefixed by `+`/`-`/` `/`\`). */
+export interface PatchHunk {
+  header: string
+  oldStart: number
+  newStart: number
+  /** For display and comparison: a CRLF file's carriage return is stripped. */
+  lines: string[]
+  /** The same lines exactly as in the patch (carriage returns kept), so the hunk still applies to a CRLF file. */
+  raw: string[]
+}
+
+/** One file of a unified diff: the header lines before its first hunk (diff --git … +++ b/x) and its hunks. */
+export interface PatchFile {
+  path?: string
+  header: string[]
+  hunks: PatchHunk[]
+}
+
+/**
+ * Split a git unified diff into files and hunks, keeping the raw text so a single hunk can be
+ * re-assembled into an applicable patch (see {@link hunkPatch}). Hunk bodies are consumed by their
+ * counts, like {@link parseUnifiedDiff}, so content that looks like a header stays content.
+ */
+export function splitPatch(patch: string): PatchFile[] {
+  const files: PatchFile[] = []
+  let cur: PatchFile | undefined
+  let hunk: PatchHunk | undefined
+  let oldRem = 0
+  let newRem = 0
+  const lines = patch.split("\n")
+  if (lines[lines.length - 1] === "") lines.pop()
+  for (const line of lines) {
+    const raw = line.replace(/\r$/, "")
+    if (hunk && (oldRem > 0 || newRem > 0 || raw.startsWith("\\"))) {
+      const c = raw[0]
+      if (c === "\\") {
+        hunk.lines.push(raw)
+        hunk.raw.push(line)
+        continue
+      }
+      if (c === "+" && newRem > 0) newRem--
+      else if (c === "-" && oldRem > 0) oldRem--
+      else if ((c === " " || raw === "") && oldRem > 0 && newRem > 0) {
+        oldRem--
+        newRem--
+      } else {
+        oldRem = 0
+        newRem = 0
+        hunk = undefined
+      }
+      if (hunk) {
+        hunk.lines.push(raw === "" ? " " : raw)
+        hunk.raw.push(line === "" ? " " : line)
+        continue
+      }
+    }
+    const h = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(raw)
+    if (h && cur) {
+      hunk = { header: raw, oldStart: Number(h[1]), newStart: Number(h[3]), lines: [], raw: [] }
+      oldRem = h[2] === undefined ? 1 : Number(h[2])
+      newRem = h[4] === undefined ? 1 : Number(h[4])
+      cur.hunks.push(hunk)
+      continue
+    }
+    hunk = undefined
+    if (raw.startsWith("diff --git") || (!cur && raw.startsWith("--- ")) || (cur?.hunks.length && raw.startsWith("--- "))) {
+      cur = { header: [], hunks: [] }
+      files.push(cur)
+    }
+    if (!cur) continue
+    cur.header.push(raw)
+    if (raw.startsWith("+++ ")) {
+      const p = unquotePath(raw.slice(4).replace(/\t.*$/, "").trim())
+      if (p !== "/dev/null") cur.path = p.replace(/^b\//, "")
+    } else if (raw.startsWith("--- ") && !cur.path) {
+      const p = unquotePath(raw.slice(4).replace(/\t.*$/, "").trim())
+      if (p !== "/dev/null") cur.path = p.replace(/^a\//, "")
+    }
+  }
+  return files
+}
+
+/** Undo git's C-style quoting of a path ("a/my file", octal escapes for non-ASCII bytes). */
+export function unquotePath(p: string): string {
+  if (p.length < 2 || !p.startsWith('"') || !p.endsWith('"')) return p
+  const bytes: number[] = []
+  const body = p.slice(1, -1)
+  const enc = new TextEncoder()
+  const simple: Record<string, number> = { n: 10, t: 9, r: 13, b: 8, f: 12, a: 7, v: 11, '"': 34, "\\": 92 }
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i] as string
+    if (c !== "\\") {
+      bytes.push(...enc.encode(c))
+      continue
+    }
+    const oct = /^[0-7]{3}/.exec(body.slice(i + 1))
+    if (oct) {
+      bytes.push(Number.parseInt(oct[0], 8))
+      i += 3
+      continue
+    }
+    const next = body[i + 1] ?? ""
+    bytes.push(simple[next] ?? next.charCodeAt(0))
+    i++
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes))
+}
+
+/** A patch holding just one hunk of a file (header + that hunk), for `git apply` / `git apply -R`. */
+export function hunkPatch(file: PatchFile, index: number): string | undefined {
+  const h = file.hunks[index]
+  if (!h) return undefined
+  return `${[...file.header, h.header, ...h.raw].join("\n")}\n`
+}

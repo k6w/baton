@@ -540,3 +540,11 @@ describe("acp client-side services", () => {
     expect(readFileSync(join(cwd, "inside-target.txt"), "utf8")).toBe("fine")
   })
 })
+
+describe("presets: grok and antigravity", () => {
+  test("grok runs `grok agent --no-leader stdio`; agy-acp disables the updater", async () => {
+    const { ACP_PRESETS } = await import("./presets.ts")
+    expect(ACP_PRESETS.find((p) => p.id === "grok")).toMatchObject({ binaries: ["grok"], args: ["agent", "--no-leader", "stdio"] })
+    expect(ACP_PRESETS.find((p) => p.id === "agy-acp")).toMatchObject({ args: ["acp"], env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true" } })
+  })
+})

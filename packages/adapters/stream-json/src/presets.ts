@@ -289,4 +289,45 @@ export const qwenStreamPreset: StreamJsonPreset = {
   protocols: ["stream-json"],
 }
 
-export const builtinPresets: StreamJsonPreset[] = [claudeCliPreset, ampPreset, qwenStreamPreset]
+// ───────────────────────────── Pi ─────────────────────────────
+
+/**
+ * Pi coding agent in RPC mode (`pi --mode rpc`): newline JSON commands on stdin
+ * ({type:"prompt", message}), events on stdout, rewritten to Claude frames by the "pi" dialect.
+ * Pi has no MCP and no permission prompts, so it works without Baton's bus tools (a short brief).
+ * Untested here: the CLI wasn't installed when this preset was written.
+ */
+export const piPreset: StreamJsonPreset = {
+  id: "pi",
+  displayName: "Pi",
+  binaries: ["pi"],
+  dialect: "pi",
+  buildArgs(cfg, launch) {
+    const args = ["--mode", "rpc"]
+    if (cfg.model) args.push("--model", cfg.model)
+    if (launch.resumeId) args.push("--session", launch.resumeId)
+    return args
+  },
+  encodeUser: (text) => ({ type: "prompt", message: text }),
+  steer: "none",
+  queue: "host",
+  interrupt: "signal",
+  control: false,
+  systemPrompt: "first-message",
+  capabilities: {
+    steer: false,
+    interrupt: true,
+    resume: false,
+    fork: false,
+    diff: true,
+    usage: true,
+    cost: false,
+    permissions: false,
+    mcp: false,
+    models: [],
+  },
+  installHint: "install Pi: npm i -g @mariozechner/pi-coding-agent (untested here)",
+  protocols: ["rpc"],
+}
+
+export const builtinPresets: StreamJsonPreset[] = [claudeCliPreset, ampPreset, qwenStreamPreset, piPreset]

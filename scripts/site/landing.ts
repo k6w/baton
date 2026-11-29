@@ -105,7 +105,12 @@ const MEASURES: [string, string, string, string][] = [
 /** [title, keys or command, text, doc] */
 type Row = [string, string, string, string]
 const CONTROL: Row[] = [
-  ["One inbox", "ctrl+a", "Approvals, plans to sign off, stuck agents and merge conflicts collect in one list. Approve with one key.", "keybindings.html"],
+  [
+    "One inbox",
+    "ctrl+a",
+    "Approvals, questions agents ask you, plans to sign off, stuck agents and merge conflicts collect in one list. Approve with one key.",
+    "tui.html",
+  ],
   [
     "Budgets",
     "budget.run_usd",
@@ -113,10 +118,28 @@ const CONTROL: Row[] = [
     "configuration.html",
   ],
   ["Deny rules", "action = deny", "Rules that refuse matching commands and edits for every agent, in every mode, yolo included.", "configuration.html"],
+  [
+    "Hunk by hunk",
+    "ctrl+d",
+    "Read every worker’s diff before it merges. Accept or reject single hunks; a rejected one is reverted in the worker’s copy and the worker is told.",
+    "workspaces.html",
+  ],
 ]
 const TEAM: Row[] = [
   ["Roles", "role: tester", "Tester, reviewer, debugger, security, frontend or your own. Read-only roles can’t edit files.", "roles.html"],
-  ["Skills and notes", ".baton/skills", "Your skills reach every agent. Facts the team learns go into notes that new workers start with.", "roles.html"],
+  [
+    "Skills and notes",
+    ".baton/skills",
+    "Fourteen built-in skills, from debugging and code review to UI testing, plus your own, reach every agent. Facts the team learns go into notes that new workers start with.",
+    "roles.html",
+  ],
+  ["Done means", "done_when", "Plan tasks say when they are done and what not to touch. UI work has to come with screenshots that exist.", "workspaces.html"],
+  [
+    "Review loops",
+    "review_loop",
+    "A reviewer sends notes back to the author until it approves. The lead gets one result with the verdict history.",
+    "orchestration.html",
+  ],
   [
     "Track record",
     "pick_agent",
@@ -125,7 +148,12 @@ const TEAM: Row[] = [
   ],
 ]
 const REACH: Row[] = [
-  ["Phone and web", "baton web --lan", "Scan the QR code to follow a run, approve and send tasks from your phone.", "remote.html"],
+  [
+    "Phone and web",
+    "baton web --lan",
+    "Scan the QR code to pair your phone. Follow a run, approve, answer questions and send tasks; a phone runs only the commands you allow.",
+    "remote.html",
+  ],
   ["Headless", "baton run --json", "Run a whole team from a script or CI and read the result as JSON.", "cli.html"],
   ["GitHub", "baton issue 42", "Start from an issue; /pr opens a draft pull request from what merged.", "integrations.html"],
   [
@@ -190,7 +218,7 @@ ${score()}
 <section class="charge" aria-labelledby="charge-h">
 <div class="sec-head"><h2 id="charge-h">You stay in charge</h2><p>Agents ask before they do anything you haven’t allowed, and one switch sets how much that is.</p></div>
 <div class="charge-grid">${dial}${rows(CONTROL)}</div>
-<figure class="still"><img src="assets/media/tui-inbox.png" alt="The inbox open over the running team: codex-1 asks to run git diff --stat, with keys to allow once, always allow, deny or always deny" width="1400" height="788" loading="lazy"><figcaption><kbd>ctrl</kbd>+<kbd>n</kbd> opens the inbox over the running team. <kbd>a</kbd> allows this request once.</figcaption></figure>
+<figure class="still"><img src="assets/media/tui-inbox.png" alt="The inbox open over the running team: codex-1 asks to run git diff --stat, with keys to allow once, always allow, deny or always deny" width="1400" height="788" loading="lazy"><figcaption><kbd>ctrl</kbd>+<kbd>a</kbd> opens the inbox over the running team. <kbd>a</kbd> allows this request once.</figcaption></figure>
 </section>
 
 <section class="team" aria-labelledby="team-h">
@@ -202,7 +230,7 @@ ${rows(TEAM)}
 <div class="sec-head"><h2 id="agents-h">The agents you already use</h2><p>Baton runs each vendor’s own CLI through its real interface, with your own login. Nothing is re-implemented and no credentials pass through Baton.</p></div>
 <ul class="agent-list">${AGENTS.map(([name, logo, how]) => `<li>${agentLogo(logo)}<span>${esc(name)}</span><code>${esc(how)}</code></li>`).join("")}
 <li>${MARK.replace('class="mark"', 'class="alogo"')}<span>Baton’s own agent</span><code>any model</code></li></ul>
-<p class="agents-more">Also Droid, Auggie, Kilo, Aider and Crush; any ACP agent, any CLI that takes a prompt, and remote A2A agents, from config. <a href="agents.html">Agents and providers</a></p>
+<p class="agents-more">Also Droid, Auggie, Kilo, Aider and Crush, with presets for Grok and Pi; any ACP agent, any CLI that takes a prompt, and remote A2A agents, from config. <a href="agents.html">Agents and providers</a></p>
 </section>
 
 <section class="reach" aria-labelledby="reach-h">

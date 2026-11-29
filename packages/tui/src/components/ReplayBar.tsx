@@ -1,7 +1,7 @@
 /**
  * Replay timeline: play/pause, speed, position, and markers for the moments that matter
  * (agents starting, merges, failures, approvals, reviews, plans). Keys: space play/pause,
- * [ ] ±10s, , . previous/next moment, - + speed, 0 start, esc leave.
+ * [ ] ±10s, , . previous/next moment, - + speed, 0 start, f fork the team from here, esc leave.
  */
 import { formatDuration } from "@batonsh/kernel"
 import { useKeyboard } from "@opentui/solid"
@@ -23,9 +23,32 @@ const MARK: Record<string, { ch: string; token: "success" | "error" | "warning" 
   task: { ch: "◆", token: "primary" },
 }
 
+/** The event a fork at the replay's position branches from (the last one applied). */
+export function forkPoint(r: Pick<Replay, "events" | "index">): { runId: string; seq: number } | undefined {
+  const e = r.events[Math.max(0, r.index - 1)]
+  return e ? { runId: e.runId, seq: e.seq } : undefined
+}
+
 export function ReplayBar(props: { replay: Replay; width: number; onExit: () => void }) {
   const ui = useUi()
   const [tick, setTick] = createSignal(0)
+  let forking = false
+  const fork = async () => {
+    const at = forkPoint(props.replay)
+    const forkRun = ui.forkRun ?? (ui.client ? (p: { runId: string; seq: number }) => ui.client!.call("run.fork", p) : undefined)
+    if (!at || !forkRun || forking) return
+    forking = true
+    try {
+      const r = await forkRun(at)
+      ui.toast(
+        `forked at #${at.seq}: ${r.agents.map((a) => `${a.name} (${a.mode === "native" ? "session fork" : "from a summary"})`).join(", ")}; they run in the live team`,
+      )
+    } catch (e) {
+      ui.toast(`fork failed: ${e instanceof Error ? e.message : String(e)}`, "error")
+    } finally {
+      forking = false
+    }
+  }
   const off = props.replay.onChange(() => {
     setTick((t) => t + 1)
     ui.bump()
@@ -43,6 +66,7 @@ export function ReplayBar(props: { replay: Replay; width: number; onExit: () => 
     else if (ks === "+" || ks === "=") r.faster(1)
     else if (ks === "-") r.faster(-1)
     else if (ks === "0") r.seek(0)
+    else if (ks === "f") void fork()
     else if (k.name === "escape" && !ui.zoomed()) props.onExit()
   })
   const lines = () => {
@@ -69,7 +93,15 @@ export function ReplayBar(props: { replay: Replay; width: number; onExit: () => 
     const cur = Math.min(barW - 1, Math.floor((pos / total) * barW))
     for (let i = 0; i < cur; i++) if (cells[i]!.text === "─") cells[i] = { text: "━", fg: t.accent }
     cells[cur] = { text: "●", fg: t.text, bold: true }
-    const keys: Seg[] = [keycap(t, "space"), { text: " ", fg: t.textMuted }, keycap(t, ", ."), { text: " moments ", fg: t.textMuted }, keycap(t, "esc")]
+    const keys: Seg[] = [
+      keycap(t, "space"),
+      { text: " ", fg: t.textMuted },
+      keycap(t, ", ."),
+      { text: " moments ", fg: t.textMuted },
+      keycap(t, "f"),
+      { text: " fork ", fg: t.textMuted },
+      keycap(t, "esc"),
+    ]
     return toStyled(
       [
         { segs: [...head, ...cells, { text: time, fg: t.textMuted }] },

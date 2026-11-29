@@ -32,7 +32,7 @@ test("headings, quotes, rules, code blocks and tables", () => {
   expect(out[0]?.segs[0]?.bold).toBe(true)
   expect(rows).toContain("▎ careful")
   expect(rows.some((r) => /^─+$/.test(r))).toBe(true)
-  expect(out.find((l) => l.segs.some((s) => s.text === " const a = 1"))?.bg).toBe(t.backgroundElement)
+  expect(out.find((l) => l.segs.some((s) => s.text === "const"))?.bg).toBe(t.backgroundElement)
   expect(rows.some((r) => r.startsWith("a") && r.includes("│"))).toBe(true)
   expect(rows.some((r) => r.includes("┼"))).toBe(true)
 })

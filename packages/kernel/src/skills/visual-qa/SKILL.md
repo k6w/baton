@@ -6,6 +6,8 @@ description: Screenshot a web UI at 1440/1024/768/390 wide, look at every image,
 
 Tests prove the code runs; only screenshots prove the page looks right. This skill is how to take
 them, how to read them and how to report what you saw.
+Driving flows, asserting console/network/accessibility and feeding worst-case data is `ui-testing`;
+animation review is `motion`.
 
 ## 1. Get the page running
 

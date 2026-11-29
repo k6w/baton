@@ -58,7 +58,18 @@ export class ClaudeTranslator {
   private streamMsgId?: string
   /** Fallback accumulation when results carry no modelUsage. */
   private usageAcc = { input: 0, cachedInput: 0, output: 0, reasoning: 0 }
+  /** Prompt size of the latest main-loop request: the context window in use. */
+  private contextTokens = 0
   private readonly id: (prefix: string) => string
+  /**
+   * Background work still running: the CLI's own level signal (background_tasks_changed, the
+   * live non-ambient tasks) once it has sent one; until then, run_in_background Bash calls and
+   * backgrounded tasks paired with their task_notification.
+   */
+  private bgLevel?: Set<string>
+  private bgTracked = new Set<string>()
+  private bgTaskKey = new Map<string, string>()
+  private bgSeen = false
 
   constructor(private opts: TranslatorOptions) {
     this.id = opts.id ?? newId
@@ -66,6 +77,12 @@ export class ClaudeTranslator {
 
   get busy(): boolean {
     return this.turn !== undefined
+  }
+
+  /** Background jobs still running (undefined: this session never started one, so nothing to report). */
+  get backgroundCount(): number | undefined {
+    if (!this.bgSeen) return undefined
+    return this.bgLevel ? this.bgLevel.size : this.bgTracked.size
   }
 
   get currentTurnId(): string | undefined {
@@ -266,8 +283,25 @@ export class ClaudeTranslator {
         type: "log",
         data: { level: "warn", message: `API retry ${m.attempt ?? "?"}/${m.max_retries ?? "?"}${m.error ? `: ${String(m.error)}` : ""}` },
       })
+    } else if (m.subtype === "background_tasks_changed" && Array.isArray(m.tasks)) {
+      const live = (m.tasks as Input[]).filter((t) => t && t.ambient !== true && typeof t.task_id === "string")
+      this.bgLevel = new Set(live.map((t) => t.task_id as string))
+      this.bgSeen = true
+    } else if (m.subtype === "task_started" && typeof m.task_id === "string") {
+      const tool = typeof m.tool_use_id === "string" ? m.tool_use_id : undefined
+      if (m.ambient !== true && m.skip_transcript !== true && (m.is_backgrounded === true || (tool && this.bgTracked.has(tool)))) {
+        const key = tool ?? m.task_id
+        this.bgTracked.add(key)
+        this.bgTaskKey.set(m.task_id, key)
+        this.bgSeen = true
+      }
+    } else if (m.subtype === "task_notification" && typeof m.task_id === "string") {
+      const key = this.bgTaskKey.get(m.task_id) ?? (typeof m.tool_use_id === "string" ? m.tool_use_id : m.task_id)
+      this.bgTaskKey.delete(m.task_id)
+      this.bgTracked.delete(key)
+      this.bgLevel?.delete(m.task_id)
     }
-    // session_state_changed / task_* / hook_* frames: turn state is tracked from prompts and results.
+    // session_state_changed / other task_* / hook_* frames: turn state is tracked from prompts and results.
     if (Array.isArray(m.user_message_uuids)) this.consume(m.user_message_uuids)
     return out
   }
@@ -321,6 +355,11 @@ export class ClaudeTranslator {
     const parent = typeof m.parent_tool_use_id === "string" ? m.parent_tool_use_id : undefined
     if (!parent) this.consume(m.user_message_uuids)
     const msgId = String(msg.id ?? this.id("msg"))
+    const mu = msg.usage as Input | undefined
+    if (mu && !parent) {
+      const ctx = [mu.input_tokens, mu.cache_read_input_tokens, mu.cache_creation_input_tokens].reduce((s: number, v) => s + (typeof v === "number" ? v : 0), 0)
+      if (ctx > 0) this.contextTokens = ctx
+    }
     const c = this.counters(this.fullCounters, msgId)
     const content = Array.isArray(msg.content) ? (msg.content as Block[]) : []
     for (const block of content) {
@@ -375,6 +414,10 @@ export class ClaudeTranslator {
         },
       },
     ]
+    if (name === "Bash" && input.run_in_background === true) {
+      this.bgTracked.add(id)
+      this.bgSeen = true
+    }
     if (name === "TodoWrite" && !parent) {
       const entries = todosToPlan(input)
       if (entries) out.push({ type: "plan.updated", data: { entries } })
@@ -463,7 +506,13 @@ export class ClaudeTranslator {
         out.push({ type: "tool.update", data: { toolCallId: id, status: "failed", summary: this.interrupting ? "Interrupted" : "No result" } })
       }
     if (this.interrupting) out.push({ type: "turn.interrupted", data: { turnId: turn.turnId } })
-    else out.push({ type: "turn.completed", data: { turnId: turn.turnId, ...(reason ? { stopReason: reason } : {}) } })
+    else {
+      const background = this.backgroundCount
+      out.push({
+        type: "turn.completed",
+        data: { turnId: turn.turnId, ...(reason ? { stopReason: reason } : {}), ...(background !== undefined ? { background } : {}) },
+      })
+    }
     for (const [id, t] of this.tools) if (t.done) this.tools.delete(id)
     this.interrupting = false
     this.turn = undefined
@@ -485,13 +534,25 @@ export class ClaudeTranslator {
       let cached = 0
       let output = 0
       let reasoning = 0
+      let window = 0
       for (const u of models) {
+        window = Math.max(window, n(u.contextWindow))
         cached += n(u.cacheReadInputTokens)
         input += n(u.inputTokens) + n(u.cacheCreationInputTokens) + n(u.cacheReadInputTokens)
         output += n(u.outputTokens)
         reasoning += n(u.thinkingTokens)
       }
-      return { input, cachedInput: cached, output, reasoning, ...(cost !== undefined ? { costUsd: cost } : {}), source: "reported", mode: "cumulative" }
+      return {
+        input,
+        cachedInput: cached,
+        output,
+        reasoning,
+        ...(cost !== undefined ? { costUsd: cost } : {}),
+        ...(this.contextTokens ? { contextTokens: this.contextTokens } : {}),
+        ...(window ? { contextLimit: window } : {}),
+        source: "reported",
+        mode: "cumulative",
+      }
     }
     // Older CLIs: per-turn main-loop usage only; accumulate ourselves.
     const u = m.usage as Input | undefined

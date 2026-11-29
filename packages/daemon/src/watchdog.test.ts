@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { displayStatus } from "@batonsh/kernel"
 import { startDaemon } from "./daemon.ts"
 
 test("watchdog flags silent busy agents and tells the lead", async () => {
@@ -24,6 +25,27 @@ test("watchdog flags silent busy agents and tells the lead", async () => {
   const n = rt.store.query({ types: ["agent.attention"], agentId: w.agentId }).length
   rt.watchdog(Date.now() + 20 * 60_000)
   expect(rt.store.query({ types: ["agent.attention"], agentId: w.agentId }).length).toBe(n)
+  await d.stop()
+})
+
+test("watchdog: an agent waiting on its question is never stuck, and shows as a question", async () => {
+  const root = mkdtempSync(join(tmpdir(), "baton-wdq-"))
+  const d = await startDaemon({
+    projectRoot: root,
+    ephemeral: true,
+    socketPath: join(root, "s.sock"),
+    overrides: { orchestrator: { agent: "mock" }, bus: { heartbeat_s: 0 } },
+  })
+  const rt = d.runtime
+  const w = await rt.spawn({ adapter: "mock", name: "asker", options: { speed: 0, steps: ["ask"] } })
+  await rt.promptAgent(w.agentId, "ask me")
+  for (let i = 0; i < 200 && ![...rt.state.questions.values()].some((q) => q.agentId === w.agentId); i++) await Bun.sleep(10)
+  expect(rt.state.agents.get(w.agentId)?.status).toBe("awaiting_approval")
+  expect(displayStatus(rt.state, w.agentId)).toBe("question")
+  rt.watchdog(Date.now() + 60 * 60_000)
+  expect(rt.state.agents.get(w.agentId)?.attention).toBeUndefined()
+  const { remoteView } = await import("./remote.ts")
+  expect(remoteView(rt).agents.find((a) => a.id === w.agentId)?.question).toBe(true)
   await d.stop()
 })
 

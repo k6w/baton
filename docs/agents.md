@@ -25,17 +25,29 @@ LM Studio — see [native-agent.md](native-agent.md).
 | `claude` | Claude Code | Claude Agent SDK, streaming input + `canUseTool` | ✓ | ✓ |
 | `codex` | OpenAI Codex | `codex app-server` (JSON-RPC, types generated from the installed version) | ✓ `turn/steer` | ✓ |
 | `opencode` | OpenCode | `opencode serve` (HTTP + server-sent events) + `@opencode-ai/sdk` | queued | ✓ |
-| `gemini`, `cursor`, `copilot`, `goose`, `qwen`, `kiro`, `droid`, `cline`, `auggie`, `kimi`, `kilo`, `mistral-vibe`, `junie`, `opencode-acp`, `claude-acp`, `codex-acp` | ACP agents | Agent Client Protocol over stdio (Baton is the client and provides `fs/*` and `terminal/*`) | queued | ✓ |
+| `gemini`, `cursor`, `copilot`, `goose`, `qwen`, `kiro`, `droid`, `cline`, `auggie`, `kimi`, `kilo`, `mistral-vibe`, `junie`, `opencode-acp`, `claude-acp`, `codex-acp`, `grok` (untested here), `agy-acp` (untested here) | ACP agents | Agent Client Protocol over stdio (Baton is the client and provides `fs/*` and `terminal/*`) | queued | ✓ |
 | `claude-cli`, `amp`, `qwen-stream` | stream-json CLIs | NDJSON in and out | ✓ where the CLI supports it | decided by the CLI's own permission mode |
-| `aider`, `crush`, `agy` | prompt-taking CLIs | one process per turn in a pseudo-terminal; changes detected with a git snapshot and shown as diffs | queued | decided by the CLI |
+| `pi` (untested here) | Pi coding agent | `pi --mode rpc`: newline JSON commands in, events out; no MCP, so it gets a short brief instead of Baton's bus tools | queued | decided by the CLI |
+| `aider`, `crush`, `agy` | prompt-taking CLIs | one process per turn in a pseudo-terminal; changes detected with a git snapshot and shown as diffs. On Windows a multi-line or very long prompt goes via `--message-file` (aider), stdin (crush) or one flattened line (agy), since a `.cmd` shim cuts arguments at the first line break | queued | decided by the CLI |
 | `exec` | any CLI | `command` + `args` with `{prompt}` / `{model}` placeholders | queued | decided by the CLI |
 | `acp` | any ACP agent | `command` / `args` from config | queued | ✓ |
 | `baton` | Baton's own agent, on **any model provider** (Anthropic, OpenAI, OpenRouter, Ollama, LM Studio, any OpenAI-compatible) | in-process agent loop (AI SDK) with file, search, edit and shell tools + Baton's bus over MCP — see [native-agent.md](native-agent.md) | ✓ | ✓ |
 | `a2a` | any [A2A](https://a2a-protocol.org) agent | Agent2Agent JSON-RPC (v1.0 and v0.3), streaming or polling — see [a2a.md](a2a.md) | queued | decided by the remote agent |
 | `mock` | simulated (no tokens) — with `options = { delegate = true }` a mock lead really runs the team through the bus: spawns workers, waits, summarises (offline tests and SDK scripts) | in-process | ✓ | ✓ |
 
+Claude Code specifics: the model list and each model's effort levels come from the CLI itself, read once per
+session (a short list of aliases stands in until it answers), so a new model shows up without a Baton update.
+`AskUserQuestion` reaches you as a question in Baton's inbox and the answers go back to Claude. A turn that ends
+with background work still running (`run_in_background` commands, background tasks) says so, and Claude reports
+its context window use for the gauge on its card.
+
 "Queued" means a message sent while the agent is busy is delivered as soon as its current turn ends, or
 immediately if you ask for `interrupt` delivery.
+
+Grok runs as `grok agent --no-leader stdio`. Antigravity (`agy`) is also found in `%LOCALAPPDATA%\agy\bin`, and Baton
+sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` for it (its updater opens a console window). On Windows Baton runs the
+`.exe` behind an npm `.cmd` shim when it can find one, and moves a stream-json CLI's system prompt into the first
+message when the command line can't carry it.
 
 ### What each adapter maps
 

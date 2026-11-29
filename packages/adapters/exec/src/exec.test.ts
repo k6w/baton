@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import { startHarness, tempWorkspace } from "../../testkit/src/index.ts"
-import { cleanTerminal, createExecAdapter, execAdapters } from "./index.ts"
+import { cleanTerminal, createExecAdapter, EXEC_PRESETS, execAdapters, planExecTurn } from "./index.ts"
 
 const script = join(import.meta.dir, "fixtures", "fake-cli.sh")
 
@@ -77,4 +77,40 @@ describe("exec adapter", () => {
   test("presets are registered", () => {
     expect(execAdapters.map((a) => a.id)).toEqual(["aider", "crush", "agy", "exec"])
   })
+})
+
+describe("exec prompts through Windows shims", () => {
+  const preset = (id: string) => EXEC_PRESETS.find((p) => p.id === id)!
+  const cfg = { cwd: "C:\\w" }
+  const text = "You are w.\n\n---\n\nfix the bug"
+  test("argv when the command line can carry it", () => {
+    expect(planExecTurn(preset("aider"), cfg, text, "C:\\bin\\aider.exe", { windows: true }).via).toBe("argv")
+    expect(planExecTurn(preset("aider"), cfg, text, "/bin/aider.cmd", { windows: false }).via).toBe("argv")
+  })
+  test("aider gets a message file, crush stdin, others one flattened line", () => {
+    const a = planExecTurn(preset("aider"), cfg, text, "C:\\npm\\aider.cmd", { windows: true, promptFile: "C:\\t\\prompt.md" })
+    expect(a.via).toBe("file")
+    expect(a.args).toContain("--message-file")
+    expect(a.args).toContain("C:\\t\\prompt.md")
+    expect(a.args.join(" ")).not.toContain("fix the bug")
+    const c = planExecTurn(preset("crush"), cfg, text, "C:\\npm\\crush.cmd", { windows: true })
+    expect(c).toEqual({ args: ["run", "-q"], via: "stdin", stdin: text })
+    const g = planExecTurn(preset("agy"), cfg, text, "C:\\npm\\agy.cmd", { windows: true })
+    expect(g.via).toBe("flattened")
+    expect(g.args.some((x) => /[\r\n]/.test(x))).toBe(false)
+    expect(g.args.join(" ")).toContain("fix the bug")
+  })
+  test("a long prompt leaves the command line even for an exe", () => {
+    const long = "x".repeat(20_000)
+    expect(planExecTurn(preset("crush"), cfg, long, "C:\\bin\\crush.exe", { windows: true }).via).toBe("stdin")
+    const g = planExecTurn(preset("agy"), cfg, long, "C:\\bin\\agy.exe", { windows: true })
+    expect(g.via).toBe("flattened")
+    expect(g.args.join("").length).toBeLessThan(16_000)
+  })
+})
+
+test("agy disables its auto-updater; its installer dir is searched", async () => {
+  expect(EXEC_PRESETS.find((p) => p.id === "agy")?.env).toEqual({ AGY_CLI_DISABLE_AUTO_UPDATE: "true" })
+  const { extraBinDirs } = await import("@batonsh/protocol")
+  if (process.platform === "win32") expect(extraBinDirs().some((d) => /agy[\\/]bin$/i.test(d))).toBe(true)
 })

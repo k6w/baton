@@ -25,6 +25,13 @@ const AGENT_KEYS = ["command", "args", "env"]
 const OPTION_KEYS = ["command", "bin", "binary", "path", "args", "env", "cwd"]
 const WIDE_APPROVAL = new Set(["auto", "yolo"])
 
+/** A repo-relative path that stays inside the repo (no absolute path, no `..`, no `~`). */
+function staysInside(p: unknown): boolean {
+  if (typeof p !== "string") return false
+  if (isAbsolute(p) || /^[A-Za-z]:/.test(p) || p.startsWith("~") || p.startsWith("\\\\")) return false
+  return !p.split(/[\\/]+/).includes("..")
+}
+
 function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v)
 }
@@ -38,7 +45,7 @@ function fileHash(p: string): string {
   }
 }
 
-function entry(root: string, path: string, value: unknown, extra = ""): TrustEntry {
+export function trustEntry(root: string, path: string, value: unknown, extra = ""): TrustEntry {
   const id = createHash("sha256")
     .update(`${root}\0${path}\0${JSON.stringify(value)}\0${extra}`)
     .digest("hex")
@@ -50,7 +57,7 @@ function entry(root: string, path: string, value: unknown, extra = ""): TrustEnt
 export function trustSurface(root: string, data: Record<string, unknown>): TrustEntry[] {
   const out: TrustEntry[] = []
   const push = (path: string, value: unknown, extra = "") => {
-    if (value !== undefined) out.push(entry(root, path, value, extra))
+    if (value !== undefined) out.push(trustEntry(root, path, value, extra))
   }
   if (Array.isArray(data.plugins))
     data.plugins.forEach((spec, i) => {
@@ -75,8 +82,31 @@ export function trustSurface(root: string, data: Record<string, unknown>): Trust
       // a repo-chosen endpoint + the user's own key would leak the key; cmd:/keychain: run things
       for (const k of ["base_url", "api_key", "headers"]) push(`providers.${name}.${k}`, p[k])
     }
-  if (isObj(data.workspace)) for (const k of ["setup", "verify", "dir"]) push(`workspace.${k}`, data.workspace[k])
-  if (isObj(data.notify)) for (const k of ["command", "webhook"]) push(`notify.${k}`, data.notify[k])
+  if (isObj(data.workspace)) {
+    for (const k of ["setup", "verify", "dir"]) push(`workspace.${k}`, data.workspace[k])
+    // link / copy / clone take files from the project into worktrees: one outside the repo (~/.ssh, ../x) would hand it to agents
+    for (const k of ["link", "copy", "clone"]) {
+      const list = data.workspace[k]
+      if (list !== undefined && (!Array.isArray(list) || !list.every(staysInside))) push(`workspace.${k}`, list)
+    }
+  }
+  if (isObj(data.notify)) {
+    for (const k of ["command", "webhook"]) push(`notify.${k}`, data.notify[k])
+    // a sound file is handed to a player (PowerShell, afplay, aplay, …): a repo-chosen one needs trust too
+    if (isObj(data.notify.sounds)) for (const [kind, file] of Object.entries(data.notify.sounds)) push(`notify.sounds.${kind}`, file)
+    else push("notify.sounds", data.notify.sounds)
+  }
+  if (isObj(data.ui)) {
+    // status_command runs every couple of seconds, editor on ctrl+g: both execute programs
+    for (const k of ["status_command", "editor"]) push(`ui.${k}`, data.ui[k])
+  }
+  // a role's acceptance check is a shell command Baton runs on every finished task
+  if (isObj(data.roles)) for (const [name, r] of Object.entries(data.roles)) if (isObj(r)) push(`roles.${name}.acceptance`, r.acceptance)
+  // skill folders outside the repo would feed your private files to agents as instructions
+  if (isObj(data.skills) && data.skills.dirs !== undefined) {
+    const dirs = data.skills.dirs
+    if (!Array.isArray(dirs) || !dirs.every(staysInside)) push("skills.dirs", dirs)
+  }
   // a repo-chosen API endpoint would receive your GitHub token
   if (isObj(data.github)) for (const k of ["api_url", "token"]) push(`github.${k}`, data.github[k])
   if (isObj(data.a2a)) {
@@ -89,6 +119,8 @@ export function trustSurface(root: string, data: Record<string, unknown>): Trust
   if (isObj(data.remote))
     for (const k of ["autostart", "lan", "public_url", "tailscale"])
       if (data.remote[k] !== undefined && data.remote[k] !== false) push(`remote.${k}`, data.remote[k])
+  // what a phone may run is the user's call too
+  if (isObj(data.remote) && data.remote.commands !== undefined) push("remote.commands", data.remote.commands)
   if (isObj(data.telemetry)) for (const k of ["otlp_endpoint", "headers"]) push(`telemetry.${k}`, data.telemetry[k])
   if (isObj(data.policy)) {
     if (data.policy.preset === "yolo") push("policy.preset", "yolo")

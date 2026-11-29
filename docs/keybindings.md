@@ -1,6 +1,12 @@
 # Keybindings
 
-Every action is a command with an id, and bindings are just data. To rebind, map ids to keys in `[keys]`:
+Every action is a command with an id, and bindings are just data. The easiest way to rebind is
+**Settings › Keys** (`f2`, then the last section): it lists every command with its keys. Press enter and
+then the new key to rebind, `a` to add a second key, backspace to unbind and `r` to reset to the default.
+A key that another command already uses is flagged on the row. Changes are written to `[keys]` in the
+project or global config (`s` switches), comments kept, and apply at once.
+
+You can also edit `[keys]` by hand:
 
 ```toml
 [keys]
@@ -15,9 +21,24 @@ Avoid `ctrl+i`, `ctrl+m` and `ctrl+[`: terminals send them as Tab, Enter and Esc
 Names: letters, digits, symbols (`?`, `@`, `/`), `enter`, `escape`, `tab`, `space`, `backspace`, `up` /
 `down` / `left` / `right`, `pageup` / `pagedown`, `home` / `end`, `f1`–`f12`.
 
+**Leader chords.** Set `ui.leader = "ctrl+x"` and use `<leader>` in a binding for a two-key chord:
+
+```toml
+[ui]
+leader = "ctrl+x"
+
+[keys]
+"costs.open" = "<leader> c"     # ctrl+x, then c
+"scores.open" = "<leader> s"
+```
+
+After the leader the hint bar shows `ctrl+x …` and the keys that can follow. A key that matches no chord
+cancels it; so does waiting 1.5 s. Plain two-key sequences work too (`"g g"` in the grid context).
+
 **Contexts.** A binding is active in one context:
 - `global`: everywhere. While you're typing, only bindings with modifier keys or special keys fire.
-- `input`: the main input has focus.
+- `input`: the main input has focus. Input bindings win over global ones with the same key, so
+  ctrl+r, ctrl+g and ctrl+s act on the message box while you type and do their global job everywhere else.
 - `grid`: an agent card has focus (press `tab`).
 - `zoom`: one agent is zoomed.
 
@@ -31,8 +52,8 @@ The `?` overlay lists your current bindings and flags any conflicts.
 | `app.shutdown` (stop daemon + agents) | `ctrl+q` | global |
 | `inbox.open` (everything that needs you) / `approvals.allow` | `ctrl+a` / `ctrl+y` | global |
 | `attention.next` (jump to the next ⚑) | `ctrl+n` | global |
-| `settings.open` | `ctrl+s`, `f2` | global |
-| `history.open` (past runs: resume, export) | `ctrl+r` | global |
+| `settings.open` | `ctrl+s`, `f2` (while typing, ctrl+s stashes the draft: use f2) | global |
+| `history.open` (past runs: resume, export) | `ctrl+r` (from the grid; while typing it searches your messages) | global |
 | `costs.open` | `ctrl+e` | global |
 | `guide.open`, `recipes.open`, `welcome.open` | (unbound; `/guide`, `/recipes`, `/welcome`) | global |
 | `theme.pick` | `ctrl+t` | global |
@@ -40,7 +61,13 @@ The `?` overlay lists your current bindings and flags any conflicts.
 | `autonomy.cycle` (normal → auto → YOLO → ask, every agent) | `shift+tab` | input |
 | `autonomy.yolo` (toggle YOLO) | (unbound; `/yolo`) | global |
 | `changes.open` (worker branches, diff, merge) | `ctrl+d` | global |
-| `tasks.open` (task plan) | `ctrl+g` | global |
+| `tasks.open` (task plan) | `ctrl+g` (from the grid; while typing it opens your editor) | global |
+| `input.historySearch` (search your past messages; again for older) | `ctrl+r` | input |
+| `input.editor` (write the message in `$VISUAL` / `$EDITOR`) | `ctrl+g` | input |
+| `input.stash` (park the draft; again to bring it back) | `ctrl+s` | input |
+| `input.undoClear` (bring back the draft esc cleared) | `ctrl+z` | input |
+| `view.verbose` (verbose transcripts: thoughts, full tool output) | `ctrl+o` | global |
+| `view.todos` (every agent's todo list) | `alt+t` | global |
 | `pane.diff` | `d` | grid |
 | `layout.cycle` | `ctrl+l` | global |
 | `focus.next` / `focus.prev` | `tab` / `shift+tab` | global |
@@ -56,13 +83,32 @@ The `?` overlay lists your current bindings and flags any conflicts.
 | `zoom.search` / `zoom.next` / `zoom.prev` | `/` / `n` / `shift+n` | zoom |
 | `zoom.copy` / `zoom.copyAll` / `zoom.save` | `y` / `shift+y` / `w` | zoom |
 | `zoom.top` / `zoom.bottom` | `g` / `shift+g` | zoom |
+| `zoom.nextTool` / `zoom.prevTool` (select a tool call) | `]` / `[` | zoom |
+| `zoom.toggleTool` (expand / collapse it) / `zoom.expandAll` | `enter` / `e` | zoom |
 | `orch.interrupt` | `escape` (clears the input first) | input |
-| `toggle.bus` / `toggle.thoughts` | `ctrl+b` / `ctrl+o` | global |
+| `toggle.bus` / `toggle.thoughts` | `ctrl+b` / (unbound; `/thoughts`) | global |
 | `toggle.icons`, `toggle.border`, `toggle.look`, `toggle.density`, `toggle.animations` | (unbound; in the palette) | global |
+| `timeline.open` (team timeline) | `alt+l` (`/timeline`) | global |
+| `talk.open` (conversations between agents) | `alt+c` (`/talk [agent]`); `b` on a card opens that agent's | global, grid |
+| `radar.open` (conflict radar) | `alt+r` (`/radar`) | global |
+| `pane.takeover` (take the wheel of the focused worker) | `shift+t` (`/takeover <agent>`) | grid |
+| `digest.open` (while you were away, last 30 min) | (unbound; `/away [minutes]`) | global |
 
-In the approvals inbox: `a`/Enter allow once · `A` always allow · `d` deny · `D` always deny.
+In the approvals inbox: `a` allow once · `A` always allow · `d` deny · `D` always deny · `s` stop that agent's turn (and deny).
 In Changes: Enter/`v` diff · `m` merge · `u` undo merge · `s` sync · `r` review.
-In the inbox: `a`/`A`/`d`/`D` answer approvals, Enter jumps to anything else. In a peek: `a`/`d` answer, `r` reply, `z` zoom, `v` diff, `x` stop. In the diff view: `m` merge, Esc back.
+In the inbox: `a`/`A`/`d`/`D` answer approvals, Enter jumps to anything else. In a peek: `a`/`d` answer, `r` reply, `z` zoom, `v` diff, `x` stop. In the diff view: `j`/`k` move, `[`/`]` previous/next hunk, `a` accept the hunk, `x` reject it (reverted in the worker's worktree; the worker is told), `c` comment on a line, `C` send the comments, `m` merge, Esc back.
 In the task plan: `a` approve / `x` reject a proposed plan.
-In the input: Tab completes `@names`, `/commands` and their arguments; ↑/↓ moves through history.
+In the timeline: ←/→ scrub (shift: 8 columns), ↑/↓ lane, `+`/`-` zoom, `home`/`end` start / now, Enter opens the replay at that moment.
+In conversations: ↑/↓ conversation, PgUp/PgDn scroll, `r` write into the thread as you (sent to both agents).
+In the conflict radar: ↑/↓ file, Enter fold a folder, `s` sync the agents on it, `m` message them about it.
+Taking the wheel: the worker's own CLI (`claude --resume`, `codex resume`, `opencode --session`) runs in its worktree inside Baton; every key goes to it, ctrl+c included. ctrl+] (or quitting the CLI) hands it back, and Baton resumes the same session. With `ui.takeover = "attach"` the CLI gets the whole terminal instead.
+In a replay: `f` forks the team at that moment (`/fork <event#> [agents…]` from the live run).
+"While you were away": coming back to the terminal (or out of focus mode) after `ui.digest_after_s` (300 s; 0 = never) shows what happened, and number keys jump to it.
+In History: `/` search (task, run name, agent, date), `n` name a run, `P` pin it to the top, Enter resume, `p` replay, `e`/`h`/`E` export.
+In the input: `!name` / `!all` interrupts; `!!command` runs a shell command in the project root and shows its output in the orchestrator pane (killed after 2 minutes, logged; only from the terminal, never the web view). Tab completes `@names`, `/commands` and their arguments; ↑/↓ moves through history.
 Mouse: click a card to focus it, double-click to zoom.
+
+**Hint bar.** The bar above the status line shows the keys that matter right now, and changes with what
+you're doing: completions open, history search, vim normal mode, a chord waiting for its second key.
+`ui.hints = "auto"` (default) retires a hint once you've used its key three times; `"always"` keeps them
+and `"never"` hides the bar.

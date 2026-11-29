@@ -2,6 +2,8 @@
  * Teaching surfaces: the first-run Welcome tour, the Guide (short illustrated lessons you can
  * try out on the spot), and the Recipes gallery.
  */
+import { existsSync } from "node:fs"
+import { loadConfig, projectPaths } from "@batonsh/kernel"
 import { STYLES } from "@batonsh/themes"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import { createMemo, createResource, createSignal, Show } from "solid-js"
@@ -10,7 +12,20 @@ import { AUTONOMY_INFO, type Autonomy } from "../autonomy.ts"
 import { useUi } from "../context.ts"
 import { keyString } from "../keymap.ts"
 import { clip, type Line, type Seg, width as sw, wrap } from "../lines.ts"
-import { loadOnboarding, saveOnboarding, suggestTasks } from "../onboarding.ts"
+import {
+  batonCommand,
+  type DetectedAdapter,
+  type DoctorFix,
+  doctorChecks,
+  type FileChange,
+  loadOnboarding,
+  loginCommand,
+  restoreFiles,
+  saveOnboarding,
+  snapshotDiff,
+  snapshotFiles,
+  suggestTasks,
+} from "../onboarding.ts"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
 import { center, keycap, logo, markup, progress, stepDots, swatch } from "../ui/widgets.ts"
@@ -148,20 +163,41 @@ export function WelcomeOverlay(props: WelcomeProps) {
     const list = agents() ?? []
     const installed = list.filter((x) => x.installed && x.id !== "mock" && x.id !== "acp")
     out.push({ segs: [{ text: "On this machine  ", fg: t.textMuted }, ...(agents.loading ? [{ text: "detecting…", fg: t.textSubtle }] : [])] })
-    const chips: Seg[] = []
+    // one chip per agent (version, login state), wrapped to the width
+    let row: Seg[] = []
+    let rowW = 0
     for (const x of installed.slice(0, 8)) {
       const look = agentLook(ui, { adapter: x.id, name: x.id })
       const ok = x.auth !== "missing"
-      chips.push(
+      const chip: Seg[] = [
         { text: ` ${look.glyph} `, fg: look.color, bold: true },
         { text: x.id, fg: t.text },
-        { text: ok ? " ●  " : " ○  ", fg: ok ? t.success : t.warning },
-      )
+        { text: x.version ? ` v${x.version.replace(/^v/, "")}` : "", fg: t.textSubtle },
+        { text: x.auth === "ok" ? " ● logged in  " : x.auth === "missing" ? " ○ not logged in  " : " ●  ", fg: ok ? t.success : t.warning },
+      ]
+      const cw = chip.reduce((n, s) => n + sw(s.text), 0)
+      if (row.length && rowW + cw > w) {
+        out.push({ segs: row })
+        row = []
+        rowW = 0
+      }
+      row.push(...chip)
+      rowW += cw
     }
-    if (chips.length) out.push({ segs: chips })
+    if (row.length) out.push({ segs: row })
     const missing = installed.filter((x) => x.auth === "missing")
     if (missing.length)
-      out.push({ segs: [{ text: clip(` ○ not logged in: ${missing.map((x) => `${x.id} (${x.authHint ?? "log in"})`).join(", ")}`, w), fg: t.warning }] })
+      out.push({
+        segs: [
+          {
+            text: clip(
+              ` ○ not logged in: ${missing.map((x) => `${x.id} (${loginCommand(x) ? `baton login ${x.id}` : (x.authHint ?? "log in")})`).join(", ")}`,
+              w,
+            ),
+            fg: t.warning,
+          },
+        ],
+      })
     if (!agents.loading && installed.length === 0)
       for (const l of wrap("No agent CLIs found. Install Claude Code, Codex or OpenCode — or run `baton demo` to watch simulated agents.", w))
         out.push({ segs: [{ text: l, fg: t.warning }] })
@@ -381,6 +417,7 @@ Baton runs a small background daemon per project. It starts coding agents — Cl
 - \`@codex-2\` text → one agent directly. Injected into its current turn when it supports that, otherwise queued.
 - \`@all\` or \`@role:reviewer\` → broadcast.
 - \`!codex-2\` or \`!all\` → interrupt.
+- \`!!git status\` → run a shell command in the project root; its output shows here (stopped after 2 minutes).
 - \`/spawn codex 3 refactor\` → three Codex agents labelled "refactor".
 
 ## On the agent cards
@@ -698,6 +735,230 @@ export function RecipesOverlay(props: { onClose: () => void; onPick: (name: stri
       />
       <Txt value={segs({ text: "─".repeat(W() - 4), fg: ui.theme().borderSubtle })} />
       <Txt value={toStyled(detail(), W() - 4, H() - listH() - 4)} height={H() - listH() - 4} />
+    </Modal>
+  )
+}
+
+// ───────────────────────────── Tips ─────────────────────────────
+
+/** Tips for the empty lead pane (one at a time, rotating). Keys are command ids, shown as your bindings. */
+export const TIPS: { text: string; key?: string }[] = [
+  { text: "Talk to one agent directly with @name, or to everyone with @all." },
+  { text: "Search what you typed before:", key: "input.historySearch" },
+  { text: "Every change lands in a worktree first. Review and merge from Changes:", key: "changes.open" },
+  { text: "Jump to whatever needs you:", key: "attention.next" },
+  { text: "Switch between condensed and verbose transcripts:", key: "view.verbose" },
+  { text: "See every agent's todo list:", key: "view.todos" },
+  { text: "Autonomy goes from ask-first to YOLO for the whole team:", key: "autonomy.cycle" },
+  { text: "Rebind any key in Settings > Keys:", key: "settings.open" },
+  { text: "/recipe implement-review runs a writer and a reviewer from different vendors." },
+  { text: "/doctor checks your terminal, agents and logins." },
+  { text: "!!command runs a shell command here and shows its output inline." },
+  { text: "Put your own script in the status bar with ui.status_command." },
+]
+
+/** The tip to show: rotates every 20 s, starting where the last session left off. */
+export function tipAt(start: number, now: number): number {
+  return (((start + Math.floor(now / 20_000)) % TIPS.length) + TIPS.length) % TIPS.length
+}
+
+/** Lines for the empty lead pane: what to do, one rotating tip, and the palette as the way to everything. */
+export function emptyPaneLines(ui: ReturnType<typeof useUi>, width: number, tipIndex: number): Line[] {
+  const t = ui.theme()
+  const out: Line[] = [{ segs: [{ text: "" }] }]
+  for (const l of wrap("Type a task for the orchestrator, @name to talk to an agent directly, or /spawn codex 3 to start agents.", width))
+    out.push({ segs: [{ text: l, fg: t.textMuted }] })
+  const tip = TIPS[tipIndex % TIPS.length]!
+  const k = tip.key ? ui.keymap.keysFor(tip.key)[0] : undefined
+  out.push({ segs: [{ text: "" }] })
+  const lines = wrap(tip.text, Math.max(10, width - 8 - (k ? k.length + 3 : 0)))
+  for (const [i, l] of lines.entries())
+    out.push({
+      segs: [
+        { text: i === 0 ? "tip  " : "     ", fg: t.accent, bold: true },
+        { text: l, fg: t.textMuted },
+        ...(i === lines.length - 1 && k ? [{ text: " " }, keycap(t, ui.keymap.display(k))] : []),
+      ],
+    })
+  out.push({ segs: [{ text: "" }] })
+  out.push({ segs: [keycap(t, ui.keymap.display(ui.keymap.keysFor("app.palette")[0] ?? "ctrl+p")), { text: " for everything else", fg: t.textMuted }] })
+  return out
+}
+
+// ───────────────────────────── Doctor ─────────────────────────────
+
+/** /doctor: the same checks as `baton doctor`, each with a mark; enter runs a check's fix. */
+export function DoctorOverlay(props: { onClose: () => void; onFix: (fix: DoctorFix) => void }) {
+  const ui = useUi()
+  const dims = useTerminalDimensions()
+  const root = ui.run.projectRoot || process.cwd()
+  const [adapters] = createResource(async () =>
+    ui.client ? ((await ui.client.call("agents.detect", {}).catch(() => ({ adapters: [] }))).adapters as DetectedAdapter[]) : [],
+  )
+  const loaded = loadConfig({ projectRoot: root })
+  const checks = createMemo(() =>
+    doctorChecks({
+      env: process.env,
+      platform: process.platform,
+      has: (cmd) => !!Bun.which(cmd),
+      layers: loaded.layers,
+      errors: loaded.errors,
+      untrusted: loaded.untrusted,
+      initialized: existsSync(projectPaths(root).config),
+      adapters: adapters.loading ? undefined : adapters(),
+      daemon: ui.client ? { pid: ui.client.daemonPid, agents: [...ui.run.agents.values()].filter((a) => a.status !== "exited").length } : undefined,
+    }),
+  )
+  const fixable = () => checks().filter((c) => c.fix)
+  const [sel, setSel] = createSignal(0)
+  useKeyboard((k) => {
+    const n = fixable().length
+    if (k.name === "escape" || k.name === "q") props.onClose()
+    else if (n && (k.name === "down" || k.name === "j")) setSel((i) => (i + 1) % n)
+    else if (n && (k.name === "up" || k.name === "k")) setSel((i) => (i - 1 + n) % n)
+    else if (k.name === "return" || k.name === "enter") {
+      const c = fixable()[sel()]
+      if (c?.fix) props.onFix(c.fix)
+    }
+  })
+  const W = () => Math.min(100, dims().width - 4)
+  const lines = createMemo<Line[]>(() => {
+    const t = ui.theme()
+    const out: Line[] = []
+    let group = ""
+    const active = fixable()[sel()]
+    for (const c of checks()) {
+      if (c.group !== group) {
+        if (group) out.push({ segs: [] })
+        group = c.group
+        out.push({ segs: [{ text: group, fg: t.primary, bold: true }] })
+      }
+      const mark = c.level === "ok" ? { text: "✓", fg: t.success } : c.level === "warn" ? { text: "!", fg: t.warning } : { text: "✗", fg: t.error }
+      const on = c === active
+      const bg = on ? t.selection : undefined
+      const fix = c.fix ? `  ⏎ ${c.fix.label}` : ""
+      out.push({
+        bg,
+        segs: [
+          { text: "  ", bg },
+          { ...mark, bold: true, bg },
+          { text: ` ${clip(c.text, W() - 8 - sw(fix))}`, fg: c.level === "ok" ? t.textMuted : t.text, bg },
+          { text: on ? fix : c.fix ? "  ⏎" : "", fg: t.accent, bg },
+        ],
+      })
+    }
+    return out
+  })
+  const H = () => Math.min(dims().height - 2, lines().length + 3)
+  const problems = () => checks().filter((c) => c.level !== "ok").length
+  return (
+    <Modal title={problems() ? `Doctor · ${problems()} to look at` : "Doctor · all good"} width={W()} height={H()} hint="↑↓ pick · enter fix · esc close">
+      <Txt wrapMode="none" value={toStyled(lines(), W() - 4, H() - 3)} />
+    </Modal>
+  )
+}
+
+// ───────────────────────────── /init ─────────────────────────────
+
+/** /init: runs `baton init`, shows what it wrote as a diff; k keeps it, d discards it (files restored). */
+export function InitOverlay(props: { onClose: () => void; command?: string[] }) {
+  const ui = useUi()
+  const dims = useTerminalDimensions()
+  const root = ui.run.projectRoot || process.cwd()
+  const before = snapshotFiles(root)
+  const [state, setState] = createSignal<{ phase: "running" | "done" | "failed"; changes: FileChange[]; output: string }>({
+    phase: "running",
+    changes: [],
+    output: "",
+  })
+  const [scroll, setScroll] = createSignal(0)
+  let decided = false
+  void (async () => {
+    try {
+      const proc = Bun.spawn([...(props.command ?? batonCommand()), "init", "--yes"], {
+        windowsHide: true,
+        cwd: root,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, NO_COLOR: "1" },
+      })
+      const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
+      const changes = snapshotDiff(before, snapshotFiles(root))
+      setState({ phase: code === 0 ? "done" : "failed", changes, output: `${out}${err}`.trim() })
+    } catch (e) {
+      setState({ phase: "failed", changes: [], output: e instanceof Error ? e.message : String(e) })
+    }
+  })()
+  const finish = (keep: boolean) => {
+    if (decided) return
+    decided = true
+    if (!keep) restoreFiles(root, before)
+    ui.toast(keep ? "kept the new project setup" : "discarded: the files are back as they were")
+    if (keep) void ui.client?.call("config.reload", {}).catch(() => {})
+    props.onClose()
+  }
+  useKeyboard((k) => {
+    const s = state()
+    if (s.phase === "running") return
+    const ks = keyString(k)
+    if (!s.changes.length) {
+      if (k.name === "escape" || k.name === "return" || k.name === "enter" || ks === "q") props.onClose()
+      return
+    }
+    if (ks === "k" || k.name === "return" || k.name === "enter") finish(true)
+    else if (ks === "d" || k.name === "escape") finish(false)
+    else if (k.name === "down" || ks === "j") setScroll((x) => x + 1)
+    else if (k.name === "up") setScroll((x) => Math.max(0, x - 1))
+    else if (k.name === "pagedown") setScroll((x) => x + 10)
+    else if (k.name === "pageup") setScroll((x) => Math.max(0, x - 10))
+  })
+  const W = () => Math.min(100, dims().width - 4)
+  const H = () => Math.min(dims().height - 2, 34)
+  const lines = createMemo<Line[]>(() => {
+    const t = ui.theme()
+    const s = state()
+    if (s.phase === "running") return [{ segs: [{ text: "running baton init…", fg: t.textMuted }] }]
+    const out: Line[] = []
+    if (!s.changes.length) {
+      out.push({
+        segs: [
+          {
+            text: s.phase === "failed" ? "baton init failed:" : "Nothing to change: this project is already set up.",
+            fg: s.phase === "failed" ? t.error : t.success,
+          },
+        ],
+      })
+      for (const l of s.output.split("\n").slice(-12)) out.push({ segs: [{ text: clip(l, W() - 4), fg: t.textMuted }] })
+      return out
+    }
+    for (const c of s.changes) {
+      out.push({
+        segs: [
+          { text: c.kind === "created" ? "+ " : "± ", fg: t.accent },
+          { text: c.file, fg: t.text, bold: true },
+          { text: `  ${c.kind}`, fg: t.textMuted },
+        ],
+      })
+      for (const l of c.lines) {
+        const add = l.startsWith("+")
+        const del = l.startsWith("-")
+        const bg = add ? t.diffAddedBg : del ? t.diffRemovedBg : undefined
+        out.push({ bg, segs: [{ text: clip(l, W() - 4), fg: add ? t.diffAdded : del ? t.diffRemoved : t.diffContext, bg }] })
+      }
+      out.push({ segs: [] })
+    }
+    return out
+  })
+  const bodyH = () => H() - 3
+  return (
+    <Modal
+      title="Set up this project"
+      width={W()}
+      height={H()}
+      hint={state().phase === "running" ? "working…" : state().changes.length ? "k keep · d discard · ↑↓ scroll" : "esc close"}
+    >
+      <Txt wrapMode="none" value={toStyled(lines().slice(Math.min(scroll(), Math.max(0, lines().length - bodyH()))), W() - 4, bodyH())} />
     </Modal>
   )
 }

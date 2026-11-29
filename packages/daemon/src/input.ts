@@ -5,11 +5,19 @@ import { addNote, FEATURES, type FeatureKey, isFeature, readNotes, setFeature } 
  *   @name [@name2] text    → straight to those agents (bypassing the orchestrator)
  *   @all text / @role:x    → broadcast
  *   !name                  → interrupt that agent (!all for everyone)
+ *   !!command              → run a shell command in the project root (output shown to you)
  *   anything else          → the orchestrator
  */
+import { runCapture, shellCommand } from "@batonsh/protocol"
+import { forgetRawConfig } from "./extra-config.ts"
 import { fetchIssue, issueTask, openPr, planPr } from "./github.ts"
+import { formatPoll, startPoll } from "./poll.ts"
 import { listRecipes, renderRecipe } from "./recipes.ts"
+import { remoteInputRefusal } from "./remote-allow.ts"
 import type { Runtime } from "./runtime.ts"
+import { type Clock, describeWhen, scheduleLines, schedulerFor, splitSchedule } from "./schedule.ts"
+import { handBack } from "./takeover.ts"
+import { describeMembers, noteRecipe, readTeams, recipeUsed, removeTeam, saveTeam, teamLines } from "./teams.ts"
 
 export interface InputResult {
   routedTo: string[]
@@ -17,6 +25,53 @@ export interface InputResult {
   inputIds?: string[]
   command?: string
   output?: string
+  /** `!!command`: what ran and what it printed. */
+  shell?: ShellRun
+}
+
+export interface ShellRun {
+  command: string
+  output: string
+  exitCode: number | null
+  timedOut: boolean
+  durationMs: number
+}
+
+/** `!!` commands are killed (with their whole process tree) after this long. */
+export const SHELL_TIMEOUT_MS = 120_000
+/** Output kept from a `!!` command (its tail). */
+const SHELL_MAX_OUTPUT = 64_000
+
+/**
+ * `!!command`: the user runs a shell command in the project root. It goes through the policy like
+ * any execute action — the user typed it, so it is allowed whatever the rules say — and is logged.
+ */
+export async function runUserShell(rt: Runtime, command: string, opts: { who?: string; timeoutMs?: number } = {}): Promise<ShellRun> {
+  const who = opts.who ?? "user"
+  const decision = rt.policy.decide({ agentId: "user", agentName: who, adapter: "user", title: `Bash(${command})`, kind: "execute", detail: command })
+  rt.emit({ type: "log", data: { level: "info", message: `${who} ran !!${command} in ${rt.projectRoot} (policy: ${decision}; allowed: typed by the user)` } })
+  const started = Date.now()
+  const timeoutMs = opts.timeoutMs ?? SHELL_TIMEOUT_MS
+  // only a tail is ever held (`!!yes` must not fill the daemon's memory); the rest is drained and dropped
+  const r: Awaited<ReturnType<typeof runCapture>> = await runCapture(shellCommand(command), {
+    cwd: rt.projectRoot,
+    timeoutMs,
+    maxBytes: SHELL_MAX_OUTPUT * 4,
+  }).catch((e: unknown) => ({
+    code: null as number | null,
+    stdout: "",
+    stderr: e instanceof Error ? e.message : String(e),
+    timedOut: false,
+  }))
+  let output = `${r.stdout}${r.stderr}`.replace(/\s+$/, "")
+  if (output.length > SHELL_MAX_OUTPUT || r.dropped) {
+    const cut = Math.max(0, output.length - SHELL_MAX_OUTPUT)
+    output = `… (${r.dropped ? `earlier output (${r.dropped} bytes) and ${cut}` : cut} characters cut)\n${output.slice(-SHELL_MAX_OUTPUT)}`
+  }
+  if (r.timedOut) output += `${output ? "\n" : ""}(timed out after ${Math.round(timeoutMs / 1000)}s — stopped)`
+  const run = { command, output, exitCode: r.timedOut ? null : r.code, timedOut: r.timedOut, durationMs: Date.now() - started }
+  rt.emit({ type: "log", data: { level: run.exitCode === 0 ? "info" : "warn", message: `!!${command} → ${r.timedOut ? "timed out" : `exit ${r.code}`}` } })
+  return run
 }
 
 export const DAEMON_COMMANDS: Record<string, string> = {
@@ -39,16 +94,50 @@ export const DAEMON_COMMANDS: Record<string, string> = {
   recipe: "/recipe <name> <task> — run a proven multi-agent workflow (best-of-3, plan-execute, …)",
   issue: "/issue <n|url> — hand a GitHub issue to the orchestrator",
   pr: "/pr [title] — preview a pull request from what this run merged · /pr confirm [title] — push + open it",
+  team: "/team [name [task]] · /team save <name> · /team remove <name> — saved teams with their track record",
+  schedule:
+    '/schedule "<when>" <command> — run it later / repeatedly ("every weekday 9:00", "every 30m", "in 20m", cron) · /schedule list · /schedule cancel <id>',
+  after: "/after <agent> <command> — run it when that agent next reports",
+  "ask-all": "/ask-all [--fresh n] [--agents a,b] [--adapters x,y] <question> — ask agents the same read-only question, answers side by side",
   approve: "/approve [all] — approve the oldest (or all) pending requests",
   deny: "/deny [all] — deny the oldest (or all) pending requests",
 }
 
-/** `who`: the person who typed it (shared runs) — the receiving agent's next turn is attributed to them. */
-export async function handleInput(rt: Runtime, raw: string, opts: { who?: string } = {}): Promise<InputResult> {
+/**
+ * `who`: the person who typed it (shared runs) — the receiving agent's next turn is attributed to them.
+ * `delivery`: how it reaches a busy agent (`auto`: steer when the adapter can, else queue).
+ * `shell`: `!!command` may run (only for someone at this machine's terminal: never the web view or MCP clients).
+ */
+export async function handleInput(
+  rt: Runtime,
+  raw: string,
+  opts: {
+    who?: string
+    shell?: boolean
+    delivery?: "auto" | "steer" | "queue"
+    /** `remote`: typed in the web view: commands it schedules are held to `[remote] commands` too. */
+    origin?: "remote"
+    /** A plain message for the lead: no /command, !interrupt, !!shell or @mention, whatever it starts with. */
+    plain?: boolean
+  } = {},
+): Promise<InputResult> {
   const text = raw.trim()
+  const mode = opts.delivery === "steer" || opts.delivery === "queue" ? opts.delivery : undefined
   if (!text) return { routedTo: [] }
+  if (opts.plain) {
+    const orch = await rt.ensureOrchestrator()
+    return { routedTo: [orch.info.name], inputIds: [await rt.userInput(orch.info.agentId, text, { who: opts.who, mode })] }
+  }
 
   if (text.startsWith("/")) return await handleCommand(rt, text, opts)
+
+  if (text.startsWith("!!")) {
+    const command = text.slice(2).trim()
+    if (!command) throw new Error("usage: !!<command> — runs it in the project root")
+    if (!opts.shell) throw new Error("!!commands only run from Baton in your terminal")
+    const shell = await runUserShell(rt, command, { who: opts.who })
+    return { routedTo: [], command: "shell", shell }
+  }
 
   if (text.startsWith("!")) {
     const target = text.slice(1).trim() || "all"
@@ -76,18 +165,40 @@ export async function handleInput(rt: Runtime, raw: string, opts: { who?: string
     }
     // each agent gets it as the user's own input: pending until it reads it (input.* events)
     const inputIds: string[] = []
-    for (const t of targets.values()) inputIds.push(await rt.userInput(t.agentId, rest, { who: opts.who }))
+    for (const t of targets.values()) inputIds.push(await rt.userInput(t.agentId, rest, { who: opts.who, mode }))
     return { routedTo: [...targets.values()].map((t) => t.name), inputIds }
   }
 
   const orch = await rt.ensureOrchestrator()
-  const inputId = await rt.userInput(orch.info.agentId, text, { who: opts.who })
+  const inputId = await rt.userInput(orch.info.agentId, text, { who: opts.who, mode })
   return { routedTo: [orch.info.name], inputIds: [inputId] }
 }
 
-async function handleCommand(rt: Runtime, text: string, opts: { who?: string } = {}): Promise<InputResult> {
+/** Start the runtime's scheduler: due commands run as if typed (by the person who scheduled them). */
+export function startScheduler(rt: Runtime, clock?: Clock) {
+  return schedulerFor(
+    rt,
+    async (command, entry) => {
+      // scheduled from a phone: still only what a phone may run (checked again: the config may have changed)
+      const refused = entry.origin === "remote" ? remoteInputRefusal(rt, command) : undefined
+      if (refused) throw new Error(refused)
+      return handleInput(rt, command, { who: entry.who ?? "schedule", ...(entry.origin ? { origin: entry.origin } : {}) })
+    },
+    clock,
+  )
+}
+
+/** A command a phone schedules must itself pass the phone's allowlist. */
+function checkScheduled(rt: Runtime, command: string, origin: "remote" | undefined) {
+  const refused = origin === "remote" ? remoteInputRefusal(rt, command) : undefined
+  if (refused) throw new Error(refused)
+}
+
+async function handleCommand(rt: Runtime, text: string, opts: { who?: string; origin?: "remote" } = {}): Promise<InputResult> {
   const [cmdRaw, ...args] = text.slice(1).split(/\s+/)
   const cmd = (cmdRaw ?? "").toLowerCase()
+  /** The command's text after its name, as typed (quotes kept). */
+  const rest = text.slice(1 + (cmdRaw ?? "").length).trim()
   const byName = (n: string | undefined) => {
     if (!n) throw new Error("agent name required")
     const a = rt.findAgent(n)
@@ -168,47 +279,80 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string } =
           : "no team notes yet (/notes add <text>, or agents add them with the note tool)",
       }
     }
-    case "team": {
-      const teams = rt.config.teams
-      const team = args[0] ? teams[args[0]] : undefined
-      if (!team) {
-        const names = Object.keys(teams)
+    case "team":
+    case "teams": {
+      const sub = args[0]?.toLowerCase()
+      if (sub === "save") {
+        const name = args[1]
+        if (!name) throw new Error("usage: /team save <name> — saves the workers running now (and the recipe used) to [teams]")
+        const r = saveTeam(rt, name, recipeUsed(rt))
         return {
           routedTo: [],
-          command: cmd,
-          output: names.length
-            ? `teams: ${names.join(", ")} · /team <name> [task]`
-            : 'no teams yet: [teams] frontend = [{ role = "frontend" }, { role = "tester", adapter = "codex" }] in .baton/config.toml',
+          command: "team",
+          output: `saved team ${name}: ${describeMembers(r.members)}${r.members[0]?.recipe ? ` · recipe ${r.members[0].recipe}` : ""} (${r.path}) · /team ${name} [task] starts it`,
+        }
+      }
+      if (sub === "remove" || sub === "delete") {
+        if (!args[1]) throw new Error("usage: /team remove <name>")
+        const removed = removeTeam(rt.projectRoot, args[1])
+        forgetRawConfig(rt.config)
+        if (removed) delete rt.config.teams[args[1]]
+        return { routedTo: [], command: "team", output: removed ? `removed team ${args[1]}` : `no team "${args[1]}" in .baton/config.toml` }
+      }
+      const teams = readTeams(rt)
+      const team = sub && sub !== "list" ? teams.find((t) => t.name === args[0]) : undefined
+      if (!team) {
+        if (sub && sub !== "list") throw new Error(`no team "${args[0]}"${teams.length ? ` (teams: ${teams.map((t) => t.name).join(", ")})` : ""}`)
+        return {
+          routedTo: [],
+          command: "team",
+          output: teams.length
+            ? `${teamLines(rt).join("\n")}\n/team <name> [task] starts one · /team save <name> saves the workers running now`
+            : 'no teams yet: /team save <name> saves the workers running now, or [teams] frontend = [{ role = "frontend" }, { role = "tester", adapter = "codex" }] in .baton/config.toml',
         }
       }
       const lead = rt.orchestrator()
       const names: string[] = []
-      for (const m of team)
+      for (const m of team.members)
         for (let i = 0; i < (m.count ?? 1); i++)
           names.push(
             (
               await rt.spawn({
                 adapter: m.adapter ?? "",
                 ...(m.role ? { role: m.role } : {}),
+                ...(m.model ? { model: m.model } : {}),
+                ...(m.skills?.length ? { skills: m.skills } : {}),
                 label: m.label ?? m.role,
                 ...(lead ? { parentId: lead.info.agentId } : {}),
               })
             ).name,
           )
       const task = args.slice(1).join(" ").trim()
-      // the lead coordinates the team it was given (and gets the task, if there is one)
+      const recipe = task && team.recipe ? listRecipes(rt.projectRoot).find((x) => x.name === team.recipe) : undefined
+      // the lead coordinates the team it was given (and gets the task — through the team's recipe when it has one)
       if (lead)
         await rt.promptAgent(
           lead.info.agentId,
-          `[baton] Team "${args[0]}" is ready: ${names.join(", ")}. Give them work with send_message (they are idle).${task ? `\n\nTask: ${task}` : ""}`,
+          `[baton] Team "${team.name}" is ready: ${names.join(", ")}. Give them work with send_message (they are idle).${
+            recipe ? `\n\n${renderRecipe(recipe, task)}` : task ? `\n\nTask: ${task}` : ""
+          }`,
           { from: "user" },
         )
-      return { routedTo: names, command: cmd, output: `team ${args[0]}: ${names.join(", ")}` }
+      if (recipe) noteRecipe(rt, recipe.name)
+      return { routedTo: names, command: "team", output: `team ${team.name}: ${names.join(", ")}${recipe ? ` · recipe ${recipe.name}` : ""}` }
     }
     case "kill": {
       const targets = args[0] === "all" ? [...rt.agents.values()].filter((a) => !a.info.isOrchestrator && !a.closing) : [byName(args[0])]
       for (const t of targets) await rt.kill(t.info.agentId)
       return { routedTo: targets.map((t) => t.info.name), command: cmd, output: `killed ${targets.length}` }
+    }
+    case "handback": {
+      // give a taken-over worker back to Baton without its take-over window (e.g. after a crash)
+      const targets = args[0] === "all" || !args[0] ? [...rt.agents.values()].filter((a) => a.held) : [byName(args[0])]
+      if (!targets.length) return { routedTo: [], command: cmd, output: "nothing is taken over" }
+      const back = targets.filter((t) => handBack(rt, t.info.agentId).ok)
+      if (!back.length) throw new Error(`${targets[0]?.info.name} isn't taken over`)
+      return { routedTo: back.map((t) => t.info.name), command: cmd, output: `handed back: ${back.map((t) => t.info.name).join(", ")}` }
     }
     case "interrupt": {
       const targets = !args[0] || args[0] === "all" ? [...rt.agents.values()].filter((a) => a.busy) : [byName(args[0])]
@@ -340,6 +484,7 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string } =
       if (!task) throw new Error(`usage: /recipe ${r.name} <task>`)
       const orch = await rt.ensureOrchestrator()
       await rt.promptAgent(orch.info.agentId, renderRecipe(r, task), { from: "user" })
+      noteRecipe(rt, r.name)
       return { routedTo: [orch.info.name], command: cmd, output: `${r.title}: started` }
     }
     case "plan": {
@@ -347,6 +492,54 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string } =
       if (verdict !== "approve" && verdict !== "reject") throw new Error(DAEMON_COMMANDS.plan)
       const ok = rt.collab.decidePlan(verdict === "approve", args.slice(1).join(" ") || undefined)
       return { routedTo: [], command: cmd, output: ok ? `plan ${verdict === "approve" ? "approved" : "rejected"}` : "no plan is waiting for approval" }
+    }
+    case "schedule":
+    case "schedules": {
+      const sched = startScheduler(rt)
+      const sub = args[0]?.toLowerCase()
+      if (!sub || sub === "list") {
+        const lines = scheduleLines(sched)
+        return { routedTo: [], command: "schedule", output: lines.length ? lines.join("\n") : `nothing scheduled · ${DAEMON_COMMANDS.schedule}` }
+      }
+      if (sub === "cancel" || sub === "rm" || sub === "remove") {
+        const ids = args.slice(1)
+        if (!ids.length) throw new Error("usage: /schedule cancel <id> (ids are in /schedule list)")
+        const gone = ids.filter((id) => sched.cancel(id))
+        if (!gone.length) throw new Error(`no scheduled entry ${ids.join(", ")} (see /schedule list)`)
+        return { routedTo: [], command: "schedule", output: `cancelled ${gone.join(", ")}` }
+      }
+      const parsed = splitSchedule(rest, Date.now())
+      if (!parsed?.command) throw new Error(`usage: ${DAEMON_COMMANDS.schedule}`)
+      checkScheduled(rt, parsed.command, opts.origin)
+      const e = sched.add(parsed.when.text, parsed.command, opts.who, opts.origin)
+      return { routedTo: [], command: "schedule", output: `${e.id}: ${describeWhen(e)} → ${e.command} (next ${new Date(e.nextAt as number).toLocaleString()})` }
+    }
+    case "after": {
+      const sched = startScheduler(rt)
+      if (args[0]?.toLowerCase() === "cancel") {
+        if (!args[1] || !sched.cancel(args[1])) throw new Error("usage: /after cancel <id> (ids are in /schedule list)")
+        return { routedTo: [], command: "after", output: `cancelled ${args[1]}` }
+      }
+      const agent = args[0]
+      const command = rest.slice((agent ?? "").length).trim()
+      if (!agent || !command) throw new Error(`usage: ${DAEMON_COMMANDS.after}`)
+      checkScheduled(rt, command, opts.origin)
+      const e = sched.after(agent.replace(/^@/, ""), command, opts.who, opts.origin)
+      return { routedTo: [], command: "after", output: `${e.id}: when ${e.agent} reports → ${e.command}` }
+    }
+    case "ask-all":
+    case "askall":
+    case "poll": {
+      const p = parseAskAll(args)
+      if (!p.question) throw new Error(`usage: ${DAEMON_COMMANDS["ask-all"]}`)
+      const poll = await startPoll(rt, { ...p, question: p.question, from: opts.who ?? "the user" })
+      const asked = poll.snapshot().answers.map((a) => a.agent)
+      // answers arrive as one note (on the lead's card when there is one) once everyone answered
+      void poll.done.then(
+        (r) => rt.emit({ type: "orch.note", data: { level: "info", text: formatPoll(r) } }, rt.orchestrator()?.info.agentId),
+        () => {},
+      )
+      return { routedTo: asked, command: "ask-all", output: `poll ${poll.pollId}: asking ${asked.join(", ")} — answers appear side by side when they are in` }
     }
     case "approve":
     case "deny": {
@@ -362,6 +555,26 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string } =
     default:
       throw new Error(`unknown command /${cmd}`)
   }
+}
+
+/** `/ask-all --fresh 2 --adapters claude,codex should we use zod?` → poll options. */
+export function parseAskAll(args: string[]): { question: string; fresh?: number; agents?: string[]; adapters?: string[] } {
+  const out: { question: string; fresh?: number; agents?: string[]; adapters?: string[] } = { question: "" }
+  const rest: string[] = []
+  const list = (v: string | undefined) =>
+    (v ?? "")
+      .split(",")
+      .map((x) => x.trim().replace(/^@/, ""))
+      .filter(Boolean)
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] as string
+    if (a === "--fresh" && /^\d+$/.test(args[i + 1] ?? "")) out.fresh = Math.min(8, Math.max(1, Number(args[++i])))
+    else if (a === "--agents") out.agents = list(args[++i])
+    else if (a === "--adapters") out.adapters = list(args[++i])
+    else rest.push(a)
+  }
+  out.question = rest.join(" ").trim()
+  return out
 }
 
 /** "autonomy: yolo — 3 agents switched; codex-2 keeps its sandbox until restarted" */

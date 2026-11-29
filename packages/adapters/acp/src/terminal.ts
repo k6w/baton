@@ -39,7 +39,7 @@ const PIPE_DRAIN_MS = 200
  * falling back to the pid itself while it is still running. Errors (already gone) are ignored.
  */
 export function killTree(proc: { pid: number; exitCode: number | null; signalCode: string | null }, signal: NodeJS.Signals = "SIGTERM"): void {
-  killProcessTree(proc.pid, signal, proc)
+  void killProcessTree(proc.pid, signal, proc)
 }
 
 export class TerminalManager {

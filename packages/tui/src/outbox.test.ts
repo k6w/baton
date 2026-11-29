@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { RunState } from "@batonsh/kernel"
 import type { BatonEvent } from "@batonsh/protocol"
 import { loadTheme } from "@batonsh/themes"
-import { directMessages, lastQueued, mentionsOf, pendingSends, sentLines } from "./outbox.ts"
+import { busyTargets, directMessages, lastQueued, mentionsOf, pendingSends, sentLines } from "./outbox.ts"
 
 let seq = 0
 const ev = (type: string, data: unknown, agentId?: string): BatonEvent =>
@@ -90,4 +90,18 @@ test("an agent that exits drops its pending inputs", () => {
 test("mentionsOf", () => {
   expect(mentionsOf("@a @b hi")).toEqual(["a", "b"])
   expect(mentionsOf("hi @a")).toBeUndefined()
+})
+
+test("busyTargets: the lead or the @mentioned agents that are working; commands reach nobody", () => {
+  const s = run()
+  expect(busyTargets("hello", s)).toEqual([])
+  s.apply(ev("turn.started", { turnId: "t1" }, "lead"))
+  expect(busyTargets("hello", s)).toEqual(["orchestrator"])
+  expect(busyTargets("@codex-1 hi", s)).toEqual([])
+  s.apply(ev("turn.started", { turnId: "t2" }, "w1"))
+  expect(busyTargets("@codex-1 hi", s)).toEqual(["codex-1"])
+  expect(busyTargets("@codex* hi", s)).toEqual(["codex-1"])
+  expect(busyTargets("/spawn codex", s)).toEqual([])
+  expect(busyTargets("!! ls", s)).toEqual([])
+  expect(busyTargets("", s)).toEqual([])
 })

@@ -80,6 +80,41 @@ describe("treeSpawner", () => {
     expect(stderr.join("")).toContain("parent up")
   }, 20_000)
 
+  test("POSIX: a CLI that ignores SIGTERM gets SIGKILL after the grace; each signal goes once", async () => {
+    const signals: string[] = []
+    const spawner = treeSpawner({
+      posix: true,
+      killGraceMs: 150,
+      // SIGTERM ignored (nothing happens); SIGKILL ends it
+      killTree: (pid, sig) => {
+        signals.push(sig)
+        if (sig === "SIGKILL" && pid) process.kill(pid, "SIGKILL")
+      },
+    })
+    const p = spawner({ command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"], env: { ...process.env }, signal: new AbortController().signal })
+    const exited = new Promise((r) => p.once("exit", r))
+    p.kill("SIGTERM")
+    p.kill("SIGTERM")
+    expect(signals).toEqual(["SIGTERM"])
+    await exited
+    expect(signals).toEqual(["SIGTERM", "SIGKILL"])
+    // and an explicit SIGKILL after SIGTERM is not swallowed
+    const signals2: string[] = []
+    const p2 = treeSpawner({
+      posix: true,
+      killGraceMs: 60_000,
+      killTree: (pid, sig) => {
+        signals2.push(sig)
+        if (sig === "SIGKILL" && pid) process.kill(pid, "SIGKILL")
+      },
+    })({ command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"], env: { ...process.env }, signal: new AbortController().signal })
+    const exited2 = new Promise((r) => p2.once("exit", r))
+    p2.kill("SIGTERM")
+    p2.kill("SIGKILL")
+    await exited2
+    expect(signals2).toEqual(["SIGTERM", "SIGKILL"])
+  }, 20_000)
+
   test("the SDK's abort signal stops the tree", async () => {
     const { script, pidFile } = parentScript(tempWorkspace())
     const ac = new AbortController()

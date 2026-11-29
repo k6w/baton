@@ -6,17 +6,24 @@ import { createHash } from "node:crypto"
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { type BatonConfig, checkForUpdate, loadConfig, projectPaths, type TrustEntry, updateCommand } from "@batonsh/kernel"
+import { type BatonConfig, checkForUpdate, ensureBatonGitignore, loadConfig, projectPaths, type TrustEntry, updateCommand } from "@batonsh/kernel"
 import { BATON_VERSION, ipcPath } from "@batonsh/protocol"
 import { ensureA2A, stopA2A } from "./a2a-server.ts"
 import { type ControlServer, startControlServer } from "./control.ts"
 import { attachDemoDirector } from "./demo.ts"
+import { gcWorktrees } from "./gc.ts"
+import { startScheduler } from "./input.ts"
 import { type McpHttpServer, startMcpServer } from "./mcp.ts"
 import { loadPlugins } from "./plugins.ts"
 import { ensureRemote, stopRemote } from "./remote.ts"
 import { attachRemoteNotify } from "./remote-notify.ts"
 import { Runtime } from "./runtime.ts"
+import { stopScheduler } from "./schedule.ts"
 import { TelemetryExporter } from "./telemetry.ts"
+import { worktreeRoot } from "./workspace.ts"
+
+/** How long after startup the worktree sweep runs (agents first). */
+const GC_DELAY_MS = 20_000
 
 export interface DaemonOptions {
   projectRoot: string
@@ -143,6 +150,10 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     })
   }
   warnUntrusted(loaded.untrusted)
+  // projects set up by an older Baton: pasted images (.baton/attachments) stay out of git
+  if (!opts.ephemeral) ensureBatonGitignore(opts.projectRoot)
+  // scheduled / chained commands (persisted in the state store) run from here on
+  startScheduler(runtime)
   await loadPlugins(runtime, loaded.layers, loaded.untrusted)
   attachRemoteNotify(runtime)
   // a newer Baton? asked once a day, after startup has settled (agents are detected first)
@@ -163,6 +174,32 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     first.unref?.()
     daily.unref?.()
   }
+  // worktree hygiene: once startup has settled, clear out worktrees of ended runs that hold nothing unmerged
+  if (!opts.ephemeral) {
+    const sweep = setTimeout(() => {
+      if (stopping) return
+      const ws = runtime.config.workspace
+      if (ws.cleanup === "never") return
+      const log = (message: string) => runtime.emit({ type: "log", data: { level: "debug", message: `gc: ${message}` } })
+      void gcWorktrees(opts.projectRoot, {
+        activeRuns: [runtime.runId],
+        inUse: () => runtime.collab.workspaces.inUse(),
+        worktreeDir: worktreeRoot(opts.projectRoot, ws),
+        exclude: [...ws.link, ...ws.copy],
+        log,
+      })
+        .then((items) => {
+          const n = items.filter((i) => i.action === "remove").length
+          if (n)
+            runtime.emit({
+              type: "log",
+              data: { level: "info", message: `gc: removed ${n} leftover worktree${n === 1 ? "" : "s"} / pin${n === 1 ? "" : "s"}` },
+            })
+        })
+        .catch((e) => log(`skipped: ${e instanceof Error ? e.message : e}`))
+    }, GC_DELAY_MS)
+    sweep.unref?.()
+  }
   const telemetry = config.telemetry.otlp_endpoint ? new TelemetryExporter(runtime, config.telemetry.otlp_endpoint) : undefined
 
   const mcp = startMcpServer(runtime, config.daemon.mcp_port)
@@ -180,6 +217,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       stopDemo?.()
       stopRemote(runtime)
       stopA2A(runtime)
+      stopScheduler(runtime)
       daemon.control.stop()
       await runtime.close()
       await telemetry?.stop()

@@ -59,3 +59,20 @@ test("usage.updated keeps the reported context window and its share", () => {
   s.append(run, { type: "usage.updated", data: { input: 60_000, cachedInput: 0, output: 20, reasoning: 0 } }, { agentId: "a" })
   expect(st.agents.get("a")?.usage.contextPct).toBe(62)
 })
+
+test("agent.checkpoint: the latest one on the agent; the agent's own ones in its feed, Baton's automatic ones not", () => {
+  const { st, s, run } = setup()
+  s.append(run, { type: "agent.checkpoint", data: { note: "(automatic)\n\nTodo: x", auto: true, reason: "interval" } }, { agentId: "a" })
+  expect(st.agents.get("a")?.checkpoint).toMatchObject({ auto: true, note: "(automatic)\n\nTodo: x" })
+  expect(st.feed("a").items.some((i) => i.kind === "note")).toBe(false)
+  s.append(run, { type: "agent.checkpoint", data: { note: "Goal: fix it\nNext: test" } }, { agentId: "a" })
+  const cp = st.agents.get("a")?.checkpoint
+  expect(cp?.auto).toBeUndefined()
+  expect(cp?.note).toContain("Goal: fix it")
+  expect(
+    st
+      .feed("a")
+      .items.filter((i) => i.kind === "note")
+      .map((i) => (i as { text: string }).text),
+  ).toEqual(["checkpoint: Goal: fix it"])
+})

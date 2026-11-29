@@ -1016,6 +1016,24 @@ export function contextGauge(pct: number | undefined, t: ResolvedTheme, cells = 
   ]
 }
 
+/** How long ago a checkpoint was saved, short: "now" · "4m" · "2h" · "3d". */
+export function checkpointAge(at: number, now: number): string {
+  const s = Math.max(0, Math.round((now - at) / 1000))
+  if (s < 60) return "now"
+  if (s < 3600) return `${Math.floor(s / 60)}m`
+  if (s < 86400) return `${Math.floor(s / 3600)}h`
+  return `${Math.floor(s / 86400)}d`
+}
+
+/** `ckpt 4m`: the agent's latest checkpoint (`auto` when Baton wrote it); nothing before the first one. */
+export function checkpointSegs(cp: AgentView["checkpoint"], now: number, t: ResolvedTheme): Seg[] {
+  if (!cp) return []
+  return [
+    { text: "ckpt ", fg: t.textSubtle },
+    { text: `${checkpointAge(cp.at, now)}${cp.auto ? " auto" : ""}`, fg: t.textMuted },
+  ]
+}
+
 const ADAPTER_TITLES: Record<string, string> = {
   claude: "Claude Code",
   codex: "OpenAI Codex",

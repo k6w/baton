@@ -7,6 +7,8 @@ import {
   type BusRow,
   busThreadLine,
   busThreads,
+  checkpointAge,
+  checkpointSegs,
   contextGauge,
   FeedRenderer,
   overlayBg,
@@ -326,4 +328,22 @@ test("a result's house-rules line shows as a rules ✓/✗ badge on its bus row"
     .segs.map((x) => x.text)
     .join("")
   expect(line).toMatch(/c1→lead ✗ result failed rules ✗ \(1s\)$/)
+})
+
+test("checkpoint age on cards: nothing before the first one, then a short age (auto marked)", () => {
+  const now = 10_000_000
+  expect(checkpointSegs(undefined, now, t)).toEqual([])
+  expect(checkpointAge(now - 5_000, now)).toBe("now")
+  expect(checkpointAge(now - 4 * 60_000 - 5_000, now)).toBe("4m")
+  expect(checkpointAge(now - 2 * 3_600_000, now)).toBe("2h")
+  expect(
+    checkpointSegs({ at: now - 4 * 60_000, note: "x" }, now, t)
+      .map((s) => s.text)
+      .join(""),
+  ).toBe("ckpt 4m")
+  expect(
+    checkpointSegs({ at: now - 60_000, note: "x", auto: true }, now, t)
+      .map((s) => s.text)
+      .join(""),
+  ).toBe("ckpt 1m auto")
 })

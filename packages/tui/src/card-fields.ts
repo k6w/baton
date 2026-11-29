@@ -7,7 +7,7 @@ import { formatCost, type RunState } from "@batonsh/kernel"
 import type { AgentView, ResourcesSnapshot } from "@batonsh/protocol"
 import type { ResolvedTheme } from "@batonsh/themes"
 import { renderTemplate } from "./components/StatusBar.tsx"
-import { type Line, type Seg, todoSubtitle } from "./lines.ts"
+import { checkpointAge, type Line, type Seg, todoSubtitle } from "./lines.ts"
 import { fmtMem } from "./memory.ts"
 import { contextPct } from "./models.ts"
 import { ctxBar, formatElapsed } from "./status-line.ts"
@@ -28,6 +28,7 @@ export const CARD_FIELDS = [
   "elapsed",
   "files",
   "mem",
+  "checkpoint",
 ] as const
 
 /** Fields the identity lines in lines.ts already draw; the rest come from `cardFieldLines`. */
@@ -54,6 +55,7 @@ export function cardValues(a: AgentView, run: RunState, now: number, mem?: Resou
     elapsed: a.startedAt ? formatElapsed(now - a.startedAt) : undefined,
     files: ws?.files.length ? `${ws.files.length} file${ws.files.length === 1 ? "" : "s"} +${ws.added} −${ws.removed}` : undefined,
     progress: a.progress !== undefined ? `${Math.round(a.progress * 100)}%` : undefined,
+    checkpoint: a.checkpoint ? `${checkpointAge(a.checkpoint.at, now)}${a.checkpoint.auto ? " (auto)" : ""}` : undefined,
     mem: m && !m.noProcess ? `${fmtMem(m.rss)}${m.count > 1 ? ` · ${m.count} procs` : ""}` : undefined,
   }
 }

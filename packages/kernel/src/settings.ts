@@ -586,6 +586,13 @@ export const SETTINGS: SettingDef[] = [
     help: "Check overlapping edits between workers while they work.",
     type: { kind: "bool" },
   },
+  {
+    key: "workspace.checkpoint_every_s",
+    section: "Workspaces",
+    label: "Checkpoint every",
+    help: "Busy time between asking a worker to save where it is (a fresh session continues from it). 0 = off.",
+    type: { kind: "number", min: 0, max: 3600, step: 60, unit: "s" },
+  },
   // ── Notifications
   {
     key: "notify.desktop",

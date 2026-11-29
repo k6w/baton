@@ -234,6 +234,8 @@ Adapter checklist (`packages/adapters/testkit` has `startHarness` and a shared `
 | `read_inbox(wait_s?)` | everyone | consume messages addressed to you |
 | `list_agents()` | everyone | names, adapters, status, label, progress and cost of every agent |
 | `report_progress(percent, note?)` | everyone | shown on the agent's card and in the bus |
+| `checkpoint(note)` | everyone | save "where I am" (goal, done, files, next steps, open questions); a fresh session continues from it (docs/workspaces.md#checkpoints) |
+| `read_checkpoint(agent)` | orchestrator | a worker's latest checkpoint |
 | `spawn_agent(adapter, task?, label?, model?, role?, count?)` | orchestrator (and workers if `budget.max_depth > 0`) | its results flow back to the spawner |
 | `wait_for_results(agents?, timeout_s?)` | orchestrator | blocks until the given workers report; a long result comes clipped (head and tail) with `… N chars omitted — read_result("w") for the full text` |
 | `read_result(agent, part?)` | everyone | a worker's full result (its latest, or a `result_id`), in ~20k-char parts ("part N of M") so no client cuts it |

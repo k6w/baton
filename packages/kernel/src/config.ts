@@ -443,6 +443,12 @@ export const BatonConfig = z.object({
       port_base: z.number().int().min(1024).max(60000).default(4100),
       /** Predict merge conflicts between workers as they edit. */
       conflict_check: z.boolean().default(true),
+      /**
+       * Every this many seconds of busy time Baton asks a worker to save a checkpoint ("where I
+       * am": goal, done, files, next steps), so a crash or a fresh session continues instead of
+       * starting over. 0 = off (no prompting, no automatic checkpoints).
+       */
+      checkpoint_every_s: z.number().int().min(0).default(300),
     })
     .default({
       isolation: "worktree",
@@ -455,6 +461,7 @@ export const BatonConfig = z.object({
       ports: 2,
       port_base: 4100,
       conflict_check: true,
+      checkpoint_every_s: 300,
     }),
   /**
    * House rules: project rules Baton enforces before a worker's result counts (and before a

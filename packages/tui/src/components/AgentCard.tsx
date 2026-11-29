@@ -8,7 +8,7 @@ import { agentLook, whoFn } from "../agent-style.ts"
 import { cardFieldLines, cardTemplate } from "../card-fields.ts"
 import { useUi } from "../context.ts"
 import { highlightVersion } from "../highlight.ts"
-import { clip, contextGauge, FeedRenderer, identityLines, type Line, statusLine, todoSubtitle, workspaceLine } from "../lines.ts"
+import { checkpointSegs, clip, contextGauge, FeedRenderer, identityLines, type Line, statusLine, todoSubtitle, workspaceLine } from "../lines.ts"
 import { contextPct } from "../models.ts"
 import { Frame, innerSize } from "../ui/Frame.tsx"
 import { toStyled } from "../ui/styled.ts"
@@ -100,7 +100,10 @@ export function AgentCard(props: { agentId: string; width: number; height: numbe
     // context window gauge, right after the status (only when the agent reports its context)
     const reported = a.usage.contextTokens !== undefined || a.usage.contextPct !== undefined
     const gauge = reported ? contextGauge(contextPct(a), ui.theme()) : []
-    const withGauge = gauge.length ? { ...line, segs: [...line.segs, { text: "  " }, ...gauge] } : line
+    // when it last saved a checkpoint (what a fresh session would continue from)
+    const ckpt = checkpointSegs(a.checkpoint, ui.now(), ui.theme())
+    const right = [...(gauge.length ? [{ text: "  " }, ...gauge] : []), ...(ckpt.length ? [{ text: "  " }, ...ckpt] : [])]
+    const withGauge = right.length ? { ...line, segs: [...line.segs, ...right] } : line
     const ws = wsLine()
     // ui.card_status: an extra line of your own above the status line
     const extra = cardTemplate(ui.config.ui.card_status, a, ui.run, ui.now(), ui.theme(), { mem: ui.memory() })

@@ -9,6 +9,7 @@ import { BATON_VERSION } from "@batonsh/protocol"
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js"
 import { z } from "zod"
+import { formatCheckpoint } from "./checkpoints.ts"
 import { textPart } from "./full-text.ts"
 import { hostAllowed, misdirected } from "./host-guard.ts"
 import { formatPoll, getPoll, startPoll } from "./poll.ts"
@@ -360,6 +361,20 @@ export function buildMcpServer(rt: Runtime, caller: AgentRuntime, signal?: Abort
       }),
   )
 
+  server.registerTool(
+    "checkpoint",
+    {
+      description:
+        "Save where you are, so a crash or a fresh session continues instead of starting over: goal, done so far, files touched, next steps, open questions (a few lines each). Call it when Baton asks, and before anything risky.",
+      inputSchema: { note: z.string().describe("Goal / done so far / files touched / next steps / open questions") },
+    },
+    (a) =>
+      guard(() => {
+        rt.checkpoints.save(caller, a.note)
+        return ok("checkpoint saved — carry on")
+      }),
+  )
+
   // ───────────── skills and team notes (every agent; each can be switched off in [features]) ─────────────
   const f = rt.config.features
   if (f.skills) {
@@ -542,6 +557,22 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
   }
 
   if (isLead) {
+    server.registerTool(
+      "read_checkpoint",
+      {
+        description: "Read a worker's latest checkpoint (where it is: goal, done, files, next steps), and Baton's automatic one when newer.",
+        inputSchema: { agent: z.string().describe("Agent name") },
+      },
+      (a) =>
+        guard(() => {
+          const t = rt.findAgent(a.agent)
+          if (!t) return fail(`no agent "${a.agent}"`)
+          const cps = rt.checkpoints.latestFor(t)
+          if (!cps.length) return ok(`${t.info.name} has no checkpoint yet`)
+          return ok(cps.map((cp) => formatCheckpoint(cp).replace(/^Your checkpoint/, `${t.info.name}'s checkpoint`)).join("\n\n---\n\n"))
+        }),
+    )
+
     if (f.roles)
       server.registerTool(
         "list_roles",

@@ -88,6 +88,7 @@ In the app: `/features [name on|off]`, `/roles`, `/skills [add <source> · confi
 | `baton a2a` | Serve your team as an A2A agent. `--port`, `--host`, `--public-url`, `--rotate`, `--stop` ([A2A](a2a.md)). |
 | `baton issue <number\|url>` | Start with a GitHub issue as the task. |
 | `baton pr [-y] [--title …]` | Open a draft pull request from what this run merged. Without `-y`, it shows the plan first ([integrations](integrations.md)). |
+| `baton github init [--secret anthropic\|openai\|both] [--follow-reviews] [--force]` | Write `.github/workflows/baton.yml` so `/baton <task>` comments on issues and PRs start a run in GitHub Actions ([github](github.md)). |
 
 ## Housekeeping
 

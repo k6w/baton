@@ -1,0 +1,20 @@
+{
+  "action": "created",
+  "sender": { "login": "bob", "type": "User" },
+  "repository": { "full_name": "acme/app", "default_branch": "main" },
+  "pull_request": {
+    "number": 55,
+    "title": "Baton: Login button does nothing",
+    "body": "Closes #12",
+    "head": { "ref": "baton/issue-12", "repo": { "full_name": "acme/app" } },
+    "base": { "ref": "main", "repo": { "full_name": "acme/app" } }
+  },
+  "comment": {
+    "id": 7001,
+    "body": "/baton use the shared helper here instead",
+    "user": { "login": "bob", "type": "User" },
+    "path": "src/login.ts",
+    "line": 18,
+    "diff_hunk": "@@ -10,6 +10,9 @@\n+  doLogin()"
+  }
+}

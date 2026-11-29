@@ -1,0 +1,93 @@
+name: Baton
+description: Comment `/baton <task>` on an issue or pull request and a headless Baton run does it, opens or updates a PR, and replies.
+branding:
+  icon: git-pull-request
+  color: purple
+
+inputs:
+  github-token:
+    description: Token for the API, pushes and comments (secrets.GITHUB_TOKEN; the job needs contents, pull-requests and issues write).
+    required: true
+  trigger:
+    description: The comment command.
+    default: /baton
+  timeout-minutes:
+    description: Wall-clock budget for the Baton run.
+    default: "45"
+  max-cost-usd:
+    description: Spend cap for the run (budget.run_usd). Baton stops new work at the cap.
+    default: "5"
+  max-agents:
+    description: Most agents (lead + workers) the run may have at once.
+    default: "4"
+  autonomy:
+    description: normal, ask, auto or yolo. auto lets agents edit and run commands; destructive commands still ask, and asks are denied in CI.
+    default: auto
+  agent:
+    description: The lead's adapter (claude, codex, baton, …). Empty = the project's config.
+    default: ""
+  follow-reviews:
+    description: A review requesting changes on a baton/* branch starts a follow-up run even without `/baton`.
+    default: "false"
+  branch-prefix:
+    description: Branch prefix for issue runs (baton/issue-<n>).
+    default: baton/
+  draft:
+    description: Open pull requests as drafts.
+    default: "false"
+  trust-project:
+    description: Apply the repository's .baton config (house rules, acceptance checks, plugins) without `baton trust`. Only people with write access can trigger a run.
+    default: "true"
+  baton-version:
+    description: Baton release to install (empty = latest).
+    default: ""
+
+outputs:
+  pull-request:
+    description: URL of the pull request opened or updated for an issue run.
+    value: ${{ steps.run.outputs.pull-request }}
+  cost-usd:
+    description: What the run cost.
+    value: ${{ steps.run.outputs.cost-usd }}
+
+runs:
+  using: composite
+  steps:
+    - name: Refuse untrusted triggers
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+      run: |
+        if [ "$EVENT" = "pull_request_target" ] || [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "workflow_run" ]; then
+          echo "::error::Baton does not run on $EVENT (fork code with secrets). Use issue_comment / pull_request_review_comment / pull_request_review."
+          exit 1
+        fi
+    - name: Check out
+      uses: actions/checkout@v4
+      with:
+        token: ${{ inputs.github-token }}
+        fetch-depth: 0
+        persist-credentials: true
+    - name: Install Baton
+      shell: bash
+      env:
+        BATON_VERSION: ${{ inputs.baton-version }}
+      run: |
+        curl -fsSL --retry 3 "https://raw.githubusercontent.com/${GITHUB_ACTION_REPOSITORY:-k6w/baton}/main/install.sh" | sh
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+    - name: Run Baton
+      id: run
+      shell: bash
+      env:
+        INPUT_GITHUB-TOKEN: ${{ inputs.github-token }}
+        INPUT_TRIGGER: ${{ inputs.trigger }}
+        INPUT_TIMEOUT-MINUTES: ${{ inputs.timeout-minutes }}
+        INPUT_MAX-COST-USD: ${{ inputs.max-cost-usd }}
+        INPUT_MAX-AGENTS: ${{ inputs.max-agents }}
+        INPUT_AUTONOMY: ${{ inputs.autonomy }}
+        INPUT_AGENT: ${{ inputs.agent }}
+        INPUT_FOLLOW-REVIEWS: ${{ inputs.follow-reviews }}
+        INPUT_BRANCH-PREFIX: ${{ inputs.branch-prefix }}
+        INPUT_DRAFT: ${{ inputs.draft }}
+        INPUT_TRUST-PROJECT: ${{ inputs.trust-project }}
+      run: baton github action

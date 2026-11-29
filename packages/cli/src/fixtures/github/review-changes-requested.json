@@ -1,0 +1,12 @@
+{
+  "action": "submitted",
+  "sender": { "login": "bob", "type": "User" },
+  "repository": { "full_name": "acme/app", "default_branch": "main" },
+  "pull_request": {
+    "number": 55,
+    "title": "Baton: Login button does nothing",
+    "head": { "ref": "baton/issue-12", "repo": { "full_name": "acme/app" } },
+    "base": { "ref": "main", "repo": { "full_name": "acme/app" } }
+  },
+  "review": { "id": 3001, "state": "changes_requested", "body": "The test is flaky; make it deterministic.", "user": { "login": "bob", "type": "User" } }
+}

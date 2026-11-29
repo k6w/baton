@@ -132,6 +132,7 @@
         "@batonsh/adapter-native": "workspace:*",
         "@batonsh/adapter-opencode": "workspace:*",
         "@batonsh/adapter-stream-json": "workspace:*",
+        "@batonsh/adapter-testkit": "workspace:*",
         "@batonsh/kernel": "workspace:*",
         "@batonsh/protocol": "workspace:*",
         "@modelcontextprotocol/sdk": "1.32.1",

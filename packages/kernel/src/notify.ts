@@ -35,6 +35,9 @@ export function noticeFor(e: BatonEvent, run: RunState): Notice | undefined {
     }
     case "error":
       return e.data.fatal ? { kind: "error", title: `Baton — ${name} failed`, body: e.data.message } : undefined
+    case "orch.note":
+      // an error note (a scheduled /selftest found a broken agent, …) is worth hearing about
+      return e.data.level === "error" ? { kind: "error", title: "Baton — needs a look", body: e.data.text.split("\n")[0] ?? "" } : undefined
     case "workspace.merge":
       if (e.data.status === "merged" && e.data.files?.length)
         return { kind: "merge", title: "Baton — merged", body: `${name}: ${e.data.files.length} file(s) landed` }

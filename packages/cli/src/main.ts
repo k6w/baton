@@ -8,6 +8,7 @@
  *   baton init             (re)run project setup
  *   baton doctor           check terminal, agents, auth and config
  *   baton agents           list installed agent CLIs
+ *   baton selftest [agent…] check which agent integrations still work (--real: a small paid task)
  *   baton ps | stop        daemon status / stop the daemon (and all agents)
  *   baton config …         get <key> | explain <key> | path | schema
  *   baton theme …          list | set <name>
@@ -102,6 +103,7 @@ function parseArgs(argv: string[]): Args {
           "resume",
           "source",
           "install-dir",
+          "cap",
           "path",
           "name",
           "ref",
@@ -1176,6 +1178,7 @@ ${b("Commands")}
   baton mcp             Baton as an MCP server: let Claude Desktop / Cursor / any agent run your team
   baton a2a [--stop]    serve this team as an A2A agent (other agents send it tasks)
   baton login [agent]   sign in to an agent with its own login (Claude Code, Codex, OpenCode, …)
+  baton selftest [agent…]  which agent integrations still work after a CLI update (free · --real: small paid task · --json)
   baton update [--check]  update Baton to the latest release (verified download), restart daemons keeping the run
   baton update --local [--source <dir>]   build from a source checkout and install it · --rollback undoes an update
                --all restarts every project's daemon · --now interrupts busy agents · --no-restart
@@ -1216,6 +1219,7 @@ const COMMANDS = [
   "init",
   "doctor",
   "agents",
+  "selftest",
   "ps",
   "stop",
   "move",
@@ -1281,6 +1285,12 @@ async function main() {
       return cmdDoctor()
     case "agents":
       return cmdAgents()
+    case "selftest": {
+      const { cmdSelftest, parseCap } = await import("./selftest.ts")
+      const config = loadConfig({ projectRoot: findProjectRoot(process.cwd()) }).config
+      await cmdSelftest({ agents: sub._, real: !!sub.flags.real, json: !!sub.flags.json, yes: !!sub.flags.yes, cap: parseCap(sub.flags.cap) }, config)
+      return
+    }
     case "ps":
       return cmdPs(sub)
     case "stop":

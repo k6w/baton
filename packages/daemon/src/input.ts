@@ -18,6 +18,7 @@ import { listRecipes, renderRecipe } from "./recipes.ts"
 import { remoteInputRefusal } from "./remote-allow.ts"
 import type { Runtime } from "./runtime.ts"
 import { type Clock, describeWhen, scheduleLines, schedulerFor, splitSchedule } from "./schedule.ts"
+import { formatSelftest, realEstimate, runSelftest, type SelftestOptions, type SelftestReport, selftestOverrides, selftestTargets } from "./selftest.ts"
 import { cancelSkillAdd, confirmSkillAdd, previewSkillAdd, removeSkill, skillsGallery } from "./skills-gallery.ts"
 import { handBack } from "./takeover.ts"
 import { describeMembers, noteRecipe, readTeams, recipeUsed, removeTeam, saveTeam, teamLines } from "./teams.ts"
@@ -102,6 +103,8 @@ export const DAEMON_COMMANDS: Record<string, string> = {
   schedule:
     '/schedule "<when>" <command> — run it later / repeatedly ("every weekday 9:00", "every 30m", "in 20m", cron) · /schedule list · /schedule cancel <id>',
   after: "/after <agent> <command> — run it when that agent next reports",
+  selftest:
+    "/selftest [agent…] [--real] — check which agent integrations still work, in the background (free; --real runs a small paid task) · the table arrives as a note",
   "ask-all": "/ask-all [--fresh n] [--agents a,b] [--adapters x,y] <question> — ask agents the same read-only question, answers side by side",
   approve: "/approve [all] — approve the oldest (or all) pending requests",
   deny: "/deny [all] — deny the oldest (or all) pending requests",
@@ -176,6 +179,30 @@ export async function handleInput(
   const orch = await rt.ensureOrchestrator()
   const inputId = await rt.userInput(orch.info.agentId, text, { who: opts.who, mode })
   return { routedTo: [orch.info.name], inputIds: [inputId] }
+}
+
+const selftests = new WeakMap<Runtime, Promise<SelftestReport | undefined>>()
+
+/**
+ * `/selftest`: run it off the input path and post the table as a note (on the lead's card when
+ * there is one). A broken agent makes it an error note, which notifies you like a failed agent does.
+ */
+export async function runSelftestInBackground(rt: Runtime, o: SelftestOptions & { agents: string[] }): Promise<SelftestReport | undefined> {
+  const lead = () => rt.orchestrator()?.info.agentId
+  try {
+    const report = await runSelftest(rt.registry, { overrides: selftestOverrides(rt.config), ...o })
+    const broken = report.rows.filter((r) => report.broken.includes(r.agent))
+    const head = broken.length
+      ? `selftest: ${broken.map((b) => `${b.agent} broke${b.brokeSince ? ` since ${b.brokeSince}` : ""}`).join(", ")}`
+      : `selftest: nothing broken`
+    rt.emit({ type: "orch.note", data: { level: broken.length ? "error" : "info", text: `${head}\n${formatSelftest(report)}` } }, lead())
+    // the registry's cached detect results may predate an update the selftest just saw
+    for (const r of report.rows) rt.registry.forget(r.agent)
+    return report
+  } catch (e) {
+    rt.emit({ type: "orch.note", data: { level: "error", text: `selftest: couldn't run (${e instanceof Error ? e.message : String(e)})` } }, lead())
+    return undefined
+  }
 }
 
 /** Start the runtime's scheduler: due commands run as if typed (by the person who scheduled them). */
@@ -525,6 +552,21 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
       checkScheduled(rt, parsed.command, opts.origin)
       const e = sched.add(parsed.when.text, parsed.command, opts.who, opts.origin)
       return { routedTo: [], command: "schedule", output: `${e.id}: ${describeWhen(e)} → ${e.command} (next ${new Date(e.nextAt as number).toLocaleString()})` }
+    }
+    case "selftest": {
+      const real = args.includes("--real")
+      const agents = args.filter((a) => a && !a.startsWith("--"))
+      const running = selftests.get(rt)
+      if (running) return { routedTo: [], command: "selftest", output: "a selftest is already running: its table arrives as a note" }
+      const targets = agents.length ? agents : await selftestTargets(rt.registry)
+      const job = runSelftestInBackground(rt, { agents: targets, real })
+      selftests.set(rt, job)
+      void job.finally(() => selftests.delete(rt))
+      return {
+        routedTo: [],
+        command: "selftest",
+        output: `${real ? `${realEstimate(targets.length)}\n` : ""}checking ${targets.join(", ") || "no agents"} in the background${real ? "" : " (no tokens spent)"}: the table arrives as a note`,
+      }
     }
     case "after": {
       const sched = startScheduler(rt)

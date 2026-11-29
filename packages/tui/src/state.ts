@@ -16,7 +16,7 @@ import {
   stateDir,
   type UiConfig,
 } from "@batonsh/kernel"
-import type { BatonEvent, ResourcesSnapshot, WrongProjectView } from "@batonsh/protocol"
+import type { BatonEvent, ResourcesSnapshot, ReviewComment, WrongProjectView } from "@batonsh/protocol"
 import type { BatonClient } from "@batonsh/sdk"
 import { DEFAULT_VERBS, type ResolvedTheme, SPINNERS, STYLES, type StylePrefs } from "@batonsh/themes"
 import { type Accessor, createSignal, type Setter } from "solid-js"
@@ -286,6 +286,9 @@ export interface UiState {
   /** Agent whose diff the diff overlay shows. */
   diffAgent: Accessor<string | null>
   setDiffAgent: Setter<string | null>
+  /** Diff review comments per worker (agent id): pending until sent, then threads until resolved. Survive closing the diff view. */
+  reviewComments: Accessor<ReadonlyMap<string, readonly ReviewComment[]>>
+  setReviewComments: (agentId: string, f: (cs: readonly ReviewComment[]) => readonly ReviewComment[]) => void
   page: Accessor<number>
   setPage: Setter<number>
   toasts: Accessor<Toast[]>
@@ -424,6 +427,15 @@ export function createUiState(opts: {
   }
   const [page, setPage] = createSignal(0)
   const [diffAgent, setDiffAgent] = createSignal<string | null>(null)
+  const [reviewComments, setReviewMap] = createSignal<ReadonlyMap<string, readonly ReviewComment[]>>(new Map())
+  const setReviewComments = (agentId: string, f: (cs: readonly ReviewComment[]) => readonly ReviewComment[]) =>
+    setReviewMap((m) => {
+      const next = new Map(m)
+      const cs = f(m.get(agentId) ?? [])
+      if (cs.length) next.set(agentId, cs)
+      else next.delete(agentId)
+      return next
+    })
   const [peekAgent, setPeekAgent] = createSignal<string | null>(null)
   const [memory, setMemory] = createSignal<ResourcesSnapshot | undefined>(undefined)
   const [capturing, setCapturing] = createSignal(false)
@@ -560,6 +572,8 @@ export function createUiState(opts: {
     setPage,
     diffAgent,
     setDiffAgent,
+    reviewComments,
+    setReviewComments,
     peekAgent,
     setPeekAgent,
     memory,

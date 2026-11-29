@@ -99,7 +99,7 @@ The `?` overlay lists your current bindings and flags any conflicts.
 
 In the approvals inbox: `a` allow once · `A` always allow · `d` deny · `D` always deny · `s` stop that agent's turn (and deny).
 In Changes: Enter/`v` diff · `m` merge · `u` undo merge · `s` sync · `r` review.
-In the inbox: `a`/`A`/`d`/`D` answer approvals, Enter jumps to anything else. In a peek: `a`/`d` answer, `r` reply, `z` zoom, `v` diff, `x` stop. In the diff view: `j`/`k` move, `[`/`]` previous/next hunk, `a` accept the hunk, `x` reject it (reverted in the worker's worktree; the worker is told), `c` comment on a line, `C` send the comments, `m` merge, Esc back.
+In the inbox: `a`/`A`/`d`/`D` answer approvals, Enter jumps to anything else. In a peek: `a`/`d` answer, `r` reply, `z` zoom, `v` diff, `x` stop. In the diff view: `j`/`k` move, `shift+↑`/`shift+↓` (or `J`/`K`) select a range, `[`/`]` previous/next hunk, `a` accept the hunk, `x` reject it (reverted in the worker's worktree; the worker is told), `c` comment on the line or range, `C` send the pending comments (with an optional overall note) to the worker as one steering message, `r` resolve the comments on a line, `m` merge, Esc clears a selection, then goes back.
 In the task plan: `a` approve / `x` reject a proposed plan.
 In the timeline: ←/→ scrub (shift: 8 columns), ↑/↓ lane, `+`/`-` zoom, `home`/`end` start / now, Enter opens the replay at that moment.
 In conversations: ↑/↓ conversation, PgUp/PgDn scroll, `r` write into the thread as you (sent to both agents).

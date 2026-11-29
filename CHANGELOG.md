@@ -5,6 +5,12 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+**Diff comments to the worker**
+- Comment on lines of a worker's diff and send them all as one steering message: in the TUI diff view
+  `c` on a line or a `shift+↑/↓` range, `C` sends (with an optional overall note), `r` resolves; in the web
+  view, Review diff in Changes, tap a line, Comment, Send to the agent. The message quotes each file:line with
+  its lines. Sent comments stay as threads (`sent → claude-3`) and show **addressed?** once the worker changes
+  those lines.
 **Agent self-test**
 - `baton selftest [agent…]` shows which agent integrations still work after a CLI update: detect, a free
   session start, and with `--real` a small real task under a cost cap. It remembers the last good version

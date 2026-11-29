@@ -70,6 +70,11 @@ describe("web view", () => {
     expect(v.autonomy).toBe("normal")
   })
 
+  test("a worker's diff for review comments: needs the token and a real agent", async () => {
+    expect((await api("/api/diff?agentId=nope", undefined, false)).status).toBe(401)
+    expect((await api("/api/diff?agentId=nope")).status).toBe(404)
+  })
+
   test("send a task, switch autonomy, answer an approval", async () => {
     const w = await d.runtime.spawn({ adapter: "mock", name: "w", options: { speed: 0 } })
     const r = (await (await api("/api/submit", { text: "@w hello" })).json()) as { routedTo: string[] }

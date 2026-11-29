@@ -3,7 +3,17 @@
 import { appendFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
-import { type AttentionItem, attentionItems, configDir, type FeedItem, projectBatonDir, urgentCount } from "@batonsh/kernel"
+import {
+  type AttentionItem,
+  attentionItems,
+  BUILTIN_LAYOUT_PRESETS,
+  configDir,
+  type DockPane as DockKind,
+  type FeedItem,
+  planLayout,
+  projectBatonDir,
+  urgentCount,
+} from "@batonsh/kernel"
 import { FRAME_STYLES, listThemes, loadTheme, matchStyle, STYLES, type StylePrefs } from "@batonsh/themes"
 import { onBlur, onFocus, useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createMemo, Match, onCleanup, Show, Switch } from "solid-js"
@@ -14,9 +24,11 @@ import { AgentList } from "./components/AgentList.tsx"
 import { CompareOverlay } from "./components/Compare.tsx"
 import { CostsOverlay } from "./components/Costs.tsx"
 import { FullResultOverlay } from "./components/FullResult.tsx"
+import { DockPane } from "./components/Dock.tsx"
 import { type Cell, computeGrid, Grid } from "./components/Grid.tsx"
 import { HintBar } from "./components/HintBar.tsx"
 import { HistoryOverlay } from "./components/History.tsx"
+import { LayoutPicker } from "./components/LayoutPicker.tsx"
 import { DoctorOverlay, GuideOverlay, InitOverlay, RecipesOverlay, WelcomeOverlay } from "./components/Learn.tsx"
 import { exportThemeFile, StylePicker, ThemePicker } from "./components/Looks.tsx"
 import { Orchestrator } from "./components/Orchestrator.tsx"
@@ -34,6 +46,7 @@ import { useUi } from "./context.ts"
 import type { DigestJump } from "./digest.ts"
 import { clippedMessages, latestResult, resultsByAgent } from "./full-result.ts"
 import { CHORD_PENDING, type KeyContext } from "./keymap.ts"
+import { applyLayoutPreset, currentPreset, cycleLayoutPreset, deleteLayoutPreset, presetNames, saveLayoutPreset } from "./layout-presets.ts"
 import { MemoryPoller, memoryInUse } from "./memory.ts"
 import { loadOnboarding, saveOnboarding } from "./onboarding.ts"
 import type { Prefs } from "./state.ts"
@@ -203,12 +216,36 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
     return out
   })
 
+  // the layout preset: what the area beside the lead shows, its size, and a docked pane
+  const preset = createMemo(() => currentPreset(ui).preset)
+  const plan = createMemo(() =>
+    planLayout(preset(), {
+      width: dims().width,
+      height: dims().height - chromeH(), // status bar (+ hint bar)
+      hasWorkers: workers().length > 0,
+    }),
+  )
+  /** A pane (changes, inbox, ...) in place of the cards, unless you zoomed into an agent. */
+  const bodyPane = () => {
+    const b = preset().body
+    return b !== "cards" && b !== "none" && !ui.zoomed() ? b : undefined
+  }
+  const dockAt = (where: "before" | "after") => {
+    const d = plan().dock
+    if (!d) return undefined
+    return (d.side === "top" || d.side === "left") === (where === "before") ? d.pane : undefined
+  }
+
   const frame = createMemo(() => {
-    const W = Math.max(1, dims().width)
-    const H = Math.max(1, dims().height - chromeH()) // status bar (+ hint bar)
+    const pl = plan()
+    const W = Math.max(1, pl.inner.w)
+    const H = Math.max(1, pl.inner.h)
     const layout = ui.prefs.layout
     const hasWorkers = workers().length > 0
     const minOrch = Math.min(H, 5) // the lead pane always keeps room for its input
+    if (pl.leadOnly) return { orch: { w: W, h: H }, grid: { w: W, h: 0 }, direction: "column" as const }
+    // the preset sizes the lead: it sits above the body
+    if (pl.leadRows !== undefined) return { orch: { w: W, h: pl.leadRows }, grid: { w: W, h: H - pl.leadRows }, direction: "column" as const, slim: pl.slim }
     // too small to split: the orchestrator alone (agents stay reachable via peek/zoom/list)
     if (!hasWorkers || H < 12 || W < 30) return { orch: { w: W, h: H }, grid: { w: W, h: 0 }, direction: "column" as const }
     if (layout === "wide") {
@@ -466,6 +503,14 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         setPref("layout", LAYOUTS[(LAYOUTS.indexOf(ui.prefs.layout) + 1) % LAYOUTS.length]!)
         ui.toast(`layout: ${ui.prefs.layout}`)
         break
+      case "layout.preset": {
+        const r = cycleLayoutPreset(ui)
+        if (r) ui.toast(`layout preset: ${r.name}${r.preset.description ? ` — ${r.preset.description}` : ""}`)
+        break
+      }
+      case "layout.pick":
+        ui.setOverlay("layouts")
+        break
       case "focus.next":
       case "focus.prev": {
         if (ui.zoomed()) break
@@ -642,6 +687,39 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
     }
   }
 
+  /** /layout: a preset or a base layout, `base <layout>`, `save <name>`, `delete <name>`; bare opens the picker. */
+  const layoutCommand = (arg: string) => {
+    const [sub = "", name = ""] = arg.split(/\s+/)
+    const root = ui.run.projectRoot || process.cwd()
+    const usage = () => ui.toast(`presets: ${presetNames(ui).join(", ")} · layouts: ${LAYOUTS.join(", ")} · /layout save|delete <name>`, "warn")
+    if (!sub) return ui.setOverlay("layouts")
+    if (sub === "save" || sub === "delete" || sub === "rm") {
+      if (!name) return ui.toast(`/layout ${sub} <name>`, "warn")
+      try {
+        if (sub === "save") {
+          const r = saveLayoutPreset(ui, name, root)
+          ui.toast(`layout preset "${name}" saved to ${r.path}`)
+        } else {
+          const r = deleteLayoutPreset(ui, name, root)
+          ui.toast(r.restored ? `your "${name}" is gone: the built-in one is back` : `layout preset "${name}" deleted`)
+        }
+      } catch (e) {
+        ui.toast(e instanceof Error ? e.message : String(e), "error")
+      }
+      return
+    }
+    if (sub === "list") return usage()
+    if (sub === "base") {
+      if (LAYOUTS.includes(name as Prefs["layout"])) return setPref("layout", name as Prefs["layout"])
+      return ui.toast(`layouts: ${LAYOUTS.join(", ")}`, "warn")
+    }
+    // a preset first ("focus" is the preset), then the base layouts
+    const r = applyLayoutPreset(ui, sub)
+    if (r) return ui.toast(`layout preset: ${r.name}`)
+    if (LAYOUTS.includes(sub as Prefs["layout"])) return setPref("layout", sub as Prefs["layout"])
+    usage()
+  }
+
   const localCommand = (text: string): boolean => {
     const m = /^\/(\w+)\s*(.*)$/.exec(text)
     if (!m || !(m[1]! in LOCAL_COMMANDS)) return false
@@ -662,8 +740,7 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         }
         break
       case "layout":
-        if (LAYOUTS.includes(arg as Prefs["layout"])) setPref("layout", arg as Prefs["layout"])
-        else ui.toast(`layouts: ${LAYOUTS.join(", ")}`, "warn")
+        layoutCommand(arg)
         break
       case "icons":
         if (ICON_MODES.includes(arg as Prefs["icons"])) setPref("icons", arg as Prefs["icons"])
@@ -991,6 +1068,13 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       },
     })
     for (const l of LAYOUTS) items.push({ id: `layout:${l}`, label: `Layout: ${l}`, run: () => setPref("layout", l) })
+    for (const n of presetNames(ui))
+      items.push({
+        id: `layout-preset:${n}`,
+        label: `Layout preset: ${n}`,
+        detail: Object.hasOwn(ui.config.ui.layouts, n) ? "yours" : (BUILTIN_LAYOUT_PRESETS[n]?.description ?? ""),
+        run: () => void applyLayoutPreset(ui, n),
+      })
     for (const m of ICON_MODES) items.push({ id: `icons:${m}`, label: `Icons: ${m}`, run: () => setPref("icons", m) })
     for (const b of BORDERS) items.push({ id: `border:${b}`, label: `Border: ${b}`, run: () => setPref("border", b) })
     for (const st of STYLES) items.push({ id: `style:${st.name}`, label: `Style: ${st.title}`, detail: st.description, run: () => applyStyle(st.name) })
@@ -1054,39 +1138,50 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
 
   return (
     <box width={dims().width} height={dims().height} flexDirection="column" backgroundColor={ui.theme().background}>
-      <box flexDirection={frame().direction} height={dims().height - chromeH()}>
-        <Orchestrator
-          width={frame().orch.w}
-          height={frame().orch.h}
-          focused={inputFocused()}
-          selected={!!leadId() && ui.focus().kind === "agent" && (ui.focus() as { agentId: string }).agentId === leadId()}
-          onSubmit={submit}
-          slim={!!frame().slim}
-        />
-        <Show when={frame().grid.h > 0 && frame().grid.w > 0}>
-          <Switch>
-            <Match when={zoomTarget()}>
-              <ZoomView agentId={zoomTarget()!} width={frame().grid.w} height={frame().grid.h} />
-            </Match>
-            <Match when={!zoomTarget() && ui.prefs.layout === "list"}>
-              <AgentList
-                width={frame().grid.w}
-                height={frame().grid.h}
-                agentIds={cells()
-                  .filter((c) => c.kind === "agent")
-                  .map((c) => (c as { agentId: string }).agentId)}
-              />
-            </Match>
-            <Match when={!zoomTarget()}>
-              <Grid
-                width={frame().grid.w}
-                height={frame().grid.h}
-                cells={cells()}
-                onSelect={(id) => ui.setFocus({ kind: "agent", agentId: id })}
-                onZoom={(id) => ui.setZoomed(id)}
-              />
-            </Match>
-          </Switch>
+      <box flexDirection={plan().direction} height={dims().height - chromeH()}>
+        <Show when={dockAt("before")} keyed>
+          {(kind: DockKind) => <DockPane kind={kind} width={plan().dock?.w ?? 0} height={plan().dock?.h ?? 0} />}
+        </Show>
+        <box flexDirection={frame().direction} width={plan().inner.w} height={plan().inner.h}>
+          <Orchestrator
+            width={frame().orch.w}
+            height={frame().orch.h}
+            focused={inputFocused()}
+            selected={!!leadId() && ui.focus().kind === "agent" && (ui.focus() as { agentId: string }).agentId === leadId()}
+            onSubmit={submit}
+            slim={!!frame().slim}
+          />
+          <Show when={frame().grid.h > 0 && frame().grid.w > 0}>
+            <Switch>
+              <Match when={bodyPane()} keyed>
+                {(kind: DockKind) => <DockPane kind={kind} width={frame().grid.w} height={frame().grid.h} />}
+              </Match>
+              <Match when={zoomTarget()}>
+                <ZoomView agentId={zoomTarget()!} width={frame().grid.w} height={frame().grid.h} />
+              </Match>
+              <Match when={!zoomTarget() && ui.prefs.layout === "list"}>
+                <AgentList
+                  width={frame().grid.w}
+                  height={frame().grid.h}
+                  agentIds={cells()
+                    .filter((c) => c.kind === "agent")
+                    .map((c) => (c as { agentId: string }).agentId)}
+                />
+              </Match>
+              <Match when={!zoomTarget()}>
+                <Grid
+                  width={frame().grid.w}
+                  height={frame().grid.h}
+                  cells={cells()}
+                  onSelect={(id) => ui.setFocus({ kind: "agent", agentId: id })}
+                  onZoom={(id) => ui.setZoomed(id)}
+                />
+              </Match>
+            </Switch>
+          </Show>
+        </box>
+        <Show when={dockAt("after")} keyed>
+          {(kind: DockKind) => <DockPane kind={kind} width={plan().dock?.w ?? 0} height={plan().dock?.h ?? 0} />}
         </Show>
       </box>
       <Show when={ui.replay}>
@@ -1112,6 +1207,15 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         </Match>
         <Match when={ui.overlay() === "result" && ui.fullResult()}>
           <FullResultOverlay target={ui.fullResult()!} onClose={() => ui.setOverlay(null)} />
+        </Match>
+        <Match when={ui.overlay() === "layouts"}>
+          <LayoutPicker
+            onClose={() => ui.setOverlay(null)}
+            onPick={(name) => {
+              const r = applyLayoutPreset(ui, name)
+              if (r) ui.toast(`layout preset: ${r.name}`)
+            }}
+          />
         </Match>
         <Match when={ui.overlay() === "inbox"}>
           <Inbox onClose={() => ui.setOverlay(null)} onJump={jumpTo} />

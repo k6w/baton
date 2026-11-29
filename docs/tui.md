@@ -52,6 +52,12 @@ Two prefixes change what a line does:
   agent reports. Claude Code and the Baton agent report it; for others it stays empty.
 - **The bus pane** (<kbd>ctrl</kbd>+<kbd>b</kbd>) shows a request and its answer as one row with the
   reply time; open requests spin.
+- **Layout presets** (<kbd>alt</kbd>+<kbd>p</kbd> cycles, `/layout <name>`, `/layout` opens the picker)
+  rearrange the screen for a job: `review` puts the changes pane large with the inbox docked beside it,
+  `watch` docks the timeline on top of the cards, `focus` leaves only the lead, `default` is your
+  layout. `/layout save <name>` keeps the current arrangement for this project, `/layout delete <name>`
+  drops it; `/layout base <grid|list|focus|swarm|wide>` (or <kbd>ctrl</kbd>+<kbd>l</kbd>) changes the
+  card layout inside a preset ([configuration](configuration.md#layout-presets)).
 
 ## Answering agents
 

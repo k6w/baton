@@ -12,6 +12,7 @@ import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { agentLook } from "../agent-style.ts"
 import { AUTONOMY_INFO, anyYoloAgent, currentAutonomy } from "../autonomy.ts"
 import { useUi } from "../context.ts"
+import { layoutLabel } from "../layout-presets.ts"
 import { type Line, type Seg, width as sw } from "../lines.ts"
 import { fmtMem, memPressure } from "../memory.ts"
 import { contextPct } from "../models.ts"
@@ -249,7 +250,7 @@ export function StatusBar(props: { width: number }) {
       })(),
       spark: { text: sparkline(run.activity, ui.now()), fg: t.accent },
       theme: { text: t.name, fg: t.statusText },
-      layout: { text: ui.prefs.layout, fg: t.statusText },
+      layout: { text: layoutLabel(ui), fg: t.statusText },
       style: { text: ui.prefs.style, fg: t.statusText },
       focus: (() => {
         const until = ui.focusUntil()

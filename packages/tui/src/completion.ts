@@ -1,5 +1,5 @@
 /** Input completion: @mentions, /commands and their arguments. */
-import { type BatonConfig, FEATURES, loadRoles, type RunState } from "@batonsh/kernel"
+import { type BatonConfig, BUILTIN_LAYOUT_PRESETS, FEATURES, layoutPresetNames, loadRoles, type RunState } from "@batonsh/kernel"
 import type { BatonClient } from "@batonsh/sdk"
 import { FRAME_STYLES, listThemes, STYLES } from "@batonsh/themes"
 import { fileIndexFor, formatBytes } from "./file-index.ts"
@@ -25,7 +25,7 @@ export const LOCAL_COMMANDS: Record<string, string> = {
   style: "/style <classic|modern|minimal|accent|tabs|neon|retro|zen|paper|glass|brutalist> — the look (shapes, not colors)",
   background: "/background <theme|terminal> — paint the theme background or keep your terminal's",
   frame: "/frame <line|tab|bar|minimal|accent> — how panes are framed",
-  layout: "/layout <grid|list|focus|swarm|wide>",
+  layout: "/layout <preset|grid|list|swarm|wide> · /layout save <name> · /layout delete <name>",
   icons: "/icons <auto|unicode|nerd|ascii>",
   border: "/border <rounded|single|heavy|double|ascii|none>",
   look: "/look <native|unified>",
@@ -213,7 +213,16 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
         options = themeNames.map((v) => ({ v, d: "" }))
         break
       case "layout":
-        options = ["grid", "list", "focus", "swarm", "wide"].map((v) => ({ v, d: "" }))
+        options = [
+          ...layoutPresetNames(config.ui.layouts).map((v) => ({
+            v,
+            d: `preset · ${(Object.hasOwn(config.ui.layouts, v) ? "yours" : BUILTIN_LAYOUT_PRESETS[v]?.description) ?? ""}`,
+          })),
+          ...["grid", "list", "swarm", "wide"].map((v) => ({ v, d: "base layout" })),
+          { v: "base", d: "base layout: /layout base <grid|list|focus|swarm|wide>" },
+          { v: "save", d: "save the current arrangement as a preset in this project" },
+          { v: "delete", d: "delete one of your presets" },
+        ]
         break
       case "icons":
         options = ["auto", "unicode", "nerd", "ascii"].map((v) => ({ v, d: "" }))

@@ -12,6 +12,7 @@ import {
   getPath,
   loadConfig,
   projectPaths,
+  resolveLayoutPreset,
   SECTIONS,
   SETTINGS,
   type SettingDef,
@@ -26,6 +27,7 @@ import { createMemo, createSignal, Show } from "solid-js"
 import { agentLook } from "../agent-style.ts"
 import { useUi } from "../context.ts"
 import { type CommandDef, keyString } from "../keymap.ts"
+import { presetNames } from "../layout-presets.ts"
 import { clip, type Line, type Seg, width as sw, wrap } from "../lines.ts"
 import { modelsFor } from "../models.ts"
 import { playSound, SOUND_KINDS } from "../sound.ts"
@@ -245,6 +247,8 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
         return write(s, step(["system", ...themes]))
       case "style":
         return write(s, step(STYLES.map((x) => x.name)))
+      case "layout":
+        return write(s, step(presetNames(ui)))
       case "adapter":
         return write(s, step(ADAPTERS))
       case "model": {
@@ -295,6 +299,9 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
     } else if (s.type.kind === "style") {
       props.onClose()
       ui.setOverlay("style")
+    } else if (s.type.kind === "layout") {
+      props.onClose()
+      ui.setOverlay("layouts")
     } else if (s.type.kind === "string" || s.type.kind === "number" || s.type.kind === "list" || s.type.kind === "model") setTimeout(() => setEditing(s), 0)
     else cycle(s, 1)
   }
@@ -370,6 +377,7 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
         s.type.kind === "theme" ||
         s.type.kind === "adapter" ||
         s.type.kind === "style" ||
+        s.type.kind === "layout" ||
         s.type.kind === "model")
     )
       cycle(s, -1)
@@ -453,6 +461,15 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
         return [
           { text: st?.title ?? String(v), fg: t.accent, bold: active },
           { text: `  ${clip(st ? st.description : "your own mix of frames, borders and status bar", Math.max(0, width - 14))}`, fg: t.textSubtle },
+        ]
+      }
+      case "layout": {
+        const p = resolveLayoutPreset(String(v), ui.config.ui.layouts)
+        const about = p ? (p.preset.description ?? "yours") : "unknown: default is used"
+        return [
+          { text: String(v), fg: t.accent, bold: active },
+          { text: `  ${clip(about, Math.max(0, width - String(v).length - (active ? 18 : 2)))}`, fg: t.textSubtle },
+          { text: active ? "  enter: gallery" : "", fg: t.textSubtle },
         ]
       }
       case "adapter": {
@@ -639,7 +656,7 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
     const change =
       kind === "bool"
         ? "space toggle"
-        : kind === "theme" || kind === "style"
+        : kind === "theme" || kind === "style" || kind === "layout"
           ? "←→ change · enter gallery"
           : kind === "number" || kind === "model"
             ? `←→ ${kind === "model" ? "pick" : "adjust"} · enter type`

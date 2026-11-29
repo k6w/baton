@@ -14,6 +14,7 @@ import { shellCommand } from "@batonsh/protocol"
 import { parse as parseToml } from "smol-toml"
 import { z } from "zod"
 import { roleFileSurface } from "./catalog.ts"
+import { installedSkillSurface } from "./skill-lock.ts"
 import { PROJECT_LAYERS, stripUntrusted, type TrustEntry, trustedIds, trustSurface } from "./trust.ts"
 
 const Approval = z.enum(["ask", "auto-edit", "auto", "yolo"])
@@ -672,6 +673,8 @@ export function loadConfig(
   }
   // role files are applied by loadRoles; they only need listing here so `baton trust` covers them
   if (trusted && opts.projectRoot) untrusted.push(...roleFileSurface(opts.projectRoot).filter((e) => !trusted.has(e.id)))
+  // so are skills the repository installed (.baton/skills.lock): loadSkills holds them back until trusted
+  if (trusted && opts.projectRoot) untrusted.push(...installedSkillSurface(opts.projectRoot).filter((e) => !trusted.has(e.id)))
 
   // One bad key must not take the whole config down: drop each invalid leaf (reporting
   // where it came from) and re-validate, so every other setting still applies.

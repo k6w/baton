@@ -525,3 +525,20 @@ describe("files for @path completion", () => {
     expect((await api("/api/files", { q: "x" })).status).toBe(404)
   })
 })
+
+describe("memory panel", () => {
+  test("GET /api/memory: machine numbers and agents; POST /api/sleep puts an idle worker to sleep", async () => {
+    expect((await api("/api/memory", undefined, false)).status).toBe(401)
+    const w = await d.runtime.spawn({ adapter: "mock", name: "memw", approval: "yolo", options: { speed: 0 } })
+    const end = Date.now() + 5000
+    while (d.runtime.state.agents.get(w.agentId)?.status !== "ready" && Date.now() < end) await Bun.sleep(10)
+    const m = (await (await api("/api/memory")).json()) as { total: number; pressure: string; agents: { id: string; name: string; sleepable: boolean }[] }
+    expect(m.total).toBeGreaterThan(0)
+    expect(["ok", "low", "critical"]).toContain(m.pressure)
+    expect(m.agents.some((a) => a.id === w.agentId)).toBe(true)
+    const r = (await (await api("/api/sleep", { agentId: w.agentId })).json()) as { ok: boolean }
+    expect(r.ok).toBe(true)
+    expect(d.runtime.state.agents.get(w.agentId)?.status).toBe("sleeping")
+    await d.runtime.kill(w.agentId)
+  }, 60_000)
+})

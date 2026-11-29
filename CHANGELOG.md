@@ -10,6 +10,13 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
   session start, and with `--real` a small real task under a cost cap. It remembers the last good version
   and says `broke since <version>`. `/selftest` in the app posts the table as a note and notifies you when
   an agent is broken. Schedule it with `/schedule "every day 9:00" /selftest`.
+**Skills from git**
+- `baton skills add <git url | owner/repo>[#ref]` installs skills from a repository: it shows the names,
+  files and scripts first and asks (`--yes` for CI), then pins url, ref, commit and a content hash in
+  `.baton/skills.lock` (or `~/.config/baton/skills.lock` with `--global`). `baton skills` shows the source,
+  the pinned commit and "modified locally"; `baton skills update [name]` shows what changed and asks again;
+  `baton skills remove <name>`. In the app: `/skills` is a gallery by source, `/skills add` previews and
+  `/skills confirm` installs. A cloned repo's installed skills load only after `baton trust`.
 
 **House rules**
 - `[rules]` in `.baton/config.toml`: a formatter, checks, commit-message regexes (`commit_forbid`,

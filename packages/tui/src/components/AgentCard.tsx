@@ -50,7 +50,7 @@ export function AgentCard(props: { agentId: string; width: number; height: numbe
     if (!a || !l) return []
     const v = ver()
     const { width, height } = inner()
-    const key = `${v}|${width}|${height}|${ui.theme().name}|${ui.theme().background}|${ui.prefs.render_style}|${ui.prefs.show_thoughts}|${ui.prefs.verbose}|${ui.prefs.density}|${ui.prefs.icons}|${ui.config.ui.card_fields.join(",")}|${syntax()}|${highlightVersion()}`
+    const key = `${v}|${width}|${height}|${ui.theme().name}|${ui.theme().background}|${ui.prefs.render_style}|${ui.prefs.show_thoughts}|${ui.prefs.verbose}|${ui.prefs.density}|${ui.prefs.icons}|${ui.config.ui.card_fields.join(",")}|${ui.config.ui.card_fields.includes("mem") ? (ui.memory()?.at ?? 0) : 0}|${syntax()}|${highlightVersion()}`
     if (key === cacheKey) return cached
     const feed = ui.run.feed(props.agentId).items
     const compact = ui.prefs.density === "compact"
@@ -59,7 +59,7 @@ export function AgentCard(props: { agentId: string; width: number; height: numbe
     if (feed.length === 0) {
       lines = [
         ...identityLines(a, { theme: ui.theme(), glyph: l.glyph, fields: ui.config.ui.card_fields, home: ui.home }),
-        ...cardFieldLines(a, ui.run, ui.now(), ui.config.ui.card_fields, ui.theme()),
+        ...cardFieldLines(a, ui.run, ui.now(), ui.config.ui.card_fields, ui.theme(), ui.memory()),
       ]
     } else {
       const ctx = {
@@ -103,7 +103,7 @@ export function AgentCard(props: { agentId: string; width: number; height: numbe
     const withGauge = gauge.length ? { ...line, segs: [...line.segs, { text: "  " }, ...gauge] } : line
     const ws = wsLine()
     // ui.card_status: an extra line of your own above the status line
-    const extra = cardTemplate(ui.config.ui.card_status, a, ui.run, ui.now(), ui.theme())
+    const extra = cardTemplate(ui.config.ui.card_status, a, ui.run, ui.now(), ui.theme(), { mem: ui.memory() })
     const rows = extra.length ? [{ segs: extra }, withGauge] : [withGauge]
     return ws ? [ws, ...rows] : rows
   })
@@ -170,7 +170,7 @@ export function AgentCard(props: { agentId: string; width: number; height: numbe
       logo={look()?.logo}
       title={
         ui.config.ui.card_header && agent()
-          ? cardTemplate(ui.config.ui.card_header, agent()!, ui.run, ui.now(), ui.theme(), { glyph: look()?.glyph })
+          ? cardTemplate(ui.config.ui.card_header, agent()!, ui.run, ui.now(), ui.theme(), { glyph: look()?.glyph, mem: ui.memory() })
           : [
               { text: agent()?.name ?? "?", fg: ui.theme().text, bold: true },
               // its role (and r/o for read-only workers) next to the name

@@ -10,7 +10,7 @@
  * - command output without terminal escape codes.
  */
 import { type AttentionItem, attentionItems, collapseEchoes, displayStatus, type FeedItem, type RunState } from "@batonsh/kernel"
-import type { Question, ToolKind } from "@batonsh/protocol"
+import type { Question, ResourcesSnapshot, ToolKind } from "@batonsh/protocol"
 
 // ───────────────────────────── text ─────────────────────────────
 
@@ -586,3 +586,39 @@ function activityOf(s: RunState, id: string): string | undefined {
 }
 
 export type WebView = ReturnType<typeof buildView>
+
+// ───────────────────────────── memory ─────────────────────────────
+
+/**
+ * The web view's Memory panel: machine free / total, Baton's total, and per agent its RAM, the
+ * biggest processes in its tree and whether it can be put to sleep (read-only otherwise).
+ */
+export function memoryPanel(snap: ResourcesSnapshot, leadId?: string) {
+  const GIB = 1024 ** 3
+  const min = snap.minFreeGib
+  const pressure = !(min > 0) ? "ok" : snap.free < min * GIB ? "critical" : snap.free < min * 1.5 * GIB ? "low" : "ok"
+  return {
+    at: snap.at,
+    free: snap.free,
+    total: snap.total,
+    baton: snap.baton,
+    daemon: snap.daemon,
+    minFreeGib: min,
+    pressure,
+    agents: snap.agents.map((a) => ({
+      id: a.agentId,
+      name: a.name,
+      status: a.status,
+      rss: a.rss,
+      procs: a.count,
+      top: a.top
+        .filter((p) => !p.root)
+        .slice(0, 3)
+        .map((p) => ({ name: p.name, rss: p.rss })),
+      history: a.history.slice(-20),
+      sleepable: a.agentId !== leadId && a.status === "ready" && !a.noProcess,
+    })),
+  }
+}
+
+export type MemoryPanel = ReturnType<typeof memoryPanel>

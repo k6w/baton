@@ -143,7 +143,7 @@ operator → `accent`.
 | `ui.spinner_color` | a theme token (`accent`, `primary`, `success`, …) or `#rrggbb`; empty = the theme's `spinner` |
 | `ui.verbs` | your own spinner words (`Spelunking…`, `Wrangling…`) |
 | `ui.density` | `comfy compact` |
-| `ui.card_fields` | which fields a card shows before its agent has output: `adapter version model dir approval role session context cost todo branch elapsed files` |
+| `ui.card_fields` | which fields a card shows before its agent has output: `adapter version model dir approval role session context cost todo branch elapsed files mem` |
 | `ui.card_header` / `ui.card_status` | card title and an extra bottom line as format strings (see configuration.md) |
 | `ui.status_left` / `ui.status_right` | format strings (see configuration.md) |
 | `[agent_style.<adapter or name>]` | `icon`, `color`, `name_pattern` |

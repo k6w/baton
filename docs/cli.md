@@ -58,10 +58,12 @@ The exit code is `0` when the run finished cleanly and `1` when it failed or tim
 | `baton role new <name>` | Scaffold `.baton/roles/<name>.md` to edit. |
 | `baton skills` | Every skill workers can load, and where it comes from. |
 | `baton skill new <name>` | Scaffold `.baton/skills/<name>/SKILL.md`. |
+| `baton skills add <git url \| owner/repo>[#ref]` | Install skills from git: shows names, files and scripts, asks, then pins the commit in `skills.lock`. `--path <dir>`, `--name <name>`, `--project` (default) or `--global`, `--yes`. |
+| `baton skills update [name]` · `baton skills remove <name>` | Fetch the pinned ref again (or `--ref <new>`), show what changed and ask; or uninstall. |
 | `baton notes` · `baton notes add "<fact>"` | The team's notes about this project, or add one. |
 | `baton features` · `baton features <name> on\|off` | Which team features are on (roles, skills, acceptance, notes), or switch one. |
 
-In the app: `/features [name on|off]`, `/roles`, `/skills`, `/notes [add <text>]`, `/spawn <role> [agent] [count] [label]`,
+In the app: `/features [name on|off]`, `/roles`, `/skills [add <source> · confirm · cancel · remove <name>]`, `/notes [add <text>]`, `/spawn <role> [agent] [count] [label]`,
 `/team <name> [task]`. See [roles, skills and notes](roles.md).
 
 ## Runs and history

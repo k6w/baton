@@ -229,6 +229,41 @@ When two skills share a name, the lower row wins.
 | `.baton/skills/` | always (commit them to share) |
 | any folder | `skills.dirs = ["tools/skills"]` |
 
+### Installing skills from git
+
+```sh
+baton skills add acme/agent-skills                 # every SKILL.md in github.com/acme/agent-skills
+baton skills add acme/agent-skills#v2 --path skills/release --name release
+baton skills add https://git.example.com/skills.git --global
+baton skills                                       # source, pinned commit, "modified locally"
+baton skills update [name]                         # fetch again, show what changed, ask
+baton skills remove <name>
+```
+
+`baton skills add` takes a git url, `owner/repo` (GitHub) or a local folder, with an optional `#ref`
+(branch, tag or commit). It fetches that one commit into a cache, finds every `SKILL.md` (or the one
+under `--path`), and shows what it would install: names, descriptions, files, and any scripts. Nothing
+is written until you say yes (`--yes` for scripts and CI). Baton never runs a skill's scripts; they are
+listed because agents could be told to.
+
+Skills go to `.baton/skills/` (the default, `--project`) or `~/.config/baton/skills/` (`--global`),
+and are pinned in a lock file next to them (`.baton/skills.lock` or `~/.config/baton/skills.lock`):
+the url, the ref, the commit it resolved to, the folder in the repository, and a hash of what was
+installed. `baton skills` shows "modified locally" when the folder no longer matches the hash.
+`baton skills update` fetches the ref again (or `--ref <new>`), lists the files added, removed and
+changed, and asks before replacing the folder; local edits are replaced, and it says so.
+
+Installed project skills are repository content. In a freshly cloned repo, the skills its
+`.baton/skills.lock` lists load only after `baton trust` (like the project's commands and plugins),
+pinned by their content: an edit, yours or upstream's, needs trusting again. What you install
+yourself is trusted at install. Skill folders that aren't in the lock load as before.
+
+In the app, `/skills` is the gallery: every skill grouped by where it comes from, with the pinned
+commit of installed ones. `/skills add <source> [--path <dir>] [--name <name>] [--global]` shows the
+same preview; `/skills confirm` installs exactly that commit, `/skills cancel` drops it, and
+`/skills remove <name>` uninstalls one. Installing works only in Baton's own terminal app, never from
+the web view, MCP clients or schedules.
+
 ## Team notes
 
 Team notes are opt-in: turn them on with `baton features notes on`.
@@ -259,3 +294,4 @@ audit = [{ role = "security", count = 2 }, { role = "researcher" }]
 
 `/team frontend` starts them and tells the orchestrator they're ready.
 `/team frontend "rebuild the settings page"` hands it the task too.
+

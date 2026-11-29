@@ -25,6 +25,7 @@ import { basename, join, relative, resolve, sep } from "node:path"
 import { BUILTIN_SKILL_FILES, BUILTIN_SKILLS } from "./builtin-skills.ts"
 import type { Access, BatonConfig, RoleConfig } from "./config.ts"
 import { configDir } from "./config.ts"
+import { installedSkillSurface, readSkillLock, skillLockPath } from "./skill-lock.ts"
 import { type TrustEntry, trustEntry, trustedIds } from "./trust.ts"
 
 export interface Role extends RoleConfig {
@@ -257,7 +258,12 @@ function stripUndefined<T extends object>(o: T): Partial<T> {
 
 // ───────────────────────────── skills ─────────────────────────────
 
-function skillsIn(dir: string, source: Skill["source"]): Skill[] {
+/**
+ * The skill folders in one directory. `locked` folders (installed with `baton skills add`) are
+ * named by their folder (the lock's name wins over the header, so `--name` renames stick);
+ * `allow` drops folders that may not load (an untrusted project install).
+ */
+function skillsIn(dir: string, source: Skill["source"], opts: { locked?: Set<string>; allow?: (folder: string) => boolean } = {}): Skill[] {
   const out: Skill[] = []
   let entries: string[] = []
   try {
@@ -273,8 +279,9 @@ function skillsIn(dir: string, source: Skill["source"]): Skill[] {
     } catch {
       continue
     }
+    if (opts.allow && !opts.allow(e)) continue
     const { data, body } = frontmatter(readFileSync(file, "utf8"))
-    const name = (str(data.name) ?? e).toLowerCase()
+    const name = (opts.locked?.has(e) ? e : (str(data.name) ?? e)).toLowerCase()
     if (!isName(name)) continue
     // no description: the first non-heading line of the body
     const description =
@@ -299,14 +306,30 @@ export function loadSkills(projectRoot: string, config: Pick<BatonConfig, "skill
   const cfg = config.skills ?? { dirs: [], claude: true, claude_user: false, builtin: true }
   if (cfg.builtin !== false) add(builtinSkills())
   if (cfg.claude_user) add(skillsIn(join(homedir(), ".claude", "skills"), "claude-user"))
-  add(skillsIn(join(configDir(), "skills"), "user"))
+  add(skillsIn(join(configDir(), "skills"), "user", { locked: new Set(Object.keys(readSkillLock(skillLockPath("global", projectRoot)).skills)) }))
   if (cfg.claude) add(skillsIn(join(projectRoot, ".claude", "skills"), "claude"))
-  add(skillsIn(join(projectRoot, ".baton", "skills"), "project"))
+  add(skillsIn(join(projectRoot, ".baton", "skills"), "project", projectSkillGate(projectRoot)))
   for (const d of cfg.dirs ?? []) {
     const dir = d.startsWith("~/") ? join(homedir(), d.slice(2)) : d.startsWith("/") || /^[A-Za-z]:[\\/]/.test(d) ? d : join(projectRoot, d)
     add(skillsIn(dir, "config"))
   }
   return skills
+}
+
+/**
+ * Skills a repository installed (listed in its .baton/skills.lock) are project content: they load
+ * only once `baton trust` pinned their current content. Hand-written skill folders load as before.
+ */
+function projectSkillGate(projectRoot: string): { locked: Set<string>; allow: (folder: string) => boolean } {
+  const locked = new Set(Object.keys(readSkillLock(skillLockPath("project", projectRoot)).skills))
+  if (!locked.size) return { locked, allow: () => true }
+  const trusted = trustedIds(projectRoot)
+  const ok = new Set(
+    installedSkillSurface(projectRoot)
+      .filter((e) => trusted.has(e.id))
+      .map((e) => e.path.replace(/^\.baton\/skills\//, "").replace(/ \(installed\)$/, "")),
+  )
+  return { locked, allow: (folder) => !locked.has(folder) || ok.has(folder) }
 }
 
 /** The skills that ship with Baton, parsed from their embedded SKILL.md text. */

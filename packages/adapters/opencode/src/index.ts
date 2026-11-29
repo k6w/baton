@@ -396,6 +396,10 @@ class OpencodeSession implements AgentSession {
     return this.sessionID
   }
 
+  pids(): number[] {
+    return this.proc?.pid ? [this.proc.pid] : []
+  }
+
   async close(): Promise<void> {
     if (this.closing) return
     this.closing = true

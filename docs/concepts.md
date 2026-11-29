@@ -161,7 +161,10 @@ action = "deny"
 - **Memory.** A worker idle for `resources.idle_sleep_s` (2 minutes) goes to sleep: its session is
   closed, its worktree, claims and name stay, and the next message wakes it with its conversation.
   The lead never sleeps. New workers are refused while free RAM is below `resources.min_free_gib`
-  (1.5 GiB), with a hint about what to do.
+  (1.5 GiB), with a hint about what to do, and the lead is warned (naming the biggest agents) once
+  free RAM drops below 1.5 × that. `/mem` (<kbd>alt</kbd>+<kbd>m</kbd>) shows each agent's RAM: its
+  CLI plus everything it started (MCP servers, shells, dev servers, browsers), sampled every 10 s
+  while you look.
 - **History.** Every event is saved, so you can resume, replay or export any run
   (<kbd>ctrl</kbd>+<kbd>r</kbd>, `baton replay`, `baton export`).
 - **Adapters.** Baton talks to each agent through its real programming interface (Codex's app

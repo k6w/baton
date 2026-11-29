@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { REMOTE_PAGE } from "./remote-page.ts"
 import { webClient } from "./web/client.ts"
-import { expandPastes, fuzzyMatch, highlight, isLongPaste, pasteLabel } from "./web/compose.ts"
+import { expandPastes, fuzzyMatch, highlight, isLongPaste, pasteLabel, tabFor } from "./web/compose.ts"
+import { ICON_PATHS } from "./web/icons.ts"
+import { STYLES } from "./web/styles.ts"
 
 test("the web page's script compiles and nothing in it closes the script tag early", () => {
   const scripts = [...REMOTE_PAGE.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1] ?? "")
@@ -112,7 +114,133 @@ test("the page asks for a digest after 5+ minutes hidden, shows forecasts, and a
   expect(REMOTE_PAGE).toContain("visibilitychange")
   expect(REMOTE_PAGE).toContain("/api/digest?since=")
   expect(REMOTE_PAGE).toContain("While you were away")
-  expect(REMOTE_PAGE).toContain("Spend rate")
+  // the spend block: the pace per hour and where it ends up
+  expect(REMOTE_PAGE).toContain("by the end")
+  expect(REMOTE_PAGE).toContain("f.spendPerHour")
   expect(REMOTE_PAGE).toContain('id="dlv"')
   expect(REMOTE_PAGE).toContain('data-dlv="steer"')
+})
+
+/** The stylesheet minus every @media block whose condition mentions `cond` (braces matched). */
+function withoutBlocks(css: string, cond: string): string {
+  let out = ""
+  let i = 0
+  for (;;) {
+    const at = css.indexOf("@media", i)
+    const open = at < 0 ? -1 : css.indexOf("{", at)
+    if (at < 0 || open < 0) return out + css.slice(i)
+    if (!css.slice(at, open).includes(cond)) {
+      out += css.slice(i, open + 1)
+      i = open + 1
+      continue
+    }
+    let depth = 1
+    let j = open + 1
+    while (depth && j < css.length) {
+      if (css[j] === "{") depth++
+      else if (css[j] === "}") depth--
+      j++
+    }
+    out += css.slice(i, at)
+    i = j
+  }
+}
+
+describe("the redesign: icons, navigation and motion", () => {
+  test("every icon the page draws is in the sprite, all on the one 20px grid", () => {
+    const src = webClient.toString()
+    const used = new Set([...src.matchAll(/icon\("([\w-]+)"/g)].map((m) => m[1] as string))
+    // names picked at run time: tool kinds, inbox kinds, tabs, palette rows
+    for (const n of ["term", "read", "edit", "write", "delete", "search", "web", "fetch", "think", "check", "tool", "msg", "wait", "merge", "agents"])
+      used.add(n)
+    for (const n of ["inbox", "lead", "changes", "run", "plan", "activity", "bolt", "alert", "eye", "device", "stop"]) used.add(n)
+    for (const n of used) expect(ICON_PATHS[n], `icon "${n}"`).toBeDefined()
+    expect(REMOTE_PAGE).toContain('<symbol id="i-lead" viewBox="0 0 20 20">')
+    for (const d of Object.values(ICON_PATHS)) {
+      // stroke drawings only: colour and weight come from the stylesheet
+      expect(d).not.toMatch(/stroke-width|fill="#|stroke="#/)
+      // nothing drawn outside the box
+      for (const n of d.replace(/transform="[^"]*"/g, "").match(/-?\d*\.?\d+/g) ?? []) expect(Math.abs(Number(n))).toBeLessThanOrEqual(20)
+    }
+  })
+
+  test("the phone's tab bar: places in thumb reach, the run sheet behind Run", () => {
+    expect(tabFor("inbox", false)).toBe("inbox")
+    expect(tabFor("agent", false)).toBe("agents")
+    expect(tabFor("diff", false)).toBe("changes")
+    expect(tabFor("activity", false)).toBe("run")
+    expect(tabFor("lead", true)).toBe("run")
+    const src = webClient.toString()
+    expect(src).toMatch(/\["run", "run", "Run"\]/)
+    expect(src).toContain('data-menu aria-haspopup="dialog"')
+    expect(REMOTE_PAGE).toContain('id="side"')
+    expect(REMOTE_PAGE).toContain('class="grab"')
+    // hidden while the on-screen keyboard is up, and clear of the home indicator
+    expect(STYLES).toMatch(/body\.kb \.tabbar \{[^}]*translate/)
+    expect(STYLES).toMatch(/\.tabbar \{[^}]*env\(safe-area-inset-bottom\)/)
+  })
+
+  test("one motion system: shared tokens, interruptible transitions, reduced motion respected", () => {
+    for (const t of ["--dur-press", "--dur-fast", "--dur-exit", "--dur-base", "--dur-sheet", "--ease-out", "--ease-drawer", "--ease-pop", "--stagger"])
+      expect(STYLES).toContain(`${t}:`)
+    expect(STYLES).not.toMatch(/transition:\s*all/)
+    // keyframes only for looping status and one-shot bumps; everything you interact with transitions
+    const frames = [...STYLES.matchAll(/@keyframes (\w+)/g)].map((m) => m[1]).sort()
+    expect(frames).toEqual(["breathe", "bump", "halo", "spin", "sweep"])
+    // presence: entrances start from @starting-style, exits have their own state
+    for (const sel of [".enter", ".leaving", ".toast.out", ".scrim.out", ".skel"]) expect(STYLES).toContain(sel)
+    // every entrance, and every scale on press, lives under no-preference
+    const outside = withoutBlocks(STYLES.replace(/\/\*[\s\S]*?\*\//g, ""), "prefers-reduced-motion: no-preference")
+    expect(outside).not.toContain("@starting-style")
+    expect(outside).not.toMatch(/:active[^{]*\{[^}]*scale/)
+    // frequent things are instant: switching views, the command menu opening, keyboard navigation
+    expect(STYLES).not.toContain(".content.swap")
+    expect(STYLES).not.toMatch(/@starting-style \{[^}]*\.pal[ ,{]/)
+    expect(STYLES).toContain(".no-motion *::before")
+    // hover only for fine pointers; touch gets :active
+    expect(STYLES).not.toMatch(/@media \(hover: hover\) \{/)
+    const src = webClient.toString()
+    expect(src).toContain("instantly(() => go(")
+    expect(src).toContain("prefers-reduced-motion: reduce")
+    expect(src).toContain('classList.add("leaving")')
+    expect(src).toContain("closeLayer()")
+  })
+})
+
+describe("the desktop layout: run header, agent marks, message types", () => {
+  test("a run header with the project, branch, lead status and autonomy as a labelled control", () => {
+    expect(REMOTE_PAGE).toContain('id="runhead"')
+    expect(REMOTE_PAGE).toContain('id="autoSlot"')
+    const src = webClient.toString()
+    // one autonomy switch, moved between the header (wide) and the run sheet (phones)
+    expect(src).toMatch(/phone\(\) \? \$\("autoSlot"\) : \$\("rhctl"\)/)
+    expect(src).toContain('class="rh-lead')
+  })
+
+  test("agents are shown by their adapter's mark with live status, never a letter square", () => {
+    const src = webClient.toString()
+    expect(src).not.toContain('class="face"')
+    expect(src).toContain('class="am')
+    expect(STYLES).toMatch(/\.am > \.led \{/)
+  })
+
+  test("code blocks get a header with their language and Copy; chat and Baton's notes stay quiet", () => {
+    const src = webClient.toString()
+    expect(src).toContain('class="code-h"')
+    expect(src).toContain('t.closest(".code")')
+    expect(src).toContain('quiet ? "quiet " : ""')
+    expect(STYLES).toMatch(/\.ho\.quiet \{/)
+    // folded, a note is one line that opens in place; the View menu holds the conversation switches
+    expect(src).toContain('class="ho-line" data-toggle=')
+    expect(REMOTE_PAGE).toContain('id="vmenu" role="menu"')
+    expect(src).toContain("data-coordsw")
+    expect(STYLES).toMatch(/\.side-foot > \.vswitch \{ display: none; \}/)
+    // results are not boxes: a rail, not a ring
+    expect(STYLES).toMatch(/\.ho \{[^}]*inset 2px 0 0 var\(--rail\)/)
+  })
+
+  test("utility icons share the node trait, and thinking is no longer a sparkle", () => {
+    for (const n of ["search", "delete", "info", "tool", "web", "bolt", "think", "fetch", "copy", "cmd", "check"]) expect(ICON_PATHS[n]).toContain("<circle")
+    expect(ICON_PATHS.think).not.toMatch(/l1\.35 3\.9/)
+  })
 })

@@ -334,6 +334,12 @@ export const BatonConfig = z.object({
   routing: z.record(z.string(), z.object({ small: z.string().optional(), medium: z.string().optional(), large: z.string().optional() })).default({
     claude: { small: "haiku", medium: "sonnet", large: "opus" },
   }),
+  /** `baton update --local`: the Baton source checkout to build from (when not run inside it). */
+  update: z
+    .object({
+      source: z.string().optional(),
+    })
+    .default({}),
   telemetry: z
     .object({
       /** OTLP/HTTP base URL (e.g. http://localhost:4318). Empty = off. */

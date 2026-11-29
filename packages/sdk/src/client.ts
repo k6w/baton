@@ -61,6 +61,8 @@ export class BatonClient {
   daemonPid = 0
   /** The Baton version the daemon runs (an older one may still be running after an update). */
   daemonVersion = ""
+  /** Why the daemon closed the connection, as it said (`update`: a new Baton, `version`, takes over). */
+  closing?: { reason: string; version?: string }
 
   private constructor() {
     this.peer = new JsonRpcPeer((msg) => this.write(`${JSON.stringify(msg)}\n`))
@@ -76,7 +78,10 @@ export class BatonClient {
       // raced ahead of events.subscribe's response (later ones, after a resync, need nothing)
       else if (this.subscribing > 0) this.replayed.add(p.subscriptionId)
     })
-    this.peer.onNotification("daemon.closing", (p: { reason: string }) => this.handleClose(p.reason))
+    this.peer.onNotification("daemon.closing", (p: { reason: string; version?: string }) => {
+      this.closing ??= { reason: p.reason, ...(p.version ? { version: p.version } : {}) }
+      this.handleClose(p.reason)
+    })
   }
 
   private write(s: string) {
@@ -279,6 +284,14 @@ export class BatonClient {
   shutdown() {
     return this.call("daemon.shutdown", {})
   }
+  /**
+   * Restart for an update: busy agents get `drainMs` to finish their turn (`interrupt`: stopped
+   * now), then the daemon stops so that the next one resumes the run. Clients are told
+   * (`closing.reason === "update"`) and should reconnect once it is gone (`waitForDaemonGone`).
+   */
+  shutdownForUpdate(version: string, opts: { drainMs?: number; interrupt?: boolean } = {}) {
+    return this.call("daemon.shutdown", { update: { version, ...opts } })
+  }
 
   /** Build a live, self-updating RunState (snapshot + full replay + subscription). */
   async live(): Promise<LiveRun> {
@@ -355,6 +368,30 @@ async function tryOpen(socketPath: string, name: string, user?: string): Promise
   } catch {
     return undefined
   }
+}
+
+/**
+ * Wait until the project's daemon has exited (its lock file is gone or its owner is dead).
+ * True when it did within `timeoutMs`.
+ */
+export async function waitForDaemonGone(projectRoot: string, timeoutMs = 60_000): Promise<boolean> {
+  const lock = join(projectPaths(projectRoot).run, "daemon.lock")
+  const held = () => {
+    try {
+      const pid = Number(readFileSync(lock, "utf8").split(":")[0])
+      if (!pid) return false
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const deadline = Date.now() + timeoutMs
+  while (held()) {
+    if (Date.now() > deadline) return false
+    await Bun.sleep(100)
+  }
+  return true
 }
 
 /** Connect to the project's daemon, starting one if needed. */

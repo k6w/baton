@@ -97,9 +97,36 @@ In the app: `/features [name on|off]`, `/roles`, `/skills`, `/notes [add <text>]
 | `baton config explain <key>` | Which file a value comes from, and what it means. |
 | `baton config schema` · `defaults` | The JSON schema, or every default value. |
 | `baton theme list` · `set <name>` | List themes, or pick one. |
-| `baton update [--check] [version]` | Update to the latest release (checksum-verified). Installed through npm or Homebrew? It tells you the right command instead. |
+| `baton update [--check] [version]` | Update to the latest release (checksum-verified), then restart this project's daemon on it with the run kept ([updating](#updating)). Installed through npm or Homebrew? It tells you the right command instead. |
+| `baton update --local [--source <dir>]` | Build Baton from a source checkout (`bun install` + `bun scripts/build.ts`) and install that binary, the same safe way. |
+| `baton update --rollback` | Put the previous binary back (`baton.old`); running it again goes forward. |
 | `baton protocol` | Protocol versions and handshake details (for SDK authors). |
 | `baton --version` · `--help` | |
+
+## Updating
+
+`baton update` (a release) and `baton update --local` (your own build) install the same way:
+
+1. The new binary is copied next to the installed one and checked: `--version` must answer (the
+   expected version, for a release) and `baton config schema` must work. Nothing moves before that.
+2. The installed binary becomes `baton.old` (the previous `.old` is set aside until step 4 worked),
+   and the new one is moved in. Windows can't overwrite a running `.exe` but can rename it, so the
+   running one is always moved, never written over.
+3. The installed binary is checked again. If any step fails, the previous binary is put back: the
+   install is never left without a working `baton`.
+4. The project's daemon restarts on the new version and keeps the run: agents that are mid-turn get
+   up to `--timeout` seconds (default 120) to finish it (`--now` interrupts them right away), then
+   the daemon stops, and the new one resumes the run: the same agents, with their sessions and
+   worktrees. Open TUIs reconnect by themselves and say "Baton updated to …" once.
+
+| Flag | |
+|---|---|
+| `--source <dir>` | The checkout to build (`--local`). Default: the Baton repo you're in, else `update.source` from the config. |
+| `--all` | Restart every project's running daemon, not just this one. |
+| `--now` | Interrupt busy agents instead of waiting for their turn to end (they resume with their sessions). |
+| `--timeout <s>` | How long busy agents get to finish their turn (default 120). |
+| `--no-restart` | Only install; daemons keep running the old version until `baton` offers to switch. |
+| `--install-dir <dir>` | Where the binary is installed (default: `BATON_INSTALL_DIR`, else the running binary's folder). |
 
 ## Commands in the app
 
@@ -128,6 +155,7 @@ orchestrator pane, and `#text` adds a team note. Every key is in [keybindings](k
 | `BATON_NO_WELCOME=1` | Skip the first-run welcome. |
 | `BATON_NO_IMAGES=1` | Never draw agent logos as images (glyphs instead). |
 | `BATON_CONFIG_DIR` | Use a different global config folder (default `~/.config/baton`). |
+| `BATON_INSTALL_DIR` | Where the installers and `baton update` put the binary. |
 | `BATON_REPO`, `BATON_DOWNLOAD_BASE` | Where `install.sh` and `baton update` download from (forks, mirrors). |
 | `BATON_NO_UPDATE_CHECK=1` | Don't look for new releases (the daemon checks once a day and says so in the orchestrator's feed). `BATON_OFFLINE=1` turns it off too. |
 

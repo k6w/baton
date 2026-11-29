@@ -460,7 +460,15 @@ export interface ControlMethods {
   "config.get": { params: { key?: string } | undefined; result: { config: unknown; provenance?: Record<string, string> } }
   /** Re-read config files (after the settings screen wrote them). */
   "config.reload": { params: Record<string, never> | undefined; result: { errors: string[] } }
-  "daemon.shutdown": { params: Record<string, never> | undefined; result: { ok: true } }
+  /**
+   * Stop the daemon. `update`: Baton was updated — let busy agents finish their turn (up to
+   * `drainMs`; `interrupt` stops them right away), remember the run so the next daemon resumes
+   * it, and tell clients to reconnect to the new version (`daemon.closing` with reason "update").
+   */
+  "daemon.shutdown": {
+    params: { update?: { version: string; drainMs?: number; interrupt?: boolean } } | undefined
+    result: { ok: true; runId?: string; busy?: string[] }
+  }
 }
 
 export type ControlMethod = keyof ControlMethods
@@ -470,7 +478,8 @@ export type ControlResult<M extends ControlMethod> = ControlMethods[M]["result"]
 /** Daemon → client notifications. */
 export interface ControlNotifications {
   event: { subscriptionId: string; event: BatonEvent }
-  "daemon.closing": { reason: string }
+  /** reason "update": a new Baton (`version`) takes over; reconnect once this daemon is gone. */
+  "daemon.closing": { reason: string; version?: string }
   /** A subscription's replay caught up: live events follow. */
   "events.replayed": { subscriptionId: string; lastSeq: number }
 }

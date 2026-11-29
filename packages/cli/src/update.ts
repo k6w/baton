@@ -2,11 +2,12 @@
  * `baton update`: replace this binary with the latest release (verified against SHA256SUMS), or
  * say how to update when a package manager owns the install (npm, Homebrew) or it runs from source.
  */
-import { chmodSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 import { installKind, latestVersion, newer, REPO } from "@batonsh/kernel"
 import { BATON_VERSION } from "@batonsh/protocol"
+import { installDir, type Runner, type SwapResult, swapInstall } from "./swap.ts"
 
 export { type InstallKind, installKind, latestVersion, newer, REPO } from "@batonsh/kernel"
 
@@ -26,10 +27,13 @@ export interface UpdateOptions {
   check?: boolean
   version?: string
   log?: (s: string) => void
+  /** Where the binary is installed (default: see installDir). */
+  installDir?: string
+  run?: Runner
 }
 
 /** Returns the version now installed (or available, with check). */
-export async function update(opts: UpdateOptions = {}): Promise<{ from: string; to: string; updated: boolean; how?: string }> {
+export async function update(opts: UpdateOptions = {}): Promise<{ from: string; to: string; updated: boolean; how?: string; swap?: SwapResult }> {
   const log = opts.log ?? console.log
   const kind = installKind()
   const target = opts.version?.replace(/^v/, "") ?? (await latestVersion())
@@ -65,29 +69,16 @@ export async function update(opts: UpdateOptions = {}): Promise<{ from: string; 
     if (p.exitCode !== 0) throw new Error(`could not unpack ${archive}: ${p.stderr.toString()}`)
     const exe = process.platform === "win32" ? "baton.exe" : "baton"
     const fresh = join(tmp, archive.replace(/\.(tar\.gz|zip)$/, ""), exe)
-    // smoke test before swapping: the new binary must run
-    const v = Bun.spawnSync([fresh, "--version"], { windowsHide: true, stdout: "pipe", stderr: "pipe" })
-    if (v.exitCode !== 0 || !v.stdout.toString().includes(target)) throw new Error(`the downloaded binary did not run (${v.stderr.toString().trim()})`)
-    const dest = process.execPath
-    const staged = join(dirname(dest), `.baton-${target}.new`)
-    writeFileSync(staged, readFileSync(fresh))
-    chmodSync(staged, 0o755)
-    if (process.platform === "win32") {
-      // a running .exe can't be replaced, but it can be renamed: move it aside, then swap in the new one
-      const old = `${dest}.old`
-      rmSync(old, { force: true })
-      renameSync(dest, old)
-      renameSync(staged, dest)
-    } else {
-      // atomic on POSIX: running processes (the daemon) keep the old inode until they restart
-      renameSync(staged, dest)
-    }
+    // the same safe swap as --local: checked before and after, the previous one kept for --rollback
+    const swap = swapInstall({ dir: installDir({ dir: opts.installDir }), fresh, expect: target, run: opts.run })
+    return { from, to: target, updated: true, swap }
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "EACCES")
-      throw new Error(`no permission to replace ${process.execPath} — rerun with sudo, or reinstall to a folder you own (install.sh)`)
+      throw new Error(
+        `no permission to replace the binary in ${installDir({ dir: opts.installDir })} — rerun with sudo, or reinstall to a folder you own (install.sh)`,
+      )
     throw e
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }
-  return { from, to: target, updated: true }
 }

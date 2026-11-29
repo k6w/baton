@@ -12,6 +12,7 @@ import { ensureA2A, stopA2A } from "./a2a-server.ts"
 import { type ControlServer, startControlServer } from "./control.ts"
 import { attachDemoDirector } from "./demo.ts"
 import { gcWorktrees } from "./gc.ts"
+import { resumeRun } from "./history.ts"
 import { startScheduler } from "./input.ts"
 import { type McpHttpServer, startMcpServer } from "./mcp.ts"
 import { loadPlugins } from "./plugins.ts"
@@ -20,6 +21,7 @@ import { attachRemoteNotify } from "./remote-notify.ts"
 import { Runtime } from "./runtime.ts"
 import { stopScheduler } from "./schedule.ts"
 import { TelemetryExporter } from "./telemetry.ts"
+import { drainAgents, registerDaemon, takeResumeMarker, unregisterDaemon, writeResumeMarker } from "./update-restart.ts"
 import { worktreeRoot } from "./workspace.ts"
 
 /** How long after startup the worktree sweep runs (agents first). */
@@ -44,7 +46,8 @@ export interface Daemon {
   socketPath: string
   mcp: McpHttpServer
   control: ControlServer
-  stop(): Promise<void>
+  /** `closing`: what clients are told (an update restart tells them the new version). */
+  stop(closing?: { reason: string; version?: string }): Promise<void>
 }
 
 /** Unix socket paths are limited to ~104 bytes on macOS; fall back to tmp for deep projects. */
@@ -211,18 +214,19 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     socketPath,
     mcp,
     control: undefined as unknown as ControlServer,
-    async stop() {
+    async stop(closing) {
       if (stopping) return
       stopping = true
       stopDemo?.()
       stopRemote(runtime)
       stopA2A(runtime)
       stopScheduler(runtime)
-      daemon.control.stop()
+      daemon.control.stop(closing)
       await runtime.close()
       await telemetry?.stop()
       mcp.stop()
       if (!opts.ephemeral) {
+        unregisterDaemon(opts.projectRoot)
         try {
           if (existsSync(paths.pidFile) && readFileSync(paths.pidFile, "utf8").trim() === String(process.pid)) unlinkSync(paths.pidFile)
         } catch {}
@@ -234,7 +238,15 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   // daemon.persist = false: stop once the last client has been gone for a grace period
   let idleTimer: ReturnType<typeof setTimeout> | undefined
   daemon.control = startControlServer(runtime, socketPath, {
-    onShutdown: () => void daemon.stop(),
+    onShutdown: (update) => {
+      if (!update) return void daemon.stop()
+      // a new Baton takes over: busy agents finish their turn (or are interrupted), the next daemon resumes this run
+      void (async () => {
+        await drainAgents(runtime, update).catch(() => [])
+        if (!opts.ephemeral) writeResumeMarker(opts.projectRoot, { runId: runtime.runId, version: update.version })
+        await daemon.stop({ reason: "update", version: update.version })
+      })()
+    },
     reloadConfig: () => {
       const fresh = loadConfig({ projectRoot: opts.projectRoot, overrides: opts.overrides })
       for (const err of fresh.errors) runtime.emit({ type: "log", data: { level: "warn", message: err } })
@@ -253,6 +265,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   if (!opts.ephemeral) {
     writeFileSync(paths.pidFile, String(process.pid))
     if (socketPath !== paths.socket) writeFileSync(join(paths.run, "socket-path"), socketPath)
+    registerDaemon({ root: opts.projectRoot, pid: process.pid, version: BATON_VERSION, startedAt: Date.now() })
   }
 
   const stopDemo = opts.demo ? attachDemoDirector(runtime, typeof opts.demo === "object" ? opts.demo : {}) : undefined
@@ -270,6 +283,22 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     } catch (e) {
       runtime.emit({ type: "log", data: { level: "warn", message: `web view: ${e instanceof Error ? e.message : e}` } })
     }
+  }
+
+  // restarted by `baton update`: bring the run that was stopped back (agents, sessions, worktrees)
+  const marker = opts.ephemeral ? undefined : takeResumeMarker(opts.projectRoot)
+  if (marker) {
+    void resumeRun(runtime, marker.runId)
+      .then((agents) =>
+        runtime.emit({
+          type: "orch.note",
+          data: {
+            level: "info",
+            text: `Baton updated to ${BATON_VERSION}${agents.length ? ` — resumed ${agents.join(", ")}` : ""}`,
+          },
+        }),
+      )
+      .catch((e) => runtime.emit({ type: "log", data: { level: "warn", message: `resume after update: ${e instanceof Error ? e.message : e}` } }))
   }
 
   // autostart configured agents

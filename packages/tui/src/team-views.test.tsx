@@ -94,7 +94,7 @@ test("the new bindings collide with nothing", () => {
 test("alt+l opens the timeline, /talk and /radar their views, esc closes", async () => {
   const m = await mountApp()
   m.t.mockInput.pressKey("l", { meta: true })
-  let f = await m.until((x) => x.includes("Timeline"))
+  let f = await m.until((x) => x.includes("Timeline") && x.includes("codex-1"))
   expect(m.ui.overlay()).toBe("timeline")
   expect(f).toContain("codex-1")
   m.t.mockInput.pressEscape()

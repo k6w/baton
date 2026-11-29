@@ -135,6 +135,11 @@ export function AgentCard(props: { agentId: string; width: number; height: numbe
     const t = ui.theme()
     // attention chip first: the thing you need to know about this agent
     const it = attention()
+    // paused by conflict prevention: who it waits on says more than "conflict"
+    if (a.waitingOn && a.status !== "exited" && (!it || it.kind === "conflict" || it.kind === "stalled")) {
+      const on = ui.run.agents.get(a.waitingOn.agentId)?.name ?? "another agent"
+      return [{ text: `‖ waiting on ${on}`, fg: t.stateWaiting, bold: true }]
+    }
     if (it) {
       const st = attentionGlyph(it.kind)
       const words: Record<string, string> = {

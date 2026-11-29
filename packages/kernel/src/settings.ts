@@ -587,6 +587,27 @@ export const SETTINGS: SettingDef[] = [
     type: { kind: "bool" },
   },
   {
+    key: "workspace.conflict_prevention",
+    section: "Workspaces",
+    label: "Conflict prevention",
+    help: "pause: the worker that should yield stops and waits until the other's overlapping change is merged; warn: only tell the lead.",
+    type: e("pause", "warn", "off"),
+  },
+  {
+    key: "workspace.conflict_min_lines",
+    section: "Workspaces",
+    label: "Overlap threshold",
+    help: "Overlapping lines before two workers count as editing the same code.",
+    type: { kind: "number", min: 1, max: 1000, step: 1, unit: "lines" },
+  },
+  {
+    key: "workspace.conflict_interrupt",
+    section: "Workspaces",
+    label: "Interrupt to yield",
+    help: "Interrupt a yielding worker whose agent can't take a steer mid-turn.",
+    type: { kind: "bool" },
+  },
+  {
     key: "workspace.checkpoint_every_s",
     section: "Workspaces",
     label: "Checkpoint every",

@@ -5,9 +5,19 @@ import { addNote } from "@batonsh/kernel"
  */
 import type { BatonEvent, TaskState } from "@batonsh/protocol"
 import { deferred, newId } from "@batonsh/protocol"
+import type { Hunk } from "./git.ts"
 import { staticRulesActive, staticViolations } from "./rules.ts"
 import type { AgentRuntime, Runtime } from "./runtime.ts"
-import { type MergeOutcome, mergeMessage, type Workspace, WorkspaceManager } from "./workspace.ts"
+import { type MergeOutcome, mergeMessage, type Overlap, type Workspace, WorkspaceManager } from "./workspace.ts"
+
+/** Conflict prevention: `agentId` yields to `to` until its overlapping change is merged (or stops overlapping). */
+interface Pause {
+  agentId: string
+  to: string
+  files: string[]
+  lines: string
+  since: number
+}
 
 interface Lease {
   leaseId: string
@@ -62,6 +72,10 @@ export class Collaboration {
   private reviews = new Map<string, Review>()
   private refreshTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private conflictSigs = new Map<string, string>()
+  /** Paused workers (conflict prevention), by the yielding agent. */
+  private pauses = new Map<string, Pause>()
+  /** agentId → path → when that path first showed up in its changes (who started editing later). */
+  private firstEdit = new Map<string, Map<string, number>>()
   private taskOwners = new Map<string, string>() // agentId -> taskId
   private planWaiter: ReturnType<typeof deferred<{ approved: boolean; notes?: string }>> | undefined
   private planId: string | undefined
@@ -157,6 +171,7 @@ export class Collaboration {
       return undefined
     }
     if (!ws) return undefined
+    this.noteFirstEdits(agentId, ws)
     if (signature(ws) !== before) {
       const added = ws.files.reduce((n, f) => n + f.added, 0)
       const removed = ws.files.reduce((n, f) => n + f.removed, 0)
@@ -198,20 +213,175 @@ export class Collaboration {
   }
 
   private async checkConflicts(agentId: string) {
-    const conflicts = await this.workspaces.conflictsFor(agentId).catch(() => [])
+    const found = await this.workspaces.conflictsFor(agentId).catch(() => undefined)
+    const conflicts = found ?? []
+    const mode = this.rt.config.workspace.conflict_prevention
+    // pairs still on the same lines, or not known (a failed check never counts as "resolved")
+    const still = new Set<string>()
     for (const c of conflicts) {
       const key = [agentId, c.with].sort().join("|")
       const sig = c.files.sort().join(",")
+      // the same lines (not just the same file): what prevention acts on
+      const ov = mode !== "off" ? await this.workspaces.overlap(agentId, c.with, c.files).catch(() => undefined) : undefined
+      const same = !!ov && ov.files.length > 0 && ov.lines >= this.rt.config.workspace.conflict_min_lines
+      if (same || (mode !== "off" && !ov)) still.add(c.with)
       if (this.conflictSigs.get(key) === sig) continue
       this.conflictSigs.set(key, sig)
       this.rt.emit({ type: "workspace.conflict", data: { with: c.with, files: c.files, kind: "merge" } }, agentId)
       this.rt.emit({ type: "workspace.conflict", data: { with: agentId, files: c.files, kind: "merge" } }, c.with)
+      if (same && ov && mode !== "off" && this.preventConflict(agentId, c.with, ov, mode)) continue
       const a = this.rt.agents.get(agentId)?.info.name
       const b = this.rt.agents.get(c.with)?.info.name
       this.notifyLead(
         `Conflict ahead: ${a} and ${b} both changed ${c.files.join(", ")} in incompatible ways. Merge one, then \`sync\` the other (or reassign the files).`,
       )
     }
+    // a pause whose pair no longer overlaps (one side reworked its change): resume it
+    if (found)
+      for (const p of [...this.pauses.values()]) {
+        const other = p.agentId === agentId ? p.to : p.to === agentId ? p.agentId : undefined
+        if (other && !still.has(other)) await this.resumePaused(p, "no-overlap")
+      }
+  }
+
+  // ───────────────────────────── conflict prevention ─────────────────────────────
+
+  private noteFirstEdits(agentId: string, ws: Workspace) {
+    const seen = this.firstEdit.get(agentId) ?? new Map<string, number>()
+    const now = Date.now()
+    const paths = new Set(ws.files.map((f) => f.path))
+    for (const p of paths) if (!seen.has(p)) seen.set(p, now)
+    for (const p of [...seen.keys()]) if (!paths.has(p)) seen.delete(p)
+    this.firstEdit.set(agentId, seen)
+  }
+
+  private alive(id: string): AgentRuntime | undefined {
+    const a = this.rt.agents.get(id)
+    return a && !a.closing && this.rt.state.agents.get(id)?.status !== "exited" ? a : undefined
+  }
+
+  /**
+   * Which of two agents yields on an overlap: never the lead; then `conflict_priority` (role or
+   * name, highest first); then the one whose file claim doesn't cover the files; then the one that
+   * started editing them later (a tie: the one started later).
+   */
+  pickYielder(a: string, b: string, files: string[]): { yielder: string; why: string } {
+    const lead = this.rt.orchestrator()?.info.agentId
+    if (a === lead) return { yielder: b, why: "the other side is the lead" }
+    if (b === lead) return { yielder: a, why: "the other side is the lead" }
+    const prio = this.rt.config.workspace.conflict_priority
+    if (prio.length) {
+      const rank = (id: string) => {
+        const info = this.rt.agents.get(id)?.info
+        const i = prio.findIndex((p) => p === info?.role || p === info?.name)
+        return i < 0 ? prio.length : i
+      }
+      if (rank(a) !== rank(b)) return { yielder: rank(a) > rank(b) ? a : b, why: "it has the lower conflict_priority" }
+    }
+    this.expire()
+    const covers = (id: string) => files.every((f) => [...this.leases.values()].some((l) => l.agentId === id && l.globs.some((g) => matchGlob(g, f))))
+    const ca = covers(a)
+    const cb = covers(b)
+    if (ca !== cb) return { yielder: ca ? b : a, why: "its file claim doesn't cover that code" }
+    const first = (id: string) => Math.min(...files.map((f) => this.firstEdit.get(id)?.get(f) ?? Number.POSITIVE_INFINITY))
+    const fa = first(a)
+    const fb = first(b)
+    if (fa !== fb) return { yielder: fa > fb ? a : b, why: "it started editing there later" }
+    const sa = this.rt.state.agents.get(a)?.startedAt ?? 0
+    const sb = this.rt.state.agents.get(b)?.startedAt ?? 0
+    return { yielder: sa >= sb ? a : b, why: "it started later" }
+  }
+
+  /**
+   * Two agents changed the same lines. "pause": the one that yields is told to stop and wait (and
+   * marked waiting); the lead gets both hunks and the options. "warn": only the lead is told.
+   * True when the lead was told (the caller skips its plain conflict notice).
+   */
+  private preventConflict(agentId: string, otherId: string, ov: Overlap, mode: "pause" | "warn"): boolean {
+    const a = this.alive(agentId)
+    const b = this.alive(otherId)
+    // only between workers still at it: a finished pair is the merge queue's business
+    if (!a || !b || (!a.busy && !b.busy)) return false
+    const { yielder, why } = this.pickYielder(
+      agentId,
+      otherId,
+      ov.files.map((f) => f.path),
+    )
+    const winner = yielder === agentId ? otherId : agentId
+    const y = (yielder === agentId ? a : b) as AgentRuntime
+    const w = (yielder === agentId ? b : a) as AgentRuntime
+    const yside = yielder === agentId ? "mine" : "theirs"
+    // the winner already waits on the yielder (each edited the other's lines): don't deadlock them
+    const cycle = this.pauses.get(winner)?.to === yielder
+    const pausing = mode === "pause" && !cycle && !this.pauses.has(yielder)
+    const where = ov.files.map((f) => `${f.path} ${f.ranges.map(([s, e]) => (s === e ? `line ${s}` : `lines ${s}-${e}`)).join(", ")}`).join("; ")
+    const head = pausing
+      ? `Conflict ahead: ${y.info.name} and ${w.info.name} are changing the same lines (${where}). I paused ${y.info.name} (${why}); it waits for ${w.info.name}.`
+      : `Conflict ahead: ${y.info.name} and ${w.info.name} are changing the same lines (${where}).${mode === "warn" ? " Nobody was paused (conflict_prevention = warn)." : ""}`
+    const options = pausing
+      ? `Options: let ${w.info.name} finish and merge it (I then sync ${y.info.name} and resume it); reassign the code to one of them; or merge both in either order and \`sync\` the second.`
+      : `Options: let ${w.info.name} finish, merge it, then \`sync\` ${y.info.name}; reassign the code to one of them; or merge both in either order and \`sync\` the second.`
+    this.rt.emit({ type: "orch.note", data: { level: "warn", text: `${head} ${options}` } }, yielder)
+    this.notifyLead(`${head}\n\n${overlapReport(ov, yside, y.info.name, w.info.name)}\n\n${options}`)
+    if (!pausing) return true
+    const files = ov.files.map((f) => f.path)
+    this.pauses.set(yielder, { agentId: yielder, to: winner, files, lines: where, since: Date.now() })
+    this.rt.emit({ type: "workspace.yield", data: { with: winner, state: "waiting", files, lines: where, detail: why } }, yielder)
+    const summary = summarize(ov, yside === "mine" ? "theirs" : "mine", w.info.label)
+    try {
+      this.rt.send({
+        from: "baton",
+        to: yielder,
+        kind: "system",
+        delivery: "steer",
+        body: `Stop editing ${where}: ${w.info.name} is changing the same code (${summary}). Finish your current step, don't touch those lines, and wait — I'll tell you when it's merged.`,
+      })
+    } catch {}
+    // can't take a steer mid-turn: the message waits for the turn's end, unless asked to cut it short
+    if (y.busy && !y.caps.steer && this.rt.config.workspace.conflict_interrupt) void this.rt.interrupt(yielder).catch(() => {})
+    return true
+  }
+
+  /** The agent this one is paused for (conflict prevention), if any. */
+  pausedOn(agentId: string): string | undefined {
+    return this.pauses.get(agentId)?.to
+  }
+
+  /**
+   * The winner's work landed (or stopped overlapping, or the winner is gone): sync the paused
+   * worker's worktree when something was merged, then resume it with what changed.
+   */
+  private async resumePaused(p: Pause, why: "merged" | "no-overlap" | "gone") {
+    if (this.pauses.get(p.agentId) !== p) return
+    this.pauses.delete(p.agentId)
+    if (!this.alive(p.agentId)) return
+    const other = this.rt.agents.get(p.to)?.info.name ?? this.rt.state.agents.get(p.to)?.name ?? "the other agent"
+    let body: string
+    let detail: string
+    if (why === "merged") {
+      let r: { clean: boolean; conflicts: string[] } | undefined
+      let err: string | undefined
+      try {
+        r = await this.workspaces.sync(p.agentId)
+      } catch (e) {
+        err = e instanceof Error ? e.message : String(e)
+      }
+      this.scheduleRefresh(p.agentId, 0)
+      detail = err ? `${other}'s change is merged (sync failed: ${err})` : `${other}'s change is merged and synced in`
+      body = !r
+        ? `${other}'s change to ${p.files.join(", ")} is merged, but syncing your worktree failed (${err}). Ask the lead to \`sync\` you before you touch ${p.lines} again.`
+        : r.clean
+          ? `${other}'s change to ${p.files.join(", ")} is merged and now in your worktree (${p.lines} may read differently). Re-read those lines, then continue your task.`
+          : `${other}'s change to ${p.files.join(", ")} is merged into your worktree with conflict markers in: ${r.conflicts.join(", ")}. Resolve them keeping both intents, then continue your task.`
+    } else {
+      detail = why === "gone" ? `${other} stopped` : `${other}'s change no longer overlaps`
+      body = `${detail}: you can edit ${p.lines} again. Re-read those lines first, then continue your task.`
+    }
+    this.rt.emit({ type: "workspace.yield", data: { with: p.to, state: "resumed", files: p.files, lines: p.lines, detail } }, p.agentId)
+    try {
+      this.rt.send({ from: "baton", to: p.agentId, kind: "system", delivery: "queue", body })
+    } catch {}
+    this.notifyLead(`Resumed ${this.rt.agents.get(p.agentId)?.info.name ?? "the paused worker"}: ${detail}.`)
   }
 
   private notifyLead(body: string, kind: "system" | "result" = "system") {
@@ -310,6 +480,8 @@ export class Collaboration {
         agentId,
       )
       this.rt.emit({ type: "workspace.changed", data: { files: [], added: 0, removed: 0 } }, agentId)
+      // whoever was paused for this work: sync and resume it
+      for (const p of [...this.pauses.values()]) if (p.to === agentId) await this.resumePaused(p, "merged")
       // merged changes can resolve or create conflicts for everyone else
       for (const other of this.workspaces.byAgent.keys()) if (other !== agentId) this.scheduleRefresh(other, 200)
     } else if (r.status === "empty") {
@@ -361,6 +533,9 @@ export class Collaboration {
     const timer = this.refreshTimers.get(agentId)
     if (timer) clearTimeout(timer)
     for (const [id, l] of this.leases) if (l.agentId === agentId) this.releaseLease(id)
+    this.pauses.delete(agentId)
+    this.firstEdit.delete(agentId)
+    for (const p of [...this.pauses.values()]) if (p.to === agentId) await this.resumePaused(p, "gone")
     const r = await this.workspaces.remove(agentId).catch((e) => ({ kept: true, reason: String(e) }))
     if (this.rt.state.workspaces.has(agentId)) this.rt.emit({ type: "workspace.removed", data: r }, agentId)
     if (r.kept && r.reason) this.rt.emit({ type: "orch.note", data: { level: "warn", text: r.reason } }, agentId)
@@ -616,6 +791,36 @@ When done, call the baton tool submit_review with verdict "approve" or "changes_
     if (!this.rt.state.tasks.has(taskId)) throw new Error(`no task "${taskId}"`)
     this.rt.emit({ type: "task.state", data: { taskId, state, note } })
   }
+}
+
+/** Both sides' overlapping hunks, for the lead (clipped). `yside`: which side of `ov` is the yielder's. */
+function overlapReport(ov: Overlap, yside: "mine" | "theirs", yname: string, wname: string): string {
+  const show = (name: string, hunks: Hunk[]) =>
+    hunks
+      .slice(0, 4)
+      .map((h) => {
+        const more = h.lines.length > 12 ? `\n… +${h.lines.length - 12} lines` : ""
+        return `# ${name} @@ -${h.start},${h.count}\n${h.lines.slice(0, 12).join("\n")}${more}`
+      })
+      .join("\n")
+  return ov.files
+    .slice(0, 6)
+    .map((f) => {
+      const y = yside === "mine" ? f.mine : f.theirs
+      const w = yside === "mine" ? f.theirs : f.mine
+      return `${f.path} (${f.lines} overlapping line${f.lines === 1 ? "" : "s"}):\n\`\`\`diff\n${show(wname, w)}\n${show(yname, y)}\n\`\`\``
+    })
+    .join("\n")
+}
+
+/** One line on what a side does there: its task label, its +/- and first added line. */
+function summarize(ov: Overlap, side: "mine" | "theirs", label?: string): string {
+  const lines = ov.files.flatMap((f) => (side === "mine" ? f.mine : f.theirs)).flatMap((h) => h.lines)
+  const added = lines.filter((l) => l[0] === "+").length
+  const removed = lines.filter((l) => l[0] === "-").length
+  const first = lines.find((l) => l[0] === "+" && l.slice(1).trim())
+  const sample = first ? `: "${first.slice(1).trim().slice(0, 60)}"` : ""
+  return `${label ? `${label}; ` : ""}+${added} −${removed}${sample}`
 }
 
 /** At most a few items, then "+N more". */

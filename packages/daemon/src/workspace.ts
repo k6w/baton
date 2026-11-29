@@ -20,12 +20,15 @@ import {
   branchExists,
   checkoutPaths,
   commitTree,
+  diffHunks,
   diffPatch,
   diffStat,
   emptyTree,
   type FileStat,
   git,
+  type Hunk,
   headCommit,
+  hunkSpan,
   isAncestor,
   isGitRepo,
   mergeBase,
@@ -95,6 +98,23 @@ export interface MergeOutcome {
 }
 
 type Cfg = BatonConfig["workspace"]
+
+/** Where two agents' changes overlap (see WorkspaceManager.overlap). */
+export interface Overlap {
+  lines: number
+  files: { path: string; ranges: [number, number][]; lines: number; mine: Hunk[]; theirs: Hunk[] }[]
+}
+
+function mergeRanges(ranges: [number, number][]): [number, number][] {
+  const sorted = [...ranges].sort((x, y) => x[0] - y[0])
+  const out: [number, number][] = []
+  for (const r of sorted) {
+    const last = out.at(-1)
+    if (last && r[0] <= last[1] + 1) last[1] = Math.max(last[1], r[1])
+    else out.push([r[0], r[1]])
+  }
+  return out
+}
 
 /** The base each workspace's current `snapshot` commit was made on (its parent). */
 const snapshotBase = new WeakMap<Workspace, string>()
@@ -317,6 +337,12 @@ export class WorkspaceManager {
    * merge, your uncommitted edits) never counts as "both changed this".
    */
   private async predict(me: Workspace, other: Workspace) {
+    const { base, theirs } = await this.sides(me, other)
+    return mergeTree(this.projectRoot, base, me.snapshot as string, theirs)
+  }
+
+  /** The common base and the other agent's change as seen from it (see predict). */
+  private async sides(me: Workspace, other: Workspace): Promise<{ base: string; theirs: string }> {
     const mine = me.base as string
     let theirs = other.snapshot as string
     let base = mine
@@ -325,7 +351,42 @@ export class WorkspaceManager {
       if (moved.clean && moved.tree) theirs = await commitTree(this.projectRoot, moved.tree, [mine], "baton conflict check")
       else base = await this.pairBase(me, other) // the bases themselves disagree: fall back to a common ancestor
     }
-    return mergeTree(this.projectRoot, base, me.snapshot as string, theirs)
+    return { base, theirs }
+  }
+
+  /**
+   * Where two agents' changes to the given (conflicting) files overlap: per file, the base line
+   * ranges both touched and each side's hunks there. `lines`: overlapping base lines in total.
+   */
+  async overlap(agentId: string, otherId: string, files: string[]): Promise<Overlap> {
+    const me = this.byAgent.get(agentId)
+    const other = this.byAgent.get(otherId)
+    const out: Overlap = { lines: 0, files: [] }
+    if (!me?.snapshot || !me.base || !other?.snapshot) return out
+    const { base, theirs } = await this.sides(me, other)
+    for (const path of files) {
+      const [a, b] = await Promise.all([diffHunks(this.projectRoot, base, me.snapshot, path), diffHunks(this.projectRoot, base, theirs, path)])
+      const ranges: [number, number][] = []
+      const mine = new Set<Hunk>()
+      const their = new Set<Hunk>()
+      for (const x of a)
+        for (const y of b) {
+          const [xs, xe] = hunkSpan(x)
+          const [ys, ye] = hunkSpan(y)
+          const s = Math.max(xs, ys)
+          const e = Math.min(xe, ye)
+          if (s > e) continue
+          ranges.push([s, e])
+          mine.add(x)
+          their.add(y)
+        }
+      if (!ranges.length) continue
+      const merged = mergeRanges(ranges)
+      const lines = merged.reduce((n, [s, e]) => n + e - s + 1, 0)
+      out.lines += lines
+      out.files.push({ path, ranges: merged, lines, mine: [...mine], theirs: [...their] })
+    }
+    return out
   }
 
   /**

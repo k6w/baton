@@ -22,6 +22,8 @@ your project (working tree, your index untouched)
 2. **Work.** After each edit or command, Baton recomputes the worker's changes and shows them on its card (`⎇ 3 files +12 −4`).
    - If two workers' changes overlap, Baton checks them with `git merge-tree`.
    - When they truly conflict, both cards show `▲ conflicts with …` and the orchestrator is told **before** anyone tries to merge.
+   - When two busy workers change the **same lines**, one of them is paused until the other's work is merged
+     (see [Conflict prevention](#conflict-prevention)).
 3. **Review** (optional or required). `request_review` (the orchestrator tool), `/review <agent>` or `r` in the Changes overlay starts the review.
    - Baton spawns a reviewer from a **different vendor** (Codex reviews Claude's work, Claude reviews Codex's, …) inside the author's worktree, with the full diff in its prompt.
    - The reviewer answers with `submit_review(approve | changes_requested, notes)`.
@@ -73,7 +75,7 @@ forbid_paths = ["bun.lock"]                          # globs the worker must not
 
 | | |
 |---|---|
-| card badge | `⎇ 2 files +9 −1 · review ✓`, `▲ conflicts with codex-2 a.ts`, `◐ verifying…`, `✓ merged`, `⚑ src/auth/**` (file claims) |
+| card badge | `⎇ 2 files +9 −1 · review ✓`, `▲ conflicts with codex-2 a.ts`, `‖ waiting on codex-2` (paused by conflict prevention), `◐ verifying…`, `✓ merged`, `⚑ src/auth/**` (file claims) |
 | status bar | `⎇ 7 unmerged` or `▲ 1 conflict` |
 | `ctrl+d` Changes | every worker branch with its files, `+/−`, review and merge state · `enter` diff · `m` merge · `s` sync · `r` review |
 | `d` on a focused card | that agent's diff (`m` merges from there) |
@@ -85,6 +87,38 @@ forbid_paths = ["bun.lock"]                          # globs the worker must not
 Workers can call `claim_files(["src/auth/**"])` before they start editing. Another worker that tries to claim an
 overlapping path is told who holds it. If a worker edits a claimed file anyway, it gets an immediate message
 asking it to coordinate. Claims expire (30 minutes by default) and are released when the agent is removed.
+
+## Conflict prevention
+
+Predicting a conflict doesn't stop it: both workers keep going and someone untangles it at merge time. So when
+the prediction shows two busy workers changing the same lines (overlapping hunks in `git merge-tree`, not just
+the same file), Baton steps in:
+
+1. **One yields.** Never the lead. Then, in this order: the one ranked lower in `conflict_priority`, the one
+   whose file claim doesn't cover the code, the one that started editing there later.
+2. **It is paused.** It gets a steering message: "Stop editing a.ts lines 10-14: claude-2 is changing the same
+   code (…). Finish your current step, don't touch those lines, and wait — I'll tell you when it's merged."
+   Its card shows `‖ waiting on claude-2` (TUI and web). An agent that can't take a steer mid-turn gets the
+   message when its turn ends; with `conflict_interrupt = true` its turn is interrupted instead.
+3. **The lead is told** (a note and a message), with both workers' overlapping hunks and the options: let the
+   other finish and merge it (Baton then syncs the paused one), reassign the code, or merge both in either
+   order and `sync` the second.
+4. **It resumes.** When the other worker's work is merged, Baton syncs the paused worktree (the merged change
+   comes in; conflict markers, if any, are handed to the worker to resolve) and resumes it with a note of what
+   changed. It also resumes, without a sync, when the other change stops overlapping or the other worker stops.
+
+Changes that touch the same file in different places are never paused. Neither are adjacent edits that
+`merge-tree` calls a conflict without a shared line: those are only predicted, as before.
+
+```toml
+[workspace]
+conflict_prevention = "pause"   # "warn": only tell the lead (with both hunks) · "off": prediction only
+conflict_min_lines = 1          # overlapping lines before two edits count as the same code
+conflict_interrupt = false      # interrupt a yielding agent that can't take a steer mid-turn
+conflict_priority = ["backend"] # roles or agent names, highest first; unlisted rank lowest
+```
+
+Prevention needs `conflict_check = true` (the default).
 
 ## Task plans
 

@@ -347,6 +347,17 @@ export const EventSchemas = {
     files: z.array(z.string()),
     kind: z.enum(["merge", "lease"]),
   }),
+  /**
+   * Conflict prevention: this agent yields to `with` (same lines changed) and waits, or is resumed.
+   * `lines`: where, e.g. "a.ts 10-14"; `detail`: why it yields / what changed when it resumes.
+   */
+  "workspace.yield": z.object({
+    with: z.string(), // other agentId
+    state: z.enum(["waiting", "resumed"]),
+    files: z.array(z.string()),
+    lines: z.string().optional(),
+    detail: z.string().optional(),
+  }),
   "workspace.merge": z.object({
     status: z.enum(["queued", "verifying", "merged", "failed", "conflict", "undone"]),
     commit: z.string().optional(),

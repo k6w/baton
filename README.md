@@ -8,6 +8,10 @@
 
 <p align="center">
   <a href="https://github.com/marketplace/actions/baton-ai-agents"><img src="https://img.shields.io/badge/GitHub_Marketplace-Baton_AI_Agents-purple?logo=github" alt="GitHub Marketplace"></a>
+  <a href="https://www.npmjs.com/package/batonsh"><img src="https://img.shields.io/npm/v/batonsh?logo=npm&label=npm" alt="npm"></a>
+  <a href="https://pypi.org/project/baton/"><img src="https://img.shields.io/pypi/v/baton?logo=pypi&label=pypi" alt="PyPI"></a>
+  <a href="https://github.com/k6w/baton/releases/latest"><img src="https://img.shields.io/github/v/release/k6w/baton?logo=github&label=release" alt="GitHub Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/k6w/baton" alt="License"></a>
 </p>
 
 <p align="center">

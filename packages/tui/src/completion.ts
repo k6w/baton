@@ -86,6 +86,7 @@ export const REMOTE_COMMANDS: Record<string, string> = {
   review: "/review <agent> [reviewer]",
   diff: "/diff <agent>",
   plan: "/plan approve|reject [notes]",
+  spec: "/spec <task> — spec + failing tests first · /spec approve · /spec changes <notes>",
   recipe: "/recipe <name> <task> — proven workflows",
   approve: "/approve [all]",
   issue: "/issue <n|url> — hand a GitHub issue to the lead",
@@ -204,6 +205,12 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
         options = [
           { v: "on", d: "esc for normal mode: hjkl w b 0 $ x dd cw i a A o" },
           { v: "off", d: "plain text box" },
+        ]
+        break
+      case "spec":
+        options = [
+          { v: "approve", d: "approve the spec and its tests" },
+          { v: "changes", d: "send it back to the lead with notes" },
         ]
         break
       case "plan":

@@ -274,6 +274,8 @@ export function startControlServer(
       return { ...r, text: formatPoll(r) }
     },
     "plan.decide": (p) => ({ ok: rt.collab.decidePlan(p.approved, p.notes) }),
+    "spec.decide": (p) => ({ ok: rt.spec.decide(p.approved, p.notes) }),
+    "spec.edit": (p) => ({ ok: rt.spec.edit(p.markdown) }),
     "task.edit": (p) => {
       if (!rt.state.tasks.has(p.taskId)) throw new Error(`no task ${p.taskId}`)
       const { taskId, title, description, acceptance, deps, agent } = p

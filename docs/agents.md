@@ -242,6 +242,7 @@ Adapter checklist (`packages/adapters/testkit` has `startHarness` and a shared `
 | `read_message(id, part?)` | everyone | the full text of any bus message that was clipped (its id is in the "chars omitted" note) |
 | `submit_report(title, markdown)`, `read_report(id?)` | everyone / orchestrator | hand back a long report; the lead reads it page by page |
 | `plan_tasks(tasks)`, `update_task(id, state)` | orchestrator | the task plan (waits for approval when `plan_approval` is set) |
+| `propose_spec(spec_markdown, tests, acceptance_command)`, `check_spec()` | orchestrator | spec-first: spec + failing tests, red run, one approval card; then green check (see workspaces.md "Spec-first") |
 | `pick_agent(task, candidates?)` | orchestrator | ranks installed agents by their track record in this project on that kind of task and by cost per success; suggests a model tier |
 | `get_diff(agent)`, `merge(agent)`, `sync(agent)`, `request_review(agent, reviewer?)` | orchestrator | review and land worker branches |
 | `claim_files(paths)`, `release_files()`, `my_changes()` | everyone | file claims and your own unmerged changes |

@@ -251,9 +251,9 @@ export class Collaboration {
 
   /** What the worktree breaks of the house rules' commit / path / size rules (empty: nothing). */
   private async ruleViolations(ws: Workspace, agentName: string, label?: string): Promise<string[]> {
-    const rules = this.rt.config.rules
+    const rules = this.rt.houseRules()
     if (!staticRulesActive(rules) || ws.mode !== "worktree" || !ws.files.length) return []
-    return staticViolations(rules, ws, mergeMessage(agentName, label))
+    return staticViolations(rules as NonNullable<typeof rules>, ws, mergeMessage(agentName, label))
   }
 
   /**

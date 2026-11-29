@@ -11,6 +11,16 @@ import { git } from "./git.ts"
 
 export type Rules = BatonConfig["rules"]
 
+/**
+ * The house rules plus paths nobody may change (spec-first's approved tests): they join
+ * forbid_paths, so the result gate and the merge gate both refuse a worker that edits them.
+ */
+export function withProtected(r: Rules | undefined, paths: readonly string[]): Rules | undefined {
+  if (!paths.length) return r
+  const base: Rules = r ?? { checks: [], commit_forbid: [], commit_require: [], forbid_paths: [] }
+  return { ...base, forbid_paths: [...new Set([...base.forbid_paths, ...paths])] }
+}
+
 /** Any rule set at all? */
 export function rulesActive(r: Rules | undefined): r is Rules {
   return !!r && !!(r.format || r.checks.length || r.commit_forbid.length || r.commit_require.length || r.max_diff_lines || r.forbid_paths.length)

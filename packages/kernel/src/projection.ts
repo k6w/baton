@@ -104,6 +104,18 @@ const ECHO_MS = 10 * 60_000
 
 const tailOf = (s: string) => (s.length > MAX_ITEM_OUTPUT ? s.slice(-MAX_ITEM_OUTPUT) : s)
 
+export interface SpecView {
+  specId: string
+  status: "proposed" | "approved" | "changes_requested" | "superseded" | "green"
+  markdown: string
+  tests: { path: string; content: string }[]
+  command: string
+  red?: { status: "red" | "passed" | "suspicious" | "skipped"; exitCode?: number | null; output?: string; note: string }
+  notes?: string
+  protected?: string[]
+  ts: number
+}
+
 export class RunState {
   runId = ""
   projectRoot = ""
@@ -135,6 +147,8 @@ export class RunState {
   /** Open "turn this correction into a rule?" offers, by offer id. */
   learnOffers = new Map<string, LearnOfferView>()
   plan: { planId: string; status: "proposed" | "approved" | "rejected"; notes?: string } | undefined
+  /** Spec-first: the latest spec the lead proposed (its tests, the red run, the decision). */
+  spec: SpecView | undefined
   /** Budget stops that still need the user's attention. */
   budgetHits: { scope: string; usedUsd: number; limitUsd: number; ts: number; agentId?: string }[] = []
   bus: BusMessageView[] = []
@@ -795,6 +809,23 @@ export class RunState {
       case "task.plan":
         this.plan = { planId: e.data.planId, status: e.data.status, notes: e.data.notes }
         break
+      case "task.spec": {
+        const d = e.data
+        // a status update (approved, green, …) keeps what the proposal brought
+        const prev = this.spec?.specId === d.specId ? this.spec : undefined
+        this.spec = {
+          specId: d.specId,
+          status: d.status,
+          markdown: d.markdown ?? prev?.markdown ?? "",
+          tests: d.tests ?? prev?.tests ?? [],
+          command: d.command ?? prev?.command ?? "",
+          red: d.red ?? prev?.red,
+          notes: d.notes,
+          protected: d.protected ?? prev?.protected,
+          ts: prev?.ts ?? e.ts,
+        }
+        break
+      }
       case "error":
         if (aid) this.push(aid, { kind: "error", id: `e_${e.id}`, text: e.data.message, ts: e.ts })
         break

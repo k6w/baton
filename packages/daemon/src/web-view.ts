@@ -470,6 +470,10 @@ export function buildView(s: RunState, opts: ViewOptions = {}) {
           }
         : { status: s.spec.status, command: s.spec.command, notes: s.spec.notes, protected: s.spec.protected }
       : undefined,
+    /** The team's PLAN doc: its version and last change (the Plan tab reads the text from /api/plan-doc). */
+    planDoc: s.planDoc
+      ? { version: s.planDoc.version, by: s.planDoc.edits.at(-1)?.by, at: s.planDoc.edits.at(-1)?.at, section: s.planDoc.edits.at(-1)?.section }
+      : undefined,
     tasks: [...s.tasks.values()].map((t) => ({
       id: t.taskId,
       title: t.title,

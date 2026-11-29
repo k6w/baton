@@ -978,6 +978,11 @@ button.task { width: 100%; border: 0; background: transparent; text-align: left;
 .ctxbar.warn .meter i { background: var(--caution); } .ctxbar.err .meter i { background: var(--negative); }
 .ctxbar.warn .cb-h b { color: var(--caution); } .ctxbar.err .cb-h b { color: var(--negative); }
 .insp .card-k { font-size: 12px; }
+/* the team's PLAN: the doc, its recent changes, a note for the Log */
+.plan-doc > .md { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); font-size: var(--t-md); }
+.plan-note-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.plan-note-row .qtext { flex: 1; margin-top: 0; }
+@media (pointer: coarse) { .plan-note-row .btn { height: 44px; } }
 @media (hover: hover) and (pointer: fine) { .arow:hover { background: var(--bg-hover); } }
 
 /* ── inbox cards: who wants what, then the thing itself ── */

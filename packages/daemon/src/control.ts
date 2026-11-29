@@ -342,6 +342,16 @@ export function startControlServer(
       return { ok: true }
     },
     "learn.list": () => rt.learning.list(),
+    "plandoc.read": () => rt.planDoc.read(),
+    "plandoc.edit": (p, conn) => {
+      const by = conn.user ? `${conn.user} (user)` : "user"
+      const base = typeof p.baseVersion === "number" ? p.baseVersion : undefined
+      if (typeof p.section === "string" && p.section.trim())
+        return rt.planDoc.edit({ section: p.section, text: String(p.text ?? ""), mode: p.mode === "append" ? "append" : "replace", base, by, user: true })
+      return rt.planDoc.replaceAll(String(p.text ?? ""), by, base)
+    },
+    "plandoc.note": (p, conn) => ({ ok: true as const, doc: rt.planDoc.note(String(p.text), conn.user ? `${conn.user} (user)` : "user", true) }),
+    "plandoc.export": (p) => rt.planDoc.export(!!p?.force),
     "learn.undo": (p) => ({ ok: true as const, learned: rt.learning.undo(p.id) }),
     "project.check": (p) => {
       const warning = projectWarning(rt, typeof p?.cwd === "string" && p.cwd ? p.cwd : undefined)

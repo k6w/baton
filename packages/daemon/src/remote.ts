@@ -379,6 +379,14 @@ const GET_ROUTES: Record<string, Route> = {
       return json(remoteDigest(rt, since))
     },
   },
+  // the team's PLAN doc (the Plan tab): viewers may read it (secrets redacted), not edit it
+  "/api/plan-doc": {
+    viewer: true,
+    run: ({ rt, caller }) => {
+      const doc = rt.planDoc.read()
+      return json(caller.kind === "viewer" ? redactDeep(doc) : doc)
+    },
+  },
   // memory per agent (the page asks every 10 s while its Memory panel shows; that keeps sampling on)
   "/api/memory": {
     viewer: true,
@@ -430,6 +438,14 @@ const POST_ROUTES: Record<string, Route> = {
     run: ({ rt, body }) => {
       rt.learning.dismiss(String(body.offerId))
       return json({ ok: true })
+    },
+  },
+  // the user adds a line to the PLAN's Log from the web view
+  "/api/plan-doc/note": {
+    run: ({ rt, body, who }) => {
+      const text = String(body.text ?? "").trim()
+      if (!text) return json({ error: "empty" }, 400)
+      return json({ ok: true, doc: rt.planDoc.note(text, who ? `${who} (user)` : "user", true) })
     },
   },
   "/api/learn/undo": { run: ({ rt, body }) => json({ ok: true, learned: rt.learning.undo(String(body.id)) }) },

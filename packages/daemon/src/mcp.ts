@@ -4,7 +4,7 @@
  * the per-agent token in the URL path is the caller's identity.
  */
 
-import { addNote, formatAgentLoad, formatCost, readSkill, readSkillFile, roleFor, searchNotes, suggestSkills } from "@batonsh/kernel"
+import { addNote, formatAgentLoad, formatCost, type PlanDocView, readSkill, readSkillFile, roleFor, searchNotes, suggestSkills } from "@batonsh/kernel"
 import { BATON_VERSION } from "@batonsh/protocol"
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js"
@@ -151,6 +151,19 @@ export function formatMessages(msgs: { messageId: string; fromName: string; kind
       return `from ${m.fromName} [${m.kind}]${m.omitted && m.resultId ? ` · result_id ${m.resultId}` : ""}:\n${m.body}${note}`
     })
     .join("\n\n---\n\n")
+}
+
+/** plan_read's answer: the version, who changed what last, then the doc. */
+export function formatPlanDoc(doc: PlanDocView): string {
+  const last = doc.edits.at(-1)
+  const recent = doc.edits
+    .slice(-5)
+    .reverse()
+    .map((e) => `v${e.version} ${e.by} ${e.op} ${e.section === "*" ? "(whole doc)" : e.section} · ${new Date(e.at).toISOString().slice(11, 16)}`)
+  return `PLAN v${doc.version}${last ? ` (last change by ${last.by})` : ""}
+recent changes: ${recent.join("; ") || "none"}
+
+${doc.text}`
 }
 
 export function buildMcpServer(rt: Runtime, caller: AgentRuntime, signal?: AbortSignal): McpServer {
@@ -442,6 +455,47 @@ export function buildMcpServer(rt: Runtime, caller: AgentRuntime, signal?: Abort
         }),
     )
   }
+
+  // ───────────── the team's PLAN (every agent) ─────────────
+  server.registerTool(
+    "plan_read",
+    {
+      description:
+        "Read the team's PLAN: the living doc every agent shares for this run (goal, approach, decisions, open questions, who does what, a log). Returns the doc and its version; pass that version as base_version to plan_edit.",
+      inputSchema: {},
+    },
+    () => guard(() => ok(formatPlanDoc(rt.planDoc.read()))),
+  )
+  server.registerTool(
+    "plan_edit",
+    {
+      description:
+        "Update one section of the team's PLAN (e.g. Decisions, Open questions, Approach): replace it, or append lines to it. A section that doesn't exist is created. base_version is the version you read: if someone changed that section since, nothing is written and you get the current doc — merge your change into it and retry with the new version.",
+      inputSchema: {
+        section: z.string().describe('Section heading, e.g. "Decisions" or "Open questions"'),
+        text: z.string().describe("Markdown for the section body (no heading)"),
+        base_version: z.number().int().min(0).describe("The version plan_read returned"),
+        mode: z.enum(["replace", "append"]).optional().describe("replace (default): the section becomes `text`; append: add `text` at its end"),
+      },
+    },
+    (a) =>
+      guard(() => {
+        const r = rt.planDoc.edit({ section: a.section, text: a.text, mode: a.mode, base: a.base_version, by: caller.info.name })
+        if (!r.ok)
+          return fail(`${r.error} — nothing was written. Merge your change into the current doc below and call plan_edit again with base_version ${r.doc.version}.
+
+${formatPlanDoc(r.doc)}`)
+        return ok(`PLAN updated: v${r.doc.version} (${a.section})`)
+      }),
+  )
+  server.registerTool(
+    "plan_note",
+    {
+      description: "Add a quick line to the Log of the team's PLAN (no version needed): progress that matters to others, a heads-up, a finding.",
+      inputSchema: { text: z.string() },
+    },
+    (a) => guard(() => ok(`logged in the PLAN (v${rt.planDoc.note(a.text, caller.info.name).version})`)),
+  )
 
   registerScreenTools(server, rt, caller)
   // learning from corrections: the lead may reword what Baton offers the user to save
@@ -851,6 +905,7 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
         guard(async () => {
           const r = await rt.whileBlocked(me, () => rt.collab.plan(a.tasks, undefined, signal))
           if (!r.approved) return fail(`plan rejected by the user${r.notes ? `: ${r.notes}` : ""} — revise it`)
+          rt.planDoc.syncTasks(caller.info.name)
           return ok(`plan recorded (${r.ids.join(", ")})${r.notes ? `; user notes: ${r.notes}` : ""}\nbudget: ${budgetStatus(rt)} — plan the work to fit it`)
         }),
     )

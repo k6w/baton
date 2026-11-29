@@ -351,6 +351,17 @@ export const EventSchemas = {
     /** Paths workers may not change once it is approved (the tests and SPEC.md). */
     protected: z.array(z.string()).optional(),
   }),
+  /**
+   * The team's PLAN doc changed (plan_edit / plan_note / a seed / the user). Carries the whole doc
+   * (capped at 64 KB) so every view renders it live. `section` "*" = the whole doc was replaced.
+   */
+  "plandoc.updated": z.object({
+    version: z.number().int(),
+    section: z.string(),
+    by: z.string(),
+    op: z.enum(["seed", "append", "replace", "note", "user"]),
+    text: z.string(),
+  }),
 
   // workspaces (git worktree per agent)
   "workspace.created": z.object({

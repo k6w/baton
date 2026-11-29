@@ -225,6 +225,7 @@ export type Overlay =
   | "digest"
   | "mem"
   | "learned"
+  | "planmd"
 export type Focus = { kind: "input" } | { kind: "agent"; agentId: string }
 
 export interface Toast {

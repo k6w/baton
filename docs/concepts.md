@@ -100,6 +100,10 @@ rejected hunk), Baton offers to keep it as a rule: a note, a line in the house-s
 rule ([learning from corrections](roles.md#learning-from-corrections)). Each of these has its own on/off switch (`baton features`). Details:
 [roles, skills and notes](roles.md).
 
+Each run also has **the team's PLAN**: one living markdown doc (goal, approach, decisions, open questions, who
+does what, a log) the lead seeds from its plan and every agent reads and updates with `plan_read` / `plan_edit`.
+You see it with `alt+n` and in the web view's Plan tab. Details: [the team's PLAN](workspaces.md#the-teams-plan).
+
 ## Agents talking to each other
 
 Each agent gets a few extra tools from Baton:

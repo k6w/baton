@@ -382,9 +382,9 @@ preset with a built-in's name overrides it until you delete yours. You can also 
 [ui.layouts.triage]
 base = "list"            # grid | list | focus | swarm | wide (unset = keep ui.layout)
 lead = "small"           # auto | small | compact (two rows) | full (nothing else)
-body = "cards"           # cards | none | changes | inbox | timeline | radar
+body = "cards"           # cards | none | changes | inbox | timeline | radar | plan
 bus = false              # show the bus pane among the cards (unset = keep ui.show_bus)
-dock = "radar"           # none | changes | inbox | timeline | radar
+dock = "radar"           # none | changes | inbox | timeline | radar | plan (the team's PLAN)
 dock_side = "left"       # top | right | bottom | left
 dock_size = 30           # percent of the screen, 10-80
 ```

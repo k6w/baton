@@ -462,6 +462,9 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       case "mem.open":
         ui.setOverlay("mem")
         break
+      case "plandoc.open":
+        ui.setOverlay("planmd")
+        break
       case "result.open": {
         const a = ui.focus().kind === "agent" ? focusedAgent() : undefined
         openFullResult(a && !a.isOrchestrator ? a.agentId : undefined)
@@ -822,6 +825,9 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         break
       case "learned":
         ui.setOverlay("learned")
+        break
+      case "planmd":
+        ui.setOverlay("planmd")
         break
       case "away":
         void openDigest(ui, Date.now() - (Number(arg) > 0 ? Number(arg) : 30) * 60_000)

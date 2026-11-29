@@ -97,7 +97,7 @@ export const DAEMON_COMMANDS: Record<string, string> = {
   review: "/review <agent> [reviewer] — cross-vendor review of an agent's changes",
   diff: "/diff <agent> — show what an agent changed",
   move: "/move [folder] [--merge|--stop] — move this session to another folder (wrong project?)",
-  plan: "/plan approve|reject [notes] — decide on the orchestrator's proposed plan",
+  plan: "/plan approve|reject [notes] — decide on the orchestrator's proposed plan · /plan show|note <text>|export [--force] — the team's PLAN",
   spec: "/spec <task> — the lead writes SPEC.md + failing acceptance tests first · /spec approve [notes] · /spec changes <notes>",
   recipe: "/recipe <name> <task> — run a proven multi-agent workflow (best-of-3, plan-execute, …)",
   issue: "/issue <n|url> — hand a GitHub issue to the orchestrator",
@@ -560,6 +560,18 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
     }
     case "plan": {
       const verdict = args[0]
+      if (verdict === "show") return { routedTo: [], command: cmd, output: rt.planDoc.read().text }
+      if (verdict === "note") {
+        const text = args.slice(1).join(" ").trim()
+        if (!text) throw new Error("usage: /plan note <text>")
+        const doc = rt.planDoc.note(text, opts.who ? `${opts.who} (user)` : "user", true)
+        return { routedTo: [], command: cmd, output: `logged in the PLAN (v${doc.version})` }
+      }
+      if (verdict === "export") {
+        const r = rt.planDoc.export(args.includes("--force"))
+        if (!r.ok) throw new Error(r.error ?? "export failed")
+        return { routedTo: [], command: cmd, output: `the PLAN is in ${r.path}` }
+      }
       if (verdict !== "approve" && verdict !== "reject") throw new Error(DAEMON_COMMANDS.plan)
       const ok = rt.collab.decidePlan(verdict === "approve", args.slice(1).join(" ") || undefined)
       return { routedTo: [], command: cmd, output: ok ? `plan ${verdict === "approve" ? "approved" : "rejected"}` : "no plan is waiting for approval" }

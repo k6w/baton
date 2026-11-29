@@ -333,6 +333,10 @@ export async function resumeRun(rt: Runtime, runId: string): Promise<string[]> {
   // the run it continues names this one (a "continue" typed next is no title)
   const past = runMeta(rt, runId).name ?? runTitle(rt.store.query({ runId, types: ["run.title", "turn.started"] }))
   if (past !== "(no task)") rt.setTitle(past, "resume")
+  // the team's PLAN carries over to the run that continues it
+  try {
+    rt.planDoc.adopt(runId)
+  } catch {}
   const live = new Set([...rt.agents.values()].filter((a) => !a.closing).map((a) => a.info.name.toLowerCase()))
   // the lead first: a message typed meanwhile waits for it instead of starting a fresh lead
   const resumable = resumableAgents(events).sort((x, y) => Number(!!y.agent.info.isOrchestrator) - Number(!!x.agent.info.isOrchestrator))

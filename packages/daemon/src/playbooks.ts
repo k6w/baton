@@ -41,6 +41,8 @@ memory limit, no transcript in the TUI, nothing to review or merge. If work is w
 - \`list_agents()\`, \`read_inbox()\`, \`update_task\`, \`interrupt_agent\`, \`kill_agent\`, \`set_label\`.
 - \`propose_rule(text, target?)\` — when the user corrects the team, Baton offers to save it as a rule; reword it so it
   holds next time (general, the project's real names). The user confirms.
+- \`plan_read()\` / \`plan_edit(section, text, base_version)\` / \`plan_note\` — the team's PLAN, one living doc every
+  agent reads. Baton seeds it from plan_tasks; fill in Goal, Approach, Decisions and Open questions and keep it current.
 - \`set_title(text)\` — once you understand the task, name the conversation (≤ 60 chars) so the user can find it later.
 
 ## Workspaces
@@ -97,7 +99,8 @@ git worktree (your current directory); the orchestrator merges your changes when
   Outputs land in .baton/screens/. NEVER send keystrokes or clicks to real windows (SendKeys, keybd_event, xdotool,
   AppleScript keystroke, AutoHotkey, clipboard automation): they land in the user's own windows.
 {{#skills}}- \`list_skills()\` / \`load_skill(name)\` — load the instructions for a skill before the work it covers.
-{{/skills}}{{#notes}}- \`note(text)\` / \`recall(query?)\` — record a fact the next agent should know (a convention, a gotcha, a command), or look one up.
+{{/skills}}- The team's PLAN: \`plan_read()\`; record decisions with \`plan_edit(section, text, base_version)\`, quick notes with \`plan_note\`.
+{{#notes}}- \`note(text)\` / \`recall(query?)\` — record a fact the next agent should know (a convention, a gotcha, a command), or look one up.
 {{/notes}}
 Checkpoints: your session can crash or be restarted fresh. When Baton asks (every few minutes of work, when your
 context fills up, when you stop with uncommitted work), and before anything risky, call \`checkpoint(note)\` with where

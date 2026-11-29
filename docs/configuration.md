@@ -55,6 +55,7 @@ Those are held back until you run `baton trust` in the project:
 | `plugins` (pinned by file content) | runs code from the repo |
 | `agents.<name>.command` / `args` / `env` / `options.command` … | chooses what binary runs |
 | `workspace.setup`, `workspace.verify`, `workspace.dir` | shell commands, file locations |
+| `rules.format`, `rules.checks` | shell commands run on every finished task |
 | `notify.command`, `notify.webhook`, `telemetry.otlp_endpoint` / `headers` | runs commands / sends run data elsewhere |
 | `remote.lan` / `autostart` / `public_url`, `a2a.host` / `autostart` / `public_url` / `token = false` | expose the run on the network |
 | `github.api_url`, `github.token` | a repo-chosen endpoint would receive your GitHub token |
@@ -175,6 +176,14 @@ ports = 2                         # BATON_PORT_0..1 and PORT per worktree (block
 port_base = 4100
 review_loop = { max_rounds = 3 }  # review every writing worker until approved (enabled = false turns it off; docs/orchestration.md)
 background_nudge = true           # hold a result while the worker's background job still runs, and tell it once
+
+[rules]                           # house rules Baton enforces before a worker's result counts (docs/workspaces.md)
+# format = "bunx biome check --write ."        # formatter run in the worker's worktree first (changes kept)
+checks = []                       # commands that must pass in the worker's worktree, e.g. ["bunx tsc --noEmit"]
+commit_forbid = []                # regexes no commit message may match, e.g. ["^Co-Authored-By:"] (also Baton's merge commit)
+commit_require = []               # regexes every commit the worker created must match
+# max_diff_lines = 2000           # largest change (added + removed lines) one worker may hand in
+forbid_paths = []                 # globs workers must not change, e.g. ["bun.lock"]; merges refuse them too
 
 [watchdog]
 stall_s = 300                     # flag a busy agent with no activity for 5 minutes (0 = off)

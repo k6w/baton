@@ -5,6 +5,13 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+**House rules**
+- `[rules]` in `.baton/config.toml`: a formatter, checks, commit-message regexes (`commit_forbid`,
+  `commit_require`), `forbid_paths` and `max_diff_lines` that Baton enforces before a worker's result counts.
+  Failures go back to the worker with the exact output, then reach the lead as `house rules failed: …`.
+  Merges refuse a worktree that breaks them unless you approve it in the inbox. `baton init` proposes rules
+  from the project's tools; results show a `rules ✓` / `rules ✗` badge.
+
 **`baton update --local`, and updates that keep the run**
 - `baton update --local [--source <dir>]` builds Baton from a source checkout and installs it; every update (release or local) is checked before and after the swap and restores the previous binary on failure, keeps it for `baton update --rollback`, and restarts the daemon (`--all`: every project's) with the run resumed — busy agents finish their turn first (`--now` interrupts them) and open TUIs reconnect.
 

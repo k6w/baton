@@ -450,6 +450,26 @@ export const BatonConfig = z.object({
       port_base: 4100,
       conflict_check: true,
     }),
+  /**
+   * House rules: project rules Baton enforces before a worker's result counts (and before a
+   * merge lands). Empty by default; `baton init` proposes rules detected from the project.
+   */
+  rules: z
+    .object({
+      /** Formatter run in the worker's worktree before the checks (its changes are kept), e.g. "bunx biome check --write .". */
+      format: z.string().optional(),
+      /** Commands that must pass in the worker's worktree, on top of the task's acceptance check. */
+      checks: z.array(z.string()).default([]),
+      /** Regexes (multiline) no commit message may match: the worker's own commits and the merge commit Baton writes. */
+      commit_forbid: z.array(z.string()).default([]),
+      /** Regexes (multiline) every commit the worker created must match. */
+      commit_require: z.array(z.string()).default([]),
+      /** Most lines (added + removed) one worker's change may have. */
+      max_diff_lines: z.number().int().positive().optional(),
+      /** Globs of paths workers must not change (e.g. lockfiles). */
+      forbid_paths: z.array(z.string()).default([]),
+    })
+    .default({ checks: [], commit_forbid: [], commit_require: [], forbid_paths: [] }),
   github: z
     .object({
       /** API base (GitHub Enterprise: https://ghe.example.com/api/v3). */

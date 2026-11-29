@@ -50,6 +50,7 @@ import { type Autonomy, PolicyEngine, pickOption } from "./policy.ts"
 import { AdapterRegistry } from "./registry.ts"
 import { readReport, reportLines, type StoredReport } from "./reports.ts"
 import { ReviewLoops } from "./review-loop.ts"
+import { houseRulesBlock, type Rules, rulesActive, staticRulesActive, staticViolations } from "./rules.ts"
 import { noticeStaleHolds } from "./takeover.ts"
 
 export interface AgentRuntime {
@@ -84,6 +85,8 @@ export interface AgentRuntime {
   failReason?: string
   /** Acceptance check outcome to append to the next result. */
   acceptanceNote?: string
+  /** House rules outcome (format, checks, commits, paths) to append to the next result. */
+  rulesNote?: string
   /** A review verdict submitted this turn: goes out with the reviewer's own result (once). */
   reviewNote?: string
   /** The last non-empty summary of any turn (a follow-up turn without one falls back to it). */
@@ -606,6 +609,7 @@ export class Runtime {
         : undefined,
       params.instructions?.trim() ? `\n## Instructions for you\n${params.instructions.trim()}` : undefined,
       doneMeansBlock({ acceptance, doneWhen: task?.doneWhen, boundaries: task?.boundaries, evidence }),
+      params.isOrchestrator || access === "read-only" ? undefined : houseRulesBlock(this.config.rules),
       skills.length ? this.skillsBlock(skills, busless) : undefined,
       this.config.features.notes ? notesBlock(this.projectRoot, this.config.notes.max) : undefined,
     ]
@@ -939,9 +943,11 @@ export class Runtime {
           }
           // a worker with an acceptance check is done only when the check passes; messages that
           // arrive meanwhile wait for its result, then start a turn of their own
-          if (outcome === "ok" && (rt.info.acceptance || rt.needsEvidence) && rt.resultTo.size && !rt.closing) {
+          // (house rules first: the formatter may change files the acceptance check then sees)
+          const rules = this.rulesFor(rt)
+          if (outcome === "ok" && (rt.info.acceptance || rt.needsEvidence || rules) && rt.resultTo.size && !rt.closing) {
             rt.finishing = true
-            void (rt.info.acceptance ? this.checkAcceptance(rt, snap) : Promise.resolve(this.passGates(rt, snap)))
+            void this.finishChecks(rt, snap, rules)
               .catch(() => {})
               .finally(() => {
                 rt.finishing = false
@@ -1590,10 +1596,11 @@ export class Runtime {
       text += `\n${reportLines(rt.reports, 3000, (id) => readReport(this.projectRoot, this.runId, id))}`
       rt.reports = undefined
     }
-    const check = [rt.acceptanceNote, rt.evidenceNote]
+    const check = [rt.rulesNote, rt.acceptanceNote, rt.evidenceNote]
       .filter(Boolean)
       .map((x) => `\n${x}`)
       .join("")
+    rt.rulesNote = undefined
     rt.acceptanceNote = undefined
     rt.evidenceNote = undefined
     const send = (d: { added: number; removed: number }, worktree: boolean) => {
@@ -1687,6 +1694,101 @@ export class Runtime {
       rt.evidenceAsked = false
     }
     this.reportResult(rt, "ok", snap)
+  }
+
+  /** The house rules that apply to this agent's results (workers that can write; not the lead). */
+  private rulesFor(rt: AgentRuntime): Rules | undefined {
+    const r = this.config.rules
+    if (!rulesActive(r) || rt.info.isOrchestrator || rt.info.access === "read-only") return undefined
+    return r
+  }
+
+  /** The gates a finished turn goes through, in order: house rules, acceptance check, UI evidence. */
+  private async finishChecks(rt: AgentRuntime, snap: TurnSnapshot, rules?: Rules): Promise<void> {
+    if (rules && !(await this.checkRules(rt, snap, rules))) return
+    if (rt.info.acceptance) return this.checkAcceptance(rt, snap)
+    rt.acceptanceTries = 0
+    return this.passGates(rt, snap)
+  }
+
+  /** One house-rule command in the agent's workspace, shown as a tool call (through the policy, like the acceptance check). */
+  private async runRuleCommand(rt: AgentRuntime, cmd: string, what: string): Promise<{ ok: boolean; skipped?: boolean; code: number | null; output: string }> {
+    const id = rt.info.agentId
+    let d = this.policy.decide({ agentId: id, agentName: rt.info.name, adapter: rt.info.adapter, title: `Bash(${cmd})`, kind: "execute", detail: cmd })
+    if (d === "ask") d = (await this.askUser(id, `run ${rt.info.name}'s house-rule ${what}?`, cmd)) ? "allow" : "deny"
+    if (d === "deny") return { ok: true, skipped: true, code: null, output: "" }
+    const toolCallId = newId("rule")
+    this.emit({ type: "tool.call", data: { toolCallId, kind: "execute", name: "house-rules", title: `House rules: ${cmd}`, status: "in_progress" } }, id)
+    const r = await runCapture(shellCommand(cmd), { cwd: rt.info.cwd, timeoutMs: 10 * 60_000, env: this.collab.workspaces.env(id) }).catch((e: unknown) => ({
+      code: null as number | null,
+      stdout: "",
+      stderr: e instanceof Error ? e.message : String(e),
+    }))
+    const output = `${r.stdout}${r.stderr}`.trim().split("\n").slice(-40).join("\n")
+    const ok = r.code === 0
+    this.emit(
+      {
+        type: "tool.update",
+        data: {
+          toolCallId,
+          status: ok ? "completed" : "failed",
+          content: [{ type: "terminal", terminalId: toolCallId, command: cmd, output, exitCode: r.code }],
+          summary: ok ? "passed" : `failed (exit ${r.code ?? "timeout"})`,
+        },
+      },
+      id,
+    )
+    return { ok, code: r.code, output }
+  }
+
+  /**
+   * House rules: the formatter (its changes stay), the checks, then commit messages, forbidden
+   * paths and the diff size. True → on to the acceptance check. A failure sends the worker the
+   * exact output (sharing the acceptance check's retry budget); out of tries → the lead gets a
+   * failed result saying "house rules failed: …".
+   */
+  private async checkRules(rt: AgentRuntime, snap: TurnSnapshot, rules: Rules): Promise<boolean> {
+    const id = rt.info.agentId
+    const problems: string[] = []
+    const ran: string[] = []
+    const skipped: string[] = []
+    const cmds = [...(rules.format ? [{ cmd: rules.format, what: "formatter" }] : []), ...rules.checks.map((cmd) => ({ cmd, what: "check" }))]
+    for (const { cmd, what } of cmds) {
+      const r = await this.runRuleCommand(rt, cmd, what)
+      if (rt.closing) return false
+      if (r.skipped) skipped.push(cmd)
+      else if (r.ok) ran.push(what === "formatter" ? "format" : `\`${cmd}\``)
+      else problems.push(`${what} \`${cmd}\` exited ${r.code ?? "(timed out)"}:\n${r.output}`)
+    }
+    const ws = this.collab.workspaces.byAgent.get(id)
+    if (ws?.mode === "worktree" && staticRulesActive(rules)) {
+      const fresh = (await this.collab.refresh(id).catch(() => undefined)) ?? ws
+      problems.push(...(await staticViolations(rules, fresh).catch((e: unknown) => [`couldn't check the rules: ${e instanceof Error ? e.message : e}`])))
+      ran.push("commits/paths")
+    }
+    if (rt.closing) return false
+    const notRun = skipped.length ? ` (not run, not allowed: ${skipped.map((c) => `\`${c}\``).join(", ")})` : ""
+    if (!problems.length) {
+      rt.rulesNote = `house rules ✓ ${ran.length ? ran.join(", ") : "nothing ran"}${notRun}`
+      return true
+    }
+    rt.acceptanceTries = (rt.acceptanceTries ?? 0) + 1
+    if (rt.acceptanceTries <= 2) {
+      try {
+        this.send({
+          from: "baton",
+          to: id,
+          kind: "chat",
+          body: `House rules failed — your result doesn't count yet:\n\n${problems.join("\n\n")}\n\nFix it (reword commits with git commit --amend / git rebase, revert changes to forbidden files), run the checks yourself, then finish again.`,
+        })
+        rt.rulesNote = undefined
+        return false
+      } catch {}
+    }
+    rt.acceptanceTries = 0
+    rt.rulesNote = `house rules failed: ${problems.map((p) => p.split("\n").slice(0, 16).join("\n")).join("\n")}${notRun}`
+    this.reportResult(rt, "failed", snap)
+    return false
   }
 
   /**

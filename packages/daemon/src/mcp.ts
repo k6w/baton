@@ -584,10 +584,15 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
       "merge",
       {
         description:
-          "Merge an agent's worktree changes into the project (three-way, runs workspace.verify first if configured). Returns merged files, or the conflicting files. Refuses while a review you asked for is unresolved, unless force is true.",
+          "Merge an agent's worktree changes into the project (three-way, runs workspace.verify first if configured). Returns merged files, or the conflicting files. Refuses while a review you asked for is unresolved, unless force is true. Refuses a worktree that breaks the house rules (commit messages, forbidden paths, diff size); force then asks the user to approve it in the inbox.",
         inputSchema: {
           agent: z.string(),
-          force: z.boolean().optional().describe("merge even though the latest review is pending, failed or asked for changes"),
+          force: z
+            .boolean()
+            .optional()
+            .describe(
+              "merge even though the latest review is pending, failed or asked for changes; for house-rule violations it asks the user (only their yes lands it)",
+            ),
         },
       },
       (a) =>
@@ -603,7 +608,7 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
             }[rv.state]
             return fail(`not merged: ${why}. (Merge anyway with force: true and tell the user it was unreviewed.)`)
           }
-          const r = await rt.collab.merge(t.info.agentId, me)
+          const r = await rt.collab.merge(t.info.agentId, me, { force: a.force })
           if (r.status === "merged") return ok(`merged ${t.info.name}: ${r.files.map((f) => `${f.path} +${f.added} −${f.removed}`).join(", ")}`)
           if (r.status === "empty") return ok(`${t.info.name} has no changes to merge`)
           return fail(

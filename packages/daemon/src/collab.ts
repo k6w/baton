@@ -5,8 +5,9 @@ import { addNote } from "@batonsh/kernel"
  */
 import type { BatonEvent, TaskState } from "@batonsh/protocol"
 import { deferred, newId } from "@batonsh/protocol"
+import { staticRulesActive, staticViolations } from "./rules.ts"
 import type { AgentRuntime, Runtime } from "./runtime.ts"
-import { type MergeOutcome, type Workspace, WorkspaceManager } from "./workspace.ts"
+import { type MergeOutcome, mergeMessage, type Workspace, WorkspaceManager } from "./workspace.ts"
 
 interface Lease {
   leaseId: string
@@ -247,16 +248,48 @@ export class Collaboration {
     return r
   }
 
-  async merge(agentId: string, requester?: string): Promise<MergeOutcome> {
+  /** What the worktree breaks of the house rules' commit / path / size rules (empty: nothing). */
+  private async ruleViolations(ws: Workspace, agentName: string, label?: string): Promise<string[]> {
+    const rules = this.rt.config.rules
+    if (!staticRulesActive(rules) || ws.mode !== "worktree" || !ws.files.length) return []
+    return staticViolations(rules, ws, mergeMessage(agentName, label))
+  }
+
+  /**
+   * `requester`: the agent asking (the lead's merge tool); none = the user. A worktree that breaks
+   * the house rules is refused; `force` (or a merge the user started) asks the user in the inbox,
+   * and only their yes lands it — for exactly the state they were shown.
+   */
+  async merge(agentId: string, requester?: string, opts: { force?: boolean } = {}): Promise<MergeOutcome> {
     const agent = this.rt.agents.get(agentId)
     if (!agent) throw new Error("no such agent")
+    const fail = (detail: string, files: MergeOutcome["files"] = []): MergeOutcome => {
+      this.rt.emit({ type: "workspace.merge", data: { status: "failed", files: files.map((f) => f.path), detail } }, agentId)
+      return { status: "failed", files, detail }
+    }
+    // house rules: checked (and, when asked to, approved by the user) before the merge queues, so a
+    // question waiting in the inbox never holds up everyone else's merges
+    let userOk: string | undefined
+    const pre = await this.workspaces.refresh(agentId, { exact: true })
+    const pending = pre ? await this.ruleViolations(pre, agent.info.name, agent.info.label) : []
+    if (pending.length) {
+      const what = `house rules: ${pending.join("; ")}`
+      if (requester && !opts.force)
+        return fail(`${what} — have ${agent.info.name} fix it in its worktree (or merge with force: true, which asks the user to approve)`, pre?.files)
+      const yes = await this.rt.askUser(agentId, `merge ${agent.info.name} although it breaks the house rules?`, pending.join("\n"))
+      if (!yes) return fail(`${what} — the user didn't approve merging it anyway`, pre?.files)
+      userOk = `${signature(pre)}\0${pending.join("\n")}`
+    }
     this.rt.emit({ type: "workspace.merge", data: { status: "queued" } }, agentId)
     // the review gate runs inside the merge queue against the exact tree being merged, so edits
     // made after the approval (or while queued) can't slip through
-    const gate = (ws: Workspace): string | undefined => {
+    const gate = async (ws: Workspace): Promise<string | undefined> => {
       // the user is editing that worktree in the take-over CLI
       if (agent.held)
         return `${agent.info.name} is taken over by ${agent.held.by ?? "the user"}: hand it back first (ctrl+] in its window, or /handback ${agent.info.name}), then merge`
+      const v = await this.ruleViolations(ws, agent.info.name, agent.info.label)
+      if (v.length && userOk !== `${signature(ws)}\0${v.join("\n")}`)
+        return `house rules: ${v.join("; ")}${userOk ? " (the worktree changed since the user approved it — merge again)" : ""}`
       if (this.rt.config.workspace.review !== "required" || !ws.files.length) return undefined
       const sig = signature(ws)
       const approved = [...this.reviews.values()].some((r) => r.author === agentId && r.verdict === "approve" && r.signature === sig)

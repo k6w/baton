@@ -5,6 +5,13 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+**The team's PLAN: one living doc every agent reads and updates**
+- Each run has a shared markdown PLAN (goal, approach, decisions, open questions, who does what, a log), seeded
+  from the lead's `plan_tasks` and kept in the run state dir. Agents use `plan_read`, `plan_edit(section, text,
+  base_version)` (a stale version is refused with the current doc to merge and retry) and `plan_note`; every edit
+  is attributed and timed, and new workers start with its summary. `alt+n` / `/planmd` shows it with who changed
+  what (`e` edits it in $EDITOR), `dock = "plan"` docks it in a layout preset, the web view has a Plan tab (viewers
+  read only), and `/plan export` writes it to PLAN.md.
 **Command palette previews**
 - The palette (`ctrl+p`) shows what the selected entry would do before you run it: what a merge would land (files,
   house rules, predicted conflicts, commit message), the hunk a reject reverts, who a fork starts and how, what

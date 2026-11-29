@@ -81,6 +81,7 @@ export const REQUIRED_PARAMS: Partial<Record<string, string[]>> = {
   "learn.apply": ["offerId"],
   "learn.dismiss": ["offerId"],
   "learn.undo": ["id"],
+  "plandoc.note": ["text"],
   "events.unsubscribe": ["subscriptionId"],
   "agents.pick": ["task"],
   "agents.models": ["adapter"],
@@ -221,8 +222,26 @@ export interface Snapshot {
   /** Per-agent workspace state (worktree, unmerged files, merge / review status). */
   workspaces?: Record<string, unknown>
   viewers?: { name: string; via: string; readOnly?: boolean }[]
+  /** The team's PLAN doc (plan_read / plan_edit), once there is one. */
+  planDoc?: PlanDocView
   /** Open "turn this into a rule?" offers (learning from corrections). */
   learnOffers?: LearnOfferView[]
+}
+
+/** One change to the team's PLAN doc: who, when, which section ("*" = the whole doc), the version it made. */
+export interface PlanDocEdit {
+  version: number
+  section: string
+  by: string
+  at: number
+  op: "seed" | "append" | "replace" | "note" | "user"
+}
+
+/** The team's PLAN doc as clients see it. `edits`: newest last (the latest 100). */
+export interface PlanDocView {
+  version: number
+  text: string
+  edits: PlanDocEdit[]
 }
 
 /** An open offer to turn one of the user's corrections into a rule (see `learn.offered`). */
@@ -597,6 +616,20 @@ export interface ControlMethods {
   "learn.list": { params: Record<string, never> | undefined; result: { learned: LearnedRuleView[]; skills: string[] } }
   /** Take a learned rule back out (notes line, skill block, [rules] value). */
   "learn.undo": { params: { id: string }; result: { ok: true; learned: LearnedRuleView } }
+  /** The team's PLAN doc (seeded when there is none yet). */
+  "plandoc.read": { params: Record<string, never> | undefined; result: PlanDocView }
+  /**
+   * The user edits the PLAN: the whole doc (`text`, e.g. saved from $EDITOR) or one `section`.
+   * A stale `baseVersion` (someone changed it meanwhile) returns `ok: false` with the current doc.
+   */
+  "plandoc.edit": {
+    params: { text: string; baseVersion?: number; section?: string; mode?: "append" | "replace" }
+    result: { ok: boolean; doc: PlanDocView; error?: string }
+  }
+  /** The user adds a line to the PLAN's Log. */
+  "plandoc.note": { params: { text: string }; result: { ok: true; doc: PlanDocView } }
+  /** Write the PLAN to PLAN.md in the project (`force` overwrites a PLAN.md Baton didn't write). */
+  "plandoc.export": { params: { force?: boolean } | undefined; result: { ok: boolean; path: string; error?: string } }
   "project.move": {
     params: { to: string; workers?: "merge" | "stop" }
     result: { ok: boolean; to: string; workers?: string[]; error?: string }

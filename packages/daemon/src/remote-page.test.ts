@@ -169,6 +169,7 @@ describe("the redesign: icons, navigation and motion", () => {
     expect(tabFor("agent", false)).toBe("agents")
     expect(tabFor("diff", false)).toBe("changes")
     expect(tabFor("activity", false)).toBe("run")
+    expect(tabFor("plan", false)).toBe("run")
     expect(tabFor("lead", true)).toBe("run")
     const src = webClient.toString()
     expect(src).toMatch(/\["run", "run", "Run"\]/)

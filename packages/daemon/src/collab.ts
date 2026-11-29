@@ -787,6 +787,10 @@ When done, call the baton tool submit_review with verdict "approve" or "changes_
     if (!this.rt.state.tasks.has(taskId)) return
     this.taskOwners.set(agentId, taskId)
     this.rt.emit({ type: "task.state", data: { taskId, state: "working", owner: agentId } })
+    // the team's PLAN says who does what
+    try {
+      this.rt.planDoc.syncTasks()
+    } catch {}
   }
 
   updateTask(taskId: string, state: TaskState, note?: string) {

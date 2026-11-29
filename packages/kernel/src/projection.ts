@@ -11,6 +11,7 @@ import type {
   LearnOfferView,
   PendingApproval,
   PendingQuestion,
+  PlanDocView,
   Question,
   Snapshot,
   TaskView,
@@ -149,6 +150,8 @@ export class RunState {
   workspaces = new Map<string, WorkspaceView>()
   /** Open "turn this correction into a rule?" offers, by offer id. */
   learnOffers = new Map<string, LearnOfferView>()
+  /** The team's PLAN doc (plandoc.updated), once there is one. */
+  planDoc: PlanDocView | undefined
   plan: { planId: string; status: "proposed" | "approved" | "rejected"; notes?: string } | undefined
   /** Spec-first: the latest spec the lead proposed (its tests, the red run, the decision). */
   spec: SpecView | undefined
@@ -206,6 +209,7 @@ export class RunState {
     for (const p of s.approvals) r.approvals.set(p.requestId, { ...p })
     for (const q of s.questions ?? []) r.questions.set(q.requestId, { ...q })
     for (const o of s.learnOffers ?? []) r.learnOffers.set(o.offerId, { ...o })
+    if (s.planDoc) r.planDoc = { ...s.planDoc, edits: [...s.planDoc.edits] }
     r.bus = [...s.bus]
     r.totals = { ...s.totals }
     r.lastSeq = s.lastSeq
@@ -847,6 +851,12 @@ export class RunState {
         }
         break
       }
+      case "plandoc.updated": {
+        const d = e.data
+        const edit = { version: d.version, section: d.section, by: d.by, at: e.ts, op: d.op }
+        this.planDoc = { version: d.version, text: d.text, edits: [...(this.planDoc?.edits ?? []), edit].slice(-100) }
+        break
+      }
       case "error":
         if (aid) this.push(aid, { kind: "error", id: `e_${e.id}`, text: e.data.message, ts: e.ts })
         break
@@ -875,6 +885,7 @@ export class RunState {
       approvals: [...this.approvals.values()],
       questions: [...this.questions.values()],
       learnOffers: [...this.learnOffers.values()],
+      ...(this.planDoc ? { planDoc: { ...this.planDoc, edits: [...this.planDoc.edits] } } : {}),
       bus: this.bus.slice(-200),
       totals: { ...this.totals },
       lastSeq: this.lastSeq,

@@ -107,6 +107,21 @@ describe("effort is checked against the model", () => {
   })
 })
 
+describe("/model re-checks the effort", () => {
+  beforeEach(() => boot())
+
+  test("a model that doesn't take the current level clears it with a one-line note; one that does keeps it", async () => {
+    const rt = d.runtime
+    const smart = await rt.spawn({ adapter: "w", model: "mock-smart", effort: "high" })
+    const kept = await handleInput(rt, `/model ${smart.name} mock-smart`)
+    expect(kept.output).toBeUndefined()
+    expect(infoOf(smart.name).effort).toBe("high")
+    const r = await handleInput(rt, `/model ${smart.name} mock-fast`)
+    expect(r.output).toContain("doesn't support effort high")
+    expect(infoOf(smart.name).effort || undefined).toBeUndefined()
+  })
+})
+
 describe("effort at spawn", () => {
   test("explicit > profile > defaults; roles and settings supply it when nothing is asked", async () => {
     await boot({ defaults: { worker: "w", effort: "low" }, orchestrator: { agent: "lead", effort: "medium" } })

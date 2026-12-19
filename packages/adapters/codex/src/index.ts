@@ -32,7 +32,8 @@ export const codexAdapter: AgentAdapter = defineAdapter({
     permissions: true,
     mcp: true,
     models: codexModels(),
-    efforts: [...EFFORT_LEVELS],
+    // what every Codex model takes; a model that also offers `max` says so in model/list (models.ts)
+    efforts: EFFORT_LEVELS.filter((l) => l !== "max"),
   }),
 
   /** The models codex offers, with the efforts each supports (asked from its app-server). */

@@ -484,6 +484,13 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
       if (!a.session?.setModel) throw new Error(`${a.info.name} can't switch models at runtime`)
       await a.session.setModel(args[1])
       rt.emit({ type: "agent.updated", data: { model: args[1] } }, a.info.agentId)
+      // the new model may not take the effort the old one ran at: clear it rather than send a level it refuses
+      const effort = rt.state.agents.get(a.info.agentId)?.effort
+      if (effort && !resolveEffort(effort, await rt.registry.effortsFor(a.info.adapter, args[1])).level) {
+        await a.session.setEffort?.(null).catch(() => {})
+        rt.emit({ type: "agent.updated", data: { effort: "" } }, a.info.agentId)
+        return { routedTo: [a.info.name], command: cmd, output: `${a.info.name}: ${args[1]} doesn't support effort ${effort}; back to its default effort` }
+      }
       return { routedTo: [a.info.name], command: cmd }
     }
     case "effort": {

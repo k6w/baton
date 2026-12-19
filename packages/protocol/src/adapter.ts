@@ -135,8 +135,9 @@ export interface AgentSession {
    * Change the reasoning effort mid-session. Resolves "now" when the very next request uses it, or
    * "next-turn" when it applies from the agent's next turn. Adapters without it only take the
    * effort at start (`SessionConfig.effort`): a change applies from the agent's next session.
+   * `null` goes back to the agent's default (used when a new model doesn't support the old level).
    */
-  setEffort?(effort: EffortLevel): Promise<"now" | "next-turn">
+  setEffort?(effort: EffortLevel | null): Promise<"now" | "next-turn">
   /**
    * Change how freely the agent acts, mid-session (autonomy switches). Takes effect for the
    * agent's next action/turn. Adapters without it keep their start-up mode; Baton's policy

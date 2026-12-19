@@ -202,11 +202,17 @@ class MockSession implements AgentSession {
     this.pendingQuestions.get(requestId)?.resolve(answers)
   }
 
-  /** The mock changes effort at once (tests read it back from agent.updated). */
-  async setEffort(effort: EffortLevel): Promise<"now" | "next-turn"> {
+  async setModel(model: string): Promise<void> {
     if (this.closed) throw new Error("mock session is closed")
-    this.cfg = { ...this.cfg, effort }
-    this.emit({ type: "agent.updated", data: { effort } })
+    this.cfg = { ...this.cfg, model }
+    this.emit({ type: "agent.updated", data: { model } })
+  }
+
+  /** The mock changes effort at once (tests read it back from agent.updated). */
+  async setEffort(effort: EffortLevel | null): Promise<"now" | "next-turn"> {
+    if (this.closed) throw new Error("mock session is closed")
+    this.cfg = { ...this.cfg, effort: effort ?? undefined }
+    this.emit({ type: "agent.updated", data: { effort: effort ?? "" } })
     return "now"
   }
 

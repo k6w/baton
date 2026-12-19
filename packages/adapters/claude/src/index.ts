@@ -403,7 +403,7 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
       ensureOpen()
       // flag-settings layer of the running session: the very next request uses it ('max' is session-only)
       await q.applyFlagSettings({ effortLevel: effort })
-      emit([{ type: "agent.updated", data: { effort } }])
+      emit([{ type: "agent.updated", data: { effort: effort ?? "" } }])
       return "now"
     },
     async setApproval(mode) {

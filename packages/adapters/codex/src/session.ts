@@ -368,9 +368,9 @@ export class CodexSession implements AgentSession {
   }
 
   /** Applied on the next turn/start ("override the reasoning effort for this turn and subsequent turns"). */
-  async setEffort(effort: string): Promise<"now" | "next-turn"> {
+  async setEffort(effort: string | null): Promise<"now" | "next-turn"> {
     this.assertAlive()
-    this.effort = effort
+    this.effort = effort ?? undefined
     return "next-turn"
   }
 

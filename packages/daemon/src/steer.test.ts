@@ -110,7 +110,8 @@ describe("the user's input: pending until delivered", () => {
     const { rt, fake, events } = setup()
     const a = await rt.spawn({ adapter: "fake", name: "a" })
     const id = await rt.userInput(a.agentId, "hello there", { who: "sam" })
-    await tick()
+    // delivery follows the pre-turn rewind snapshot (a git call), so wait for it rather than a fixed tick
+    for (let i = 0; i < 400 && !events.some((e) => e.type === "input.delivered"); i++) await tick()
     expect(events.map((e) => e.type)).toEqual(["input.pending", "input.delivered"])
     expect((events[1] as BatonEvent<"input.delivered">).data).toEqual({ inputId: id, via: "prompt" })
     expect(fake("a").prompts.map((p) => p.text)).toEqual(["hello there"])

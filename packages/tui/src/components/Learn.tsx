@@ -405,7 +405,7 @@ Baton runs a small background daemon per project. It starts coding agents — Cl
 \`\`\`
 - Type a task **without @** and it goes to the **orchestrator**, an agent too. It decides how many agents to use, gives each a clear task, waits for results, reviews and merges.
 - Agents talk over the **bus**: they message each other, report progress and claim files.
-- \`ctrl+c\` twice quits and stops every agent; \`/quit\` leaves them working, and \`baton\` re-attaches.`,
+- \`ctrl+c\` twice (or \`/quit\`) quits and stops every agent; \`/detach\` leaves them working, and \`baton\` re-attaches.`,
   },
   {
     id: "talk",

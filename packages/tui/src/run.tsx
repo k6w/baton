@@ -66,12 +66,30 @@ export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
   const exited = new Promise<RunTuiResult>((r) => {
     resolveExit = r
   })
+  let exiting = false
   const exit = (o: RunTuiResult) => {
+    if (exiting) return
+    exiting = true
     replay?.dispose()
     ui.dispose()
     renderer.destroy()
     resolveExit(o)
   }
+  // The window closed, the terminal went away, the process was asked to end. The renderer's own
+  // handlers only restore the terminal and leave the process running (with its daemon connection
+  // open), so end the session here: closing Baton stops the team unless it runs in the background.
+  const hangup = () => {
+    if (exiting) return
+    // a replay has nothing to stop: leave the process (its daemon notices the lost session itself)
+    if (replay) {
+      exit({ shutdown: false })
+      process.exit(0)
+    }
+    exit({ shutdown: !opts.config.daemon.background })
+  }
+  const signals: NodeJS.Signals[] = ["SIGHUP", "SIGTERM", "SIGBREAK" as NodeJS.Signals]
+  for (const sig of signals) process.on(sig, hangup)
+  renderer.on("destroy", hangup)
   ui.requestReplay = (runId, atSeq) => exit({ shutdown: false, replay: runId, ...(atSeq !== undefined ? { replayAt: atSeq } : {}) })
   // forks go to the live daemon, replay or not
   ui.forkRun = (p) => opts.client.call("run.fork", p)
@@ -153,6 +171,7 @@ export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
     }
   }
   const result = await exited
+  for (const sig of signals) process.off(sig, hangup)
   off()
   offClose()
   return result

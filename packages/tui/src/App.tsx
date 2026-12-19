@@ -76,6 +76,15 @@ for (const [k, v] of Object.entries(CHROME_COMMANDS)) if (!(k in LOCAL_COMMANDS)
 
 export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
   const ui = useUi()
+  /** Leave the team working: the daemon stops shutting itself down with this session. */
+  const detach = () => {
+    ui.toast("leaving the team working in the background · baton re-attaches · baton stop ends it")
+    const done = () => props.onExit({ shutdown: false })
+    if (!ui.client) return done()
+    void ui.client.detach().then(done, done)
+  }
+  /** Closing Baton stops everything (agents, their tools); `daemon.background` makes it a detach. */
+  const leave = () => (ui.config.daemon.background ? detach() : props.onExit({ shutdown: true }))
   const renderer = useRenderer()
   const dims = useTerminalDimensions()
 
@@ -409,7 +418,7 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
           ui.setInput("")
           break
         }
-        props.onExit({ shutdown: true })
+        leave()
         break
       case "app.shutdown":
         props.onExit({ shutdown: true })
@@ -927,7 +936,10 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         moveSession(arg)
         break
       case "quit":
-        props.onExit({ shutdown: false })
+        leave()
+        break
+      case "detach":
+        detach()
         break
       case "shutdown":
         props.onExit({ shutdown: true })
@@ -1008,7 +1020,7 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       lastCtrlC = 0
       if (armed) {
         key.preventDefault?.()
-        props.onExit({ shutdown: true })
+        leave()
         return
       }
     }
@@ -1076,7 +1088,11 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
     if (typing && contexts[0] === "input" && id !== "orch.interrupt" && !special) return
     if (id === "app.quit" && !ui.input()) {
       lastCtrlC = Date.now()
-      ui.toast("press ctrl+c again to quit and stop all agents · /quit leaves them running")
+      ui.toast(
+        ui.config.daemon.background
+          ? "press ctrl+c again to quit (the team keeps working in the background)"
+          : "press ctrl+c again to quit and stop all agents · /detach leaves them working",
+      )
       return
     }
     key.preventDefault?.()

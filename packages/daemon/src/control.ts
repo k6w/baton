@@ -103,6 +103,12 @@ export interface ControlServer {
 /** Clients (by their `hello` name) whose `!!` runs a shell: the TUI and the CLI, nothing else. */
 const SHELL_CLIENTS = new Set(["tui", "cli"])
 
+/**
+ * Clients (by their `hello` name) that are a person's open session: the terminal UI, and the
+ * process behind `baton web`. A daemon started for a session stops when the last one is gone.
+ */
+export const INTERACTIVE_CLIENTS = new Set(["tui", "web-host"])
+
 type Handler<M extends ControlMethod> = (params: ControlParams<M>, conn: Conn) => Promise<ControlResult<M>> | ControlResult<M>
 
 export function startControlServer(
@@ -111,7 +117,10 @@ export function startControlServer(
   hooks: {
     /** `update`: shutting down for a new Baton (see update-restart.ts). */
     onShutdown: (update?: { version: string; drainMs?: number; interrupt?: boolean }) => void
-    onClientsChanged?: (n: number) => void
+    /** `interactive`: how many of those are a person's session (the TUI, `baton web`). */
+    onClientsChanged?: (n: number, interactive: number) => void
+    /** `daemon.detach`: the user wants the team to keep working after they leave. */
+    onDetach?: () => void
     reloadConfig?: () => { errors: string[] }
   },
   limits: ControlLimits = {},
@@ -119,6 +128,11 @@ export function startControlServer(
   // a stale socket file (POSIX); Windows named pipes vanish with their server
   if (process.platform !== "win32" && existsSync(socketPath)) unlinkSync(socketPath)
   const conns = new Set<Conn>()
+  const interactiveCount = () => {
+    let n = 0
+    for (const c of conns) if (INTERACTIVE_CLIENTS.has(c.client ?? "")) n++
+    return n
+  }
 
   const helloResult = () => ({
     daemonVersion: DAEMON_VERSION,
@@ -131,6 +145,8 @@ export function startControlServer(
     hello: (p, conn) => {
       conn.user = p.user?.trim() || undefined
       conn.client = p.client
+      // who this is decides whether it counts as a person's session
+      if (INTERACTIVE_CLIENTS.has(p.client)) hooks.onClientsChanged?.(conns.size, interactiveCount())
       // humans (tui, web, cli) are viewers; agents' and scripts' connections aren't shown
       if (conn.user && p.client !== "mcp") rt.joinViewer(conn.id, conn.user, p.client)
       return helloResult()
@@ -345,6 +361,10 @@ export function startControlServer(
       setTimeout(() => hooks.onShutdown(update), 10)
       return update ? { ok: true, runId: rt.runId, busy } : { ok: true }
     },
+    "daemon.detach": () => {
+      hooks.onDetach?.()
+      return { ok: true as const }
+    },
     "learn.apply": (p) => ({
       ok: true as const,
       ...rt.learning.apply(p.offerId, {
@@ -557,7 +577,7 @@ export function startControlServer(
       }
     })
     conns.add(conn)
-    hooks.onClientsChanged?.(conns.size)
+    hooks.onClientsChanged?.(conns.size, interactiveCount())
     return conn
   }
   const onData = (conn: Conn, chunk: Uint8Array) => {
@@ -585,7 +605,7 @@ export function startControlServer(
     conns.delete(conn)
     detachHolds(rt, conn.id)
     rt.leaveViewer(conn.id)
-    hooks.onClientsChanged?.(conns.size)
+    hooks.onClientsChanged?.(conns.size, interactiveCount())
   }
 
   let stopListener: () => void

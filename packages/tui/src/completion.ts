@@ -61,7 +61,8 @@ export const LOCAL_COMMANDS: Record<string, string> = {
   vim: "/vim [on|off] — vim normal/insert modes in the message box",
   focus: "/focus [minutes] — do not disturb: only approvals and errors get through (default 25)",
   move: "/move [folder] [--merge|--stop] — move this session to another folder (wrong project?); the lead, its queue and the plan come along",
-  quit: "/quit — leave (agents keep running)",
+  quit: "/quit — leave and stop all agents (same as ctrl+c twice)",
+  detach: "/detach — leave, but keep the team working in the background (baton re-attaches)",
   shutdown: "/shutdown — stop the daemon and all agents",
 }
 

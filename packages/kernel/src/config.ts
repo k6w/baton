@@ -90,6 +90,8 @@ export const AgentStyle = z.object({
 })
 
 const UiConfigObject = z.object({
+  /** What plain \`baton\` opens: the terminal UI, or the web view in your browser (\`baton web\`). */
+  start: z.enum(["tui", "web"]).default("tui"),
   theme: z.string().default("baton"),
   /** Style preset (shapes, not colors): classic · modern · minimal · accent · tabs · neon · retro · zen · paper · glass · brutalist. Sets the keys below. */
   style: z.string().default("classic"),
@@ -604,9 +606,14 @@ export const BatonConfig = z.object({
     .object({
       /** Keep the daemon alive after the last client detaches. */
       persist: z.boolean().default(true),
+      /**
+       * Closing Baton (ctrl+c twice, /quit, closing the window) leaves the team working in the
+       * background instead of stopping it. Off by default: closing Baton stops everything; \`/detach\` does it once.
+       */
+      background: z.boolean().default(false),
       mcp_port: z.number().int().nonnegative().default(0),
     })
-    .default({ persist: true, mcp_port: 0 }),
+    .default({ persist: true, background: false, mcp_port: 0 }),
   /** Workers' sandboxed screen tools (browser_* / term_*): headless browser and off-screen terminal. */
   screen: z
     .object({

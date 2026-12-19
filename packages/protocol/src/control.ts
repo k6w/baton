@@ -594,6 +594,11 @@ export interface ControlMethods {
     params: { update?: { version: string; drainMs?: number; interrupt?: boolean } } | undefined
     result: { ok: true; runId?: string; busy?: string[] }
   }
+  /**
+   * Leave the team running in the background: the daemon stops shutting itself down when its
+   * interactive client goes away (`/detach`, `daemon.background`). It lasts until the daemon stops.
+   */
+  "daemon.detach": { params: Record<string, never> | undefined; result: { ok: true } }
   /** Memory per agent (its process tree), sampled every 10 s while some client keeps asking (`watch`). */
   "resources.snapshot": { params: { watch?: boolean } | undefined; result: ResourcesSnapshot }
   /** Put an idle worker to sleep now (the idle-sleep path: session closed, wakes on the next message). */

@@ -10,7 +10,16 @@ import { existsSync, readFileSync } from "node:fs"
 import net from "node:net"
 import { join } from "node:path"
 import { findProjectRoot, projectPaths, RunState } from "@batonsh/kernel"
-import { type BatonEvent, CONTROL_PROTOCOL_VERSION, type ControlMethod, type ControlParams, type ControlResult, ipcPath, JsonRpcPeer } from "@batonsh/protocol"
+import {
+  type BatonEvent,
+  CONTROL_PROTOCOL_VERSION,
+  type ControlMethod,
+  type ControlParams,
+  type ControlResult,
+  ipcPath,
+  JsonRpcPeer,
+  killTreeBelow,
+} from "@batonsh/protocol"
 
 export interface ConnectOptions {
   /** Directory inside the project (default: process.cwd()). */
@@ -285,6 +294,13 @@ export class BatonClient {
     return this.call("daemon.shutdown", {})
   }
   /**
+   * Leave the team working after this client goes: the daemon (started for a session) no longer
+   * stops itself when the last interactive client is gone. Until the daemon stops.
+   */
+  detach() {
+    return this.call("daemon.detach", {})
+  }
+  /**
    * Restart for an update: busy agents get `drainMs` to finish their turn (`interrupt`: stopped
    * now), then the daemon stops so that the next one resumes the run. Clients are told
    * (`closing.reason === "update"`) and should reconnect once it is gone (`waitForDaemonGone`).
@@ -392,6 +408,38 @@ export async function waitForDaemonGone(projectRoot: string, timeoutMs = 60_000)
     await Bun.sleep(100)
   }
   return true
+}
+
+export interface StopResult {
+  /** The daemon (and with it every agent) is gone. */
+  stopped: boolean
+  /** It did not stop in time: it and everything below it were killed. */
+  forced: boolean
+}
+
+/**
+ * Stop the project's daemon and return once it is really gone. With a `client` it is asked to
+ * shut down first (agents get their orderly stop); a daemon that has not exited after
+ * `forceAfterMs` — or does not answer at all — is killed together with every process below it
+ * (agents, their MCP servers, shells, dev servers), so nothing from this session keeps running.
+ */
+export async function stopDaemon(projectRoot: string, client?: BatonClient, opts: { forceAfterMs?: number; askTimeoutMs?: number } = {}): Promise<StopResult> {
+  const pid = daemonLockPid(projectRoot)
+  if (client && !client.closed) {
+    await Promise.race([client.call("daemon.shutdown", {}).catch(() => {}), new Promise((r) => setTimeout(r, opts.askTimeoutMs ?? 5000))])
+  }
+  if (await waitForDaemonGone(projectRoot, opts.forceAfterMs ?? 40_000)) return { stopped: true, forced: false }
+  if (pid) await killTreeBelow(pid, { self: true }).catch(() => [])
+  return { stopped: await waitForDaemonGone(projectRoot, 5000), forced: true }
+}
+
+/** The pid in the daemon's lock file (it comes first), if any. */
+function daemonLockPid(projectRoot: string): number | undefined {
+  try {
+    return Number(readFileSync(join(projectPaths(projectRoot).run, "daemon.lock"), "utf8").split(":")[0]) || undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** Connect to the project's daemon, starting one if needed. */

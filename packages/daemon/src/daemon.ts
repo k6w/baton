@@ -7,7 +7,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, unlin
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type BatonConfig, checkForUpdate, EventStore, ensureBatonGitignore, loadConfig, projectPaths, type TrustEntry, updateCommand } from "@batonsh/kernel"
-import { BATON_VERSION, ipcPath } from "@batonsh/protocol"
+import { BATON_VERSION, ipcPath, killTreeBelow } from "@batonsh/protocol"
 import { ensureA2A, stopA2A } from "./a2a-server.ts"
 import { type ControlServer, startControlServer } from "./control.ts"
 import { attachDemoDirector } from "./demo.ts"
@@ -62,6 +62,17 @@ export interface DaemonOptions {
    * lock, to start the daemon there (the standalone daemon spawns one; clients also start it on connect).
    */
   onMoved?: (to: string) => void
+  /**
+   * Started for a person's session (the TUI, `baton web`): once the last such client is gone for
+   * `sessionGraceMs` without having detached (`/detach`, `daemon.background`), the daemon stops
+   * itself and its agents. Closing a window or killing the TUI must not leave a team working
+   * unseen. Headless daemons (`baton daemon`, `baton run`) are not session-bound.
+   */
+  sessionBound?: boolean
+  /** Grace before a lost session stops the daemon (default 3 s: a restarting client reconnects first). */
+  sessionGraceMs?: number
+  /** A stop that has not finished by then is forced: descendants are killed, the process exits (default 30 s). */
+  hardStopMs?: number
 }
 
 export interface Daemon {
@@ -240,6 +251,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   runtime.mcpBaseUrl = mcp.url
 
   let stopping = false
+  let detached = false
+  const hardStopMs = opts.hardStopMs ?? 30_000
   const daemon: Daemon = {
     runtime,
     socketPath,
@@ -248,6 +261,15 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     async stop(closing) {
       if (stopping) return
       stopping = true
+      // a stop that hangs (an agent that won't die, a stuck sweep) must not leave the team running
+      // (only a standalone daemon process: an embedded one shares its process with the host)
+      const hard = setTimeout(() => {
+        if (!opts.exitOnStop) return
+        void killTreeBelow(process.pid).finally(() => process.exit(1))
+      }, hardStopMs)
+      hard.unref?.()
+      if (sessionTimer) clearTimeout(sessionTimer)
+      if (idleTimer) clearTimeout(idleTimer)
       stopDemo?.()
       stopRemote(runtime)
       stopA2A(runtime)
@@ -263,6 +285,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         } catch {}
       }
       releaseLock()
+      clearTimeout(hard)
       if (closing?.reason === "move" && closing.root) {
         try {
           opts.onMoved?.(closing.root)
@@ -273,6 +296,9 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   }
   // daemon.persist = false: stop once the last client has been gone for a grace period
   let idleTimer: ReturnType<typeof setTimeout> | undefined
+  let sessionTimer: ReturnType<typeof setTimeout> | undefined
+  let everInteractive = false
+  const sessionBound = () => !!opts.sessionBound && !detached && !runtime.config.daemon.background
   daemon.control = startControlServer(runtime, socketPath, {
     onShutdown: (update) => {
       if (!update) return void daemon.stop()
@@ -292,10 +318,33 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       warnUntrusted(fresh.untrusted)
       return { errors: fresh.errors }
     },
-    onClientsChanged: (n) => {
+    onClientsChanged: (n, interactive) => {
       if (idleTimer) clearTimeout(idleTimer)
       idleTimer = undefined
       if (n === 0 && !runtime.config.daemon.persist && !opts.ephemeral) idleTimer = setTimeout(() => void daemon.stop(), 5000)
+      // a person's session came back or started: it owns the team again
+      if (interactive > 0) {
+        everInteractive = true
+        if (sessionTimer) clearTimeout(sessionTimer)
+        sessionTimer = undefined
+        return
+      }
+      // the last one is gone and never said goodbye (window closed, TUI killed or crashed): stop
+      // everything after a short grace. A clean exit has either stopped the daemon already or detached.
+      if (everInteractive && !sessionTimer && sessionBound()) {
+        sessionTimer = setTimeout(() => {
+          sessionTimer = undefined
+          if (stopping || !sessionBound()) return
+          runtime.emit({ type: "log", data: { level: "info", message: "the session ended without a goodbye: stopping the team" } })
+          void daemon.stop()
+        }, opts.sessionGraceMs ?? 3000)
+        sessionTimer.unref?.()
+      }
+    },
+    onDetach: () => {
+      detached = true
+      if (sessionTimer) clearTimeout(sessionTimer)
+      sessionTimer = undefined
     },
   })
   if (!opts.ephemeral) {

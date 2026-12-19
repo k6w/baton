@@ -31,6 +31,7 @@ import { keyChar, MessageInput, setMessage } from "../ui/MessageInput.tsx"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
 import { type VimState, vimGlyph, vimKey } from "../vim.ts"
+import { foldWaits, hasLiveWait, liveWaitLast } from "../waits.ts"
 import { emptyPaneLines, tipAt } from "./Learn.tsx"
 
 /** What the draft's first characters make it (the prompt glyph and colour follow). */
@@ -216,7 +217,9 @@ export function Orchestrator(props: OrchestratorProps) {
   const thread = createMemo(() => {
     threadKey()
     const id = ui.run.orchestratorId
-    const items: FeedItem[] = id ? [...collapseEchoes(ui.run.feed(id).items), ...directMessages(ui.run)] : [...directMessages(ui.run)]
+    const items: FeedItem[] = id
+      ? [...foldWaits(collapseEchoes(ui.run.feed(id).items), ui.prefs.verbose === true, ui.run.agents.get(id)?.status === "busy"), ...directMessages(ui.run)]
+      : [...directMessages(ui.run)]
     items.push(...ui.shellRuns())
     for (const m of ui.run.bus.slice(-300)) {
       if (m.kind === "heartbeat" || m.kind === "progress") continue
@@ -224,7 +227,7 @@ export function Orchestrator(props: OrchestratorProps) {
       items.push({ kind: "bus", id: `b_${m.messageId}`, from: m.from, to: m.to, body: m.body, direction: "in", ts: m.ts })
     }
     items.sort((a, b) => a.ts - b.ts)
-    return items
+    return liveWaitLast(items)
   })
 
   /**
@@ -286,6 +289,9 @@ export function Orchestrator(props: OrchestratorProps) {
       maxOutputLines: 2,
       who: whoFn(ui),
       me: ui.me,
+      rawWaits: ui.prefs.verbose === true,
+      // the live wait row counts seconds; nothing else in the feed needs the clock
+      now: hasLiveWait(thread()) ? ui.now() : undefined,
     }
     // delivered messages are part of the thread; pending ones sit below it until the agent has them
     // bus lines and DMs show agent names: a rename or spawn must re-render them

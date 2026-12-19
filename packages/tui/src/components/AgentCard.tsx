@@ -14,6 +14,7 @@ import { Frame, innerSize } from "../ui/Frame.tsx"
 import { maskGen } from "../ui/mask.ts"
 import { toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
+import { foldWaits, hasLiveWait } from "../waits.ts"
 import { attentionGlyph } from "./Overlays.tsx"
 
 export function AgentCard(props: { agentId: string; width: number; height: number; focused: boolean; onSelect?: () => void; onZoom?: () => void }) {
@@ -51,7 +52,10 @@ export function AgentCard(props: { agentId: string; width: number; height: numbe
     if (!a || !l) return []
     const v = ver()
     const { width, height } = inner()
-    const key = `${v}|${width}|${height}|${ui.theme().name}|${ui.theme().background}|${ui.prefs.render_style}|${ui.prefs.show_thoughts}|${ui.prefs.verbose}|${ui.prefs.density}|${ui.prefs.icons}|${ui.config.ui.card_fields.join(",")}|${ui.config.ui.card_fields.includes("mem") ? (ui.memory()?.at ?? 0) : 0}|${syntax()}|${highlightVersion()}|${maskGen()}`
+    const folded = foldWaits(collapseEchoes(ui.run.feed(props.agentId).items.slice(-200)), ui.prefs.verbose === true, a.status === "busy")
+    // a live wait row counts seconds: the card redraws once a second only while it shows one
+    const clock = hasLiveWait(folded) ? Math.floor(ui.now() / 1000) : 0
+    const key = `${clock}|${v}|${width}|${height}|${ui.theme().name}|${ui.theme().background}|${ui.prefs.render_style}|${ui.prefs.show_thoughts}|${ui.prefs.verbose}|${ui.prefs.density}|${ui.prefs.icons}|${ui.config.ui.card_fields.join(",")}|${ui.config.ui.card_fields.includes("mem") ? (ui.memory()?.at ?? 0) : 0}|${syntax()}|${highlightVersion()}|${maskGen()}`
     if (key === cacheKey) return cached
     const feed = ui.run.feed(props.agentId).items
     const compact = ui.prefs.density === "compact"
@@ -75,8 +79,10 @@ export function AgentCard(props: { agentId: string; width: number; height: numbe
         who: whoFn(ui),
         me: ui.me,
         compact: true,
+        rawWaits: ui.prefs.verbose === true,
+        now: clock ? clock * 1000 : undefined,
       }
-      lines = feedRenderer.renderTail(collapseEchoes(feed.slice(-80)).slice(-60), ctx, key.slice(key.indexOf("|") + 1), bodyH)
+      lines = feedRenderer.renderTail(folded.slice(-60), ctx, key.slice(key.indexOf("|") + 1), bodyH)
     }
     cached = lines.slice(-bodyH)
     cacheKey = key

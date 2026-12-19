@@ -17,6 +17,7 @@ import { Frame, innerSize } from "../ui/Frame.tsx"
 import { maskText } from "../ui/mask.ts"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
+import { foldWaits, hasLiveWait } from "../waits.ts"
 import { findMatches, highlight, lineText } from "../zoom-text.ts"
 
 export function ZoomView(props: { agentId: string; width: number; height: number }) {
@@ -46,7 +47,7 @@ export function ZoomView(props: { agentId: string; width: number; height: number
   const [selected, setSelected] = createSignal<string | undefined>()
   const items = createMemo(() => {
     ver()
-    return collapseEchoes(ui.run.feed(props.agentId).items)
+    return foldWaits(collapseEchoes(ui.run.feed(props.agentId).items), verbose(), agent()?.status === "busy")
   })
   /** Tool calls the cursor can visit (the TodoWrite call is drawn as its todo list). */
   const tools = createMemo(() =>
@@ -74,6 +75,7 @@ export function ZoomView(props: { agentId: string; width: number; height: number
       markdown: ui.prefs.markdown,
       syntax: syntax(),
       verbose: verbose(),
+      now: hasLiveWait(items()) ? ui.now() : undefined,
       collapsible: true,
       expanded: open ? { has: () => true } : exp,
       verboseKey: ui.keymap.keysFor("view.verbose")[0] ?? "ctrl+o",
@@ -110,7 +112,8 @@ export function ZoomView(props: { agentId: string; width: number; height: number
   }
   const toggleTool = () => {
     const ids = tools()
-    const id = selected() ?? ids[ids.length - 1]
+    const sel = selected()
+    const id = sel && ids.includes(sel) ? sel : ids[ids.length - 1]
     if (!id) return
     setSelected(id)
     if (allOpen()) {

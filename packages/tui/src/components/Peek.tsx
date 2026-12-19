@@ -17,6 +17,7 @@ import { PasteStore } from "../paste.ts"
 import { MessageInput, setMessage } from "../ui/MessageInput.tsx"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
+import { foldWaits, hasLiveWait } from "../waits.ts"
 import { alwaysRuleLines, Modal } from "./Overlays.tsx"
 
 export function PeekOverlay(props: { agentId: string; onClose: () => void; onZoom: () => void; onDiff: () => void }) {
@@ -109,7 +110,8 @@ export function PeekOverlay(props: { agentId: string; onClose: () => void; onZoo
     const look = agentLook(ui, a)
     const width = W() - 4
     const height = feedH()
-    const feed = renderFeed(collapseEchoes(ui.run.feed(props.agentId).items.slice(-100)).slice(-80), {
+    const folded = foldWaits(collapseEchoes(ui.run.feed(props.agentId).items.slice(-200)), ui.prefs.verbose === true, a.status === "busy")
+    const feed = renderFeed(folded.slice(-80), {
       theme: ui.theme(),
       width,
       look: look.look,
@@ -119,6 +121,8 @@ export function PeekOverlay(props: { agentId: string; onClose: () => void; onZoo
       maxOutputLines: 6,
       who: whoFn(ui),
       me: ui.me,
+      rawWaits: ui.prefs.verbose === true,
+      now: hasLiveWait(folded) ? ui.now() : undefined,
     })
     // what I said that it hasn't read yet sits under its feed, marked, until it has
     const mine = pendingSends(ui.run).filter((v) => v.input.agentId === props.agentId)

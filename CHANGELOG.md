@@ -5,6 +5,9 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+- Fixed: the lead could ignore a message typed while it waited for workers. A `wait_for_results` or `read_inbox` call the lead's client had cancelled (Esc, a tool timeout) stayed alive in the daemon and took the user's next message into a reply nobody read. A cancelled call now ends at once and leaves the message for the live turn.
+- Waiting is one row: the repeated `Wait(results)` calls of a lead (or any agent) fold into a single live `Waiting for claude-2, claude-3 · 6m 12s` row, a wait that brought something reads `Results from claude-2`, and waits that returned nothing are not drawn. Verbose mode still shows every call. The lead no longer posts a status line after each empty wait.
+
 ## 0.6.1 — 2026-12-19
 
 - Fixed: no worker could get a worktree ("could not create a worktree … paths are ignored by one of your .gitignore files") in a project whose `.gitignore` lists Baton's runtime files, such as `.baton/run/` or `.baton/state.db*`, or the whole `.baton/` folder. The same refusal could stop a stray worktree's files from being saved during clean-up.

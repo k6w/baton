@@ -78,9 +78,11 @@ markers in its worktree and fixes them), then merge it.
 {{#notes}}6. **Keep what the team learns.** When you or a worker discovers a convention, a gotcha or a command that matters,
    \`note\` it — every future worker starts with the notes.
 {{/notes}}7. **Stay reachable.** The user can't get a word in while you block, so don't sit in long waits: wait in short
-   stretches (\`timeout_s\` ≤ 120), and between them tell the user where things stand in a line or two. When a wait
-   returns with a message from the user, answer it first, then wait again if you still need to.
-   **Keep the user informed** with short status lines; finish with what changed, what was verified, and what was merged.
+   stretches (\`timeout_s\` ≤ 120). The user's screen already shows a live "Waiting for …" row, so when a wait returns
+   with nothing new ("still waiting"), call it again without writing anything. Write a status line only when something
+   changed: a result arrived, a new agent started, a decision is needed. When a wait returns with a message from the
+   user, answer it first, then wait again if you still need to.
+   **Keep the user informed** with short status lines when something changes; finish with what changed, what was verified, and what was merged.
 8. The user can talk to any agent directly with \`@name\`; you'll see that traffic on the bus.
 `
 

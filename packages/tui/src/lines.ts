@@ -15,6 +15,7 @@ import { highlightCode, langFromPath } from "./highlight.ts"
 import { renderMarkdown } from "./markdown.ts"
 import { modelWithEffort } from "./models.ts"
 import { maskDeep, maskGen } from "./ui/mask.ts"
+import { WAIT_SERIES, waitRow } from "./waits.ts"
 import { pairChangedLines, type WordSpan, wordDiff } from "./word-diff.ts"
 
 export interface Seg {
@@ -61,6 +62,8 @@ export interface RenderCtx {
   expanded?: { has(id: string): boolean }
   /** Key shown in "(ctrl+o)" hints for the verbose toggle. */
   verboseKey?: string
+  /** Draw every wait call as the plain tool row (the feed was not folded: see waits.ts). */
+  rawWaits?: boolean
   /** For durations of items still streaming. */
   now?: number
 }
@@ -310,6 +313,9 @@ export function itemStamp(it: FeedItem): string {
   }
 }
 
+/** The live wait row shows a clock: its cache key changes once a second, the rest of the feed's doesn't. */
+const tick = (it: FeedItem, ctx: RenderCtx): string => (it.kind === "tool" && it.name === WAIT_SERIES ? `|${Math.floor((ctx.now ?? 0) / 1000)}` : "")
+
 /**
  * Renders a feed, reusing the lines of items that haven't changed since the last call (keyed by
  * item id, its stamp, the render context key and its marker), so a long transcript only
@@ -331,7 +337,7 @@ export class FeedRenderer {
       const m = mark?.(it)
       const expanded = it.kind === "tool" && ctx.expanded?.has(it.id) ? "x" : ""
       // a thought still streaming shows a live duration: never reuse it
-      const key = `${ctxKey}|${maskGen()}|${itemStamp(it)}|${m ? `${m.text}${m.fg}` : ""}|${expanded}|${it.kind === "message" && it.role === "thought" ? nextTs : ""}`
+      const key = `${ctxKey}|${maskGen()}|${itemStamp(it)}|${m ? `${m.text}${m.fg}` : ""}|${expanded}|${it.kind === "message" && it.role === "thought" ? nextTs : ""}${tick(it, ctx)}`
       let hit = this.cache.get(it.id)
       if (!hit || hit.key !== key) {
         const out: Line[] = []
@@ -356,7 +362,7 @@ export class FeedRenderer {
     for (let i = items.length - 1; i >= 0 && count < rows; i--) {
       const it = items[i] as FeedItem
       const nextTs = items[i + 1]?.ts
-      const key = `${ctxKey}|${maskGen()}|${itemStamp(it)}|${it.kind === "message" && it.role === "thought" ? nextTs : ""}`
+      const key = `${ctxKey}|${maskGen()}|${itemStamp(it)}|${it.kind === "message" && it.role === "thought" ? nextTs : ""}${tick(it, ctx)}`
       let hit = this.cache.get(it.id)
       if (!hit || hit.key !== key) {
         const out: Line[] = []
@@ -724,6 +730,23 @@ function renderTool(it: Extract<FeedItem, { kind: "tool" }>, ctx: RenderCtx, out
   const w = Math.max(8, ctx.width)
   const claude = ctx.look === "claude"
   const indent = it.parentId ? "  " : ""
+  // a folded wait: one compact row (verbose draws every call as it is)
+  const wait = ctx.verbose || ctx.rawWaits ? undefined : waitRow(it, ctx.now ?? Date.now())
+  if (wait) {
+    out.push(
+      clipLine(
+        {
+          segs: [
+            { text: `${indent}${claude ? "● " : "• "}`, fg: wait.done ? t.success : t.textMuted },
+            { text: wait.label, fg: t.toolName, bold: true },
+            { text: ` ${wait.detail}`, fg: t.toolArgs },
+          ],
+        },
+        w,
+      ),
+    )
+    return
+  }
   const baton = batonToolTitle(it)
   let name: string
   let args: string

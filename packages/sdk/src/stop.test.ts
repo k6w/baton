@@ -68,7 +68,8 @@ describe("stopDaemon", () => {
     const root = mkdtempSync(join(tmpdir(), "baton-stop-"))
     const run = projectPaths(root).run
     mkdirSync(run, { recursive: true })
-    const other = Bun.spawn(["sleep", "300"], { stdio: ["ignore", "ignore", "ignore"] }) // an unrelated program that reused the pid
+    // an unrelated program that reused the pid (bun itself: `sleep` is not on every Windows PATH)
+    const other = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "ignore", "ignore"] })
     cleanup.push(other.pid)
     writeFileSync(join(run, "daemon.lock"), `${other.pid}:stale`)
 

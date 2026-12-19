@@ -645,7 +645,8 @@ export async function probeMcpServer(spec: McpServerSpec, opts: { cwd?: string; 
     return { ok: false, error: msg.split("\n")[0], needsAuth: /\b401\b|unauthori[sz]ed|invalid_token|oauth/i.test(msg), ...unset }
   } finally {
     clearTimeout(timer)
-    void client.close().catch(() => {})
+    // wait for a stdio server to exit: one left running keeps its cwd (the project) busy on Windows
+    await client.close().catch(() => {})
   }
 }
 

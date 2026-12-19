@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { gitBranch, gitInfo } from "./project.ts"
 
 const git = (cwd: string, ...args: string[]) => {
@@ -92,9 +92,14 @@ describe("defaultUser", () => {
     mkdirSync(work)
     git(work, "init", "-q")
     writeFileSync(join(home, "work.inc"), "[user]\n\tname = Work Name\n")
-    writeFileSync(join(home, ".gitconfig"), `[user]\n\tname = Home Name\n[includeIf "gitdir:${realpathSync(work)}/"]\n\tpath = ${join(home, "work.inc")}\n`)
+    // forward slashes: git config reads a backslash as an escape (Windows paths); gitdir/i: Windows may differ in drive-letter case
+    const slashes = (p: string) => p.replaceAll("\\", "/")
+    writeFileSync(
+      join(home, ".gitconfig"),
+      `[user]\n\tname = Home Name\n[includeIf "gitdir/i:${slashes(realpathSync(work))}/"]\n\tpath = ${slashes(join(home, "work.inc"))}\n`,
+    )
     const gitBin = Bun.which("git") as string
-    expect(userIn(home, { PATH: gitBin.slice(0, gitBin.lastIndexOf("/")) }, work)).toBe("Work Name")
+    expect(userIn(home, { PATH: dirname(gitBin) }, work)).toBe("Work Name")
   })
 
   test("an inline comment isn't part of the name; GIT_CONFIG_GLOBAL replaces the global files", () => {

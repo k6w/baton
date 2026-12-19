@@ -58,7 +58,7 @@ afterEach(() => {
     if (saved[k] === undefined) delete process.env[k]
     else process.env[k] = saved[k]
   }
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
 })
 
 const userToml = (t: string) => writeFileSync(join(process.env.BATON_CONFIG_DIR as string, "config.toml"), t)
@@ -326,7 +326,8 @@ describe("trust", () => {
     expect(r.problems[0]).toContain("only your own config may use it")
     // nor can the project's own .baton/config.toml, trusted or not
     const marker2 = join(dir, "ran2")
-    projectToml(`[mcp.servers.proj]\ncommand = "node"\nenv = { X = "cmd:touch ${marker2}", Y = "keychain:x" }\n`)
+    // JSON string: a Windows temp path has backslashes, which a TOML basic string would read as escapes
+    projectToml(`[mcp.servers.proj]\ncommand = "node"\nenv = { X = ${JSON.stringify(`cmd:touch ${marker2}`)}, Y = "keychain:x" }\n`)
     trustEntries(root, cfg().untrusted)
     const projEntries = collectMcpServers(root, cfg().config, { home })
     expect(projEntries.find((e) => e.name === "proj")?.source).toBe("project")
@@ -369,7 +370,8 @@ describe("per-adapter mapping", () => {
     expect(o.mcpServers).toEqual({ baton: { type: "http", url: "http://127.0.0.1:1/mcp", headers: { Authorization: "Bearer bus" } } })
     const file = o.extraArgs?.["mcp-config"] as string
     expect(JSON.stringify(o.extraArgs)).not.toContain("ghp_secret")
-    expect(statSync(file).mode & 0o777).toBe(0o600)
+    // Windows has no POSIX modes (it reports 0o666); the file is private through its per-user folder there
+    if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600)
     expect(JSON.parse(readFileSync(file, "utf8")).mcpServers).toEqual({
       gh: { type: "stdio", command: "npx", args: ["-y", "gh-mcp"], env: { GITHUB_TOKEN: "ghp_secret" } },
       docs: { type: "http", url: "https://docs/mcp", headers: { Authorization: "Bearer doc" } },
@@ -526,9 +528,15 @@ describe("add / remove / enable / disable", () => {
     await probed
     expect(note).toContain("connected · 2 tools")
     // the next /mcp answers from that check at once; /mcp check waits for a new one
-    const again = await mcpCommand(root, cfg().config, [], { home, timeoutMs: 8000, onProbed: () => {} })
+    let againNoted = () => {}
+    const againProbed = new Promise<void>((res) => {
+      againNoted = res
+    })
+    const again = await mcpCommand(root, cfg().config, [], { home, timeoutMs: 8000, onProbed: () => againNoted() })
     expect(again).toContain("connected · 2 tools")
     expect(await mcpCommand(root, cfg().config, ["check"], { home, timeoutMs: 8000, onProbed: () => {} })).toContain("connected · 2 tools")
+    // let the background check it may have started finish: its server runs in the project folder, which Windows can't delete meanwhile
+    if (again.includes("checking each server")) await againProbed
   })
 
   test("--project writes the project config and counts as trusted (the user typed it)", async () => {

@@ -29,7 +29,7 @@ afterEach(async () => {
 async function setup(
   worker: Record<string, unknown>,
   policy = "yolo",
-  opt: { lead?: Record<string, unknown>; sub?: string; startTimeoutMs?: number; planApproval?: boolean; permissionDelayMs?: number } = {},
+  opt: { lead?: Record<string, unknown>; sub?: string; startTimeoutMs?: number; planApproval?: boolean; permissionDelayMs?: number; hangSubmit?: boolean } = {},
 ) {
   process.env.BATON_CONFIG_DIR = mkdtempSync(join(tmpdir(), "baton-cfg-"))
   process.env.BATON_STATE_DIR = mkdtempSync(join(tmpdir(), "baton-state-"))
@@ -55,7 +55,10 @@ async function setup(
     // the subfolder's opening "started" the daemon: whichever connection survives must remember it
     open: async (dir) => {
       opens.push(dir)
-      return { client: await BatonClient.open(socket, "acp"), started: dir !== root }
+      const client = await BatonClient.open(socket, "acp")
+      // a daemon that never answers the prompt (slow, wedged)
+      if (opt.hangSubmit) client.submit = () => new Promise(() => {})
+      return { client, started: dir !== root }
     },
     ...(opt.sub ? { defaultRoot: root } : {}),
     settleMs: 300,
@@ -264,6 +267,14 @@ test("a lead that cannot start fails the prompt with Baton's reason instead of l
   const started = Date.now()
   await expect(t.prompt("hello?")).rejects.toThrow()
   expect(Date.now() - started).toBeLessThan(5_000)
+})
+
+test("a daemon that never answers the prompt still ends it once nobody started working", async () => {
+  const t = await setup({}, "yolo", { startTimeoutMs: 300, hangSubmit: true })
+  const started = Date.now()
+  expect((await t.prompt("hello?")).stopReason).toBe("end_turn")
+  expect(Date.now() - started).toBeLessThan(5_000)
+  expect(text(t.updates, "agent_message_chunk")).toContain("did not start working")
 })
 
 test("the lead's proposed plan goes to the editor; approving it there approves it in Baton and the tasks become the plan", async () => {

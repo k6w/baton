@@ -441,12 +441,27 @@ export function isDaemonCommand(cmd: string): boolean {
   return /(?:^|\s)daemon(?:\s+--root(?:\s|=|$)|\s*$)/.test(cmd)
 }
 
-/** Does this pid run `… daemon --root …`? (POSIX: its command line; Windows has no cheap equivalent, the lock match must do) */
+/** Does this pid run `… daemon --root …`? Its command line from ps (POSIX) or Win32_Process (Windows); unknown counts as no. */
 function looksLikeDaemon(pid: number): boolean {
-  if (process.platform === "win32") return true
+  const cmd =
+    process.platform === "win32"
+      ? [
+          "powershell.exe",
+          "-NoLogo",
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `(Get-CimInstance Win32_Process -Filter 'ProcessId=${Math.trunc(pid)}').CommandLine`,
+        ]
+      : ["ps", "-p", String(pid), "-o", "command="]
   try {
-    const out = Bun.spawnSync(["ps", "-p", String(pid), "-o", "command="], { windowsHide: true, stdout: "pipe", stderr: "ignore" })
-    return isDaemonCommand(out.stdout.toString())
+    const out = Bun.spawnSync(cmd, { windowsHide: true, stdout: "pipe", stderr: "ignore" })
+    return isDaemonCommand(
+      out.stdout
+        .toString()
+        .replace(/[\r\n]+/g, " ")
+        .trim(),
+    )
   } catch {
     return false
   }

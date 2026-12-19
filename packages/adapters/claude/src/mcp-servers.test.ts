@@ -40,7 +40,8 @@ test("baseOptions: user servers go by file path (0600), never as JSON on the com
   expect(Object.keys(o.mcpServers ?? {})).toEqual(["baton"])
   const file = o.extraArgs?.["mcp-config"] as string
   expect(JSON.stringify(o.extraArgs)).not.toContain("tok_secret")
-  expect(statSync(file).mode & 0o777).toBe(0o600)
+  // Windows has no POSIX modes (it reports 0o666); the file is private through its per-user folder there
+  if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600)
   expect(JSON.parse(readFileSync(file, "utf8")).mcpServers.fs.env).toEqual({ TOKEN: "tok_secret" })
   removePrivateMcpFile("a")
   expect(existsSync(file)).toBe(false)

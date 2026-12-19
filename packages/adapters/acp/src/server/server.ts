@@ -233,20 +233,24 @@ export class BatonAcpServer {
       void this.update(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\n\n⚠ Baton's lead did not start working on this.\n" } })
       turn.finish("end_turn")
     }, this.startTimeoutMs)
-    try {
-      const r = await p.client.submit(text)
-      // a /command answered right away, or nothing to deliver to
-      if (r.output) await this.update(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: r.output } })
-      if (r.shell)
-        await this.update(s, {
-          sessionUpdate: "agent_message_chunk",
-          content: { type: "text", text: `\`\`\`\n$ ${r.shell.command}\n${r.shell.output}\n\`\`\`` },
-        })
-      if (!r.routedTo.length && !this.teamBusy(p)) turn.finish("end_turn")
-      else this.checkSettled(s)
-    } catch (e) {
-      turn.fail(e instanceof Error ? e : new Error(String(e)))
-    }
+    // not awaited: the turn may end (start timeout, cancel, the daemon going away) while the daemon is still answering
+    void (async () => {
+      try {
+        const r = await p.client.submit(text)
+        if (s.turn !== turn) return
+        // a /command answered right away, or nothing to deliver to
+        if (r.output) await this.update(s, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: r.output } })
+        if (r.shell)
+          await this.update(s, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: `\`\`\`\n$ ${r.shell.command}\n${r.shell.output}\n\`\`\`` },
+          })
+        if (!r.routedTo.length && !this.teamBusy(p)) turn.finish("end_turn")
+        else this.checkSettled(s)
+      } catch (e) {
+        turn.fail(e instanceof Error ? e : new Error(String(e)))
+      }
+    })()
     return { stopReason: await done }
   }
 

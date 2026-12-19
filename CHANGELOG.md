@@ -84,6 +84,9 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 **Fixes**
 - Fixed: object and list defaults in the config were shared between loaded configs, so one project's settings could leak into another.
 - Fixed: Enter in the `/settings` search skipped an option (it took two steps).
+- Fixed (Windows): stopping a daemon could kill an unrelated program that had reused its process id; Baton now checks what the process is first.
+- Fixed (Windows): your git name is read from `$HOME/.gitconfig` when `HOME` is set, as Git for Windows does.
+- Fixed: a prompt sent from an editor (`baton acp`) could hang when the daemon was slow to answer; it now ends on the start timeout or a cancel.
 
 **Behaviour changes**
 - `/quit` and closing the window now stop the agents (it used to leave them running).

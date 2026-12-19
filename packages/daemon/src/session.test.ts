@@ -12,6 +12,8 @@ import { type Daemon, type DaemonOptions, startDaemon } from "./daemon.ts"
 const roots: string[] = []
 const daemons: Daemon[] = []
 const clients: BatonClient[] = []
+/** Daemons whose control server has stopped listening. */
+const closedControls = new WeakSet<Daemon>()
 
 async function boot(opts: Partial<DaemonOptions> = {}): Promise<Daemon> {
   process.env.BATON_CONFIG_DIR = mkdtempSync(join(tmpdir(), "baton-cfg-"))
@@ -26,6 +28,11 @@ async function boot(opts: Partial<DaemonOptions> = {}): Promise<Daemon> {
     ...opts,
   })
   daemons.push(d)
+  const stopControl = d.control.stop.bind(d.control)
+  d.control.stop = (closing) => {
+    closedControls.add(d)
+    stopControl(closing)
+  }
   return d
 }
 const open = async (d: Daemon, name: string) => {
@@ -33,8 +40,11 @@ const open = async (d: Daemon, name: string) => {
   clients.push(c)
   return c
 }
-/** The control socket is removed when the daemon has stopped. */
-const stopped = (d: Daemon) => !existsSync(d.socketPath)
+/**
+ * The control socket is removed when the daemon has stopped. Windows listens on a named pipe
+ * instead (no file at socketPath), so there it is whether the control server was stopped.
+ */
+const stopped = (d: Daemon) => (process.platform === "win32" ? closedControls.has(d) : !existsSync(d.socketPath))
 const settle = (ms: number) => Bun.sleep(ms)
 async function until(pred: () => boolean, ms = 3000) {
   const end = Date.now() + ms

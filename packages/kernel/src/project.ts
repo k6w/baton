@@ -214,7 +214,8 @@ function userFromGit(): string {
  */
 function userFromConfigFiles(): string | undefined {
   if (process.env.GIT_CONFIG_PARAMETERS || process.env.GIT_CONFIG_COUNT) return undefined
-  const home = homedir()
+  // Git for Windows reads the global config from $HOME when it is set; os.homedir() is USERPROFILE there
+  const home = (process.platform === "win32" && process.env.HOME) || homedir()
   const files: string[] = []
   const gitDir = findGitDir(process.cwd())
   if (gitDir) {

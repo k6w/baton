@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BatonConfig } from "@batonsh/kernel"
@@ -553,9 +553,13 @@ describe("WorkspaceManager", () => {
     const ws = await wm.create("a1", "codex-1", "worktree")
     const nm = join(ws.path, "node_modules")
     expect(readFileSync(join(nm, "dep", "index.js"), "utf8")).toBe("x")
-    // Linux without reflinks (ext4, the CI runners) and no lockfile to install from: a link by design,
-    // never a silent full copy (see deps.ts)
-    if (process.platform === "linux" && lstatSync(nm).isSymbolicLink()) return
+    // Linux without reflinks (ext4, the CI runners) or Windows (no copy-on-write clone), and no lockfile
+    // to install from: a link to the project's folder by design (a junction on Windows), never a silent
+    // full copy (see deps.ts)
+    if (process.platform !== "darwin" && lstatSync(nm).isSymbolicLink()) {
+      expect(realpathSync(nm)).toBe(realpathSync(join(root, "node_modules")))
+      return
+    }
     expect(lstatSync(nm).isSymbolicLink()).toBe(false)
     // installing in the worker doesn't touch the user's checkout
     writeFileSync(join(nm, "dep", "added.js"), "y")

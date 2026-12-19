@@ -27,7 +27,7 @@ right after a chip removes it. A pasted image, or a pasted path to one, is saved
 
 Two prefixes change what a line does:
 
-- `!!command` runs a shell command in the project root and shows its output in the orchestrator pane.
+- `$ command` (dollar and a space — so `$ 5 each` is a shell command, not chat) and `!!command` run a shell command in the project root and shows its output in the orchestrator pane.
   It is killed after 2 minutes, logged, and only works from the terminal, never from the web view.
 - `#text` adds a team note (the same as `/notes add text`).
 

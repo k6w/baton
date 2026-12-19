@@ -756,7 +756,7 @@ export const TIPS: { text: string; key?: string }[] = [
   { text: "Rebind any key in Settings > Keys:", key: "settings.open" },
   { text: "/recipe implement-review runs a writer and a reviewer from different vendors." },
   { text: "/doctor checks your terminal, agents and logins." },
-  { text: "!!command runs a shell command here and shows its output inline." },
+  { text: "!!command (or `$ command`: dollar, then a space) runs a shell command here and shows its output inline; ctrl+c stops it." },
   { text: "Put your own script in the status bar with ui.status_command." },
 ]
 

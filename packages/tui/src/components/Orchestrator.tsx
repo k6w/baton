@@ -36,9 +36,12 @@ import { emptyPaneLines, tipAt } from "./Learn.tsx"
 /** What the draft's first characters make it (the prompt glyph and colour follow). */
 export type InputMode = "message" | "shell" | "note" | "interrupt"
 
+/** `$ command`: dollar + space (or a bare `$`) at the start runs a shell command, never goes to an agent. */
+export const isShellPass = (text: string): boolean => /^\$(\s|$)/.test(text.trimStart())
+
 export function inputMode(text: string): InputMode {
   const t = text.trimStart()
-  if (t.startsWith("!!")) return "shell"
+  if (t.startsWith("!!") || isShellPass(t)) return "shell"
   if (t.startsWith("!")) return "interrupt"
   if (t.startsWith("#")) return "note"
   return "message"
@@ -651,14 +654,14 @@ export function Orchestrator(props: OrchestratorProps) {
     if (vimOn()) setVim({ mode: "insert" })
     if (vimCommand(raw)) return
     let text = plain ? expanded : (noteCommand(expanded) ?? expanded)
-    if (plain || (!text.startsWith("/") && !text.startsWith("!"))) {
+    if (plain || (!text.startsWith("/") && !text.startsWith("!") && !isShellPass(text))) {
       const files = fileMentions(text, ui.run).filter((f) => existsSync(join(root(), f)))
       if (files.length) {
         if (cfg().mentionsExpand) text = expandMentions(text, root(), files)
         text = quoteLeadingFiles(text, files)
       }
     }
-    if (delivery && ui.client && (plain || (text[0] !== "/" && text[0] !== "!"))) {
+    if (delivery && ui.client && (plain || (text[0] !== "/" && text[0] !== "!" && !isShellPass(text)))) {
       void ui.client.submit(text, delivery, { plain }).then(
         (r) => {
           if (r.output) ui.toast(r.output)
@@ -768,8 +771,8 @@ export function Orchestrator(props: OrchestratorProps) {
     if (ui.replay) return "replay — read only · space play/pause · esc back"
     if (vimOn() && vim().mode === "normal") return "normal mode · i insert · esc esc clear"
     return orch()
-      ? "message the orchestrator · @agent @file · /command · !! shell · # note · shift+enter newline · alt+enter steer"
-      : "what should we build? · @agent · /spawn codex 3 · !! shell · # note"
+      ? "message the orchestrator · @agent @file · /command · $ shell · # note · shift+enter newline · alt+enter steer"
+      : "what should we build? · @agent · /spawn codex 3 · $ shell · # note"
   }
 
   const deliveryHint = () => {
@@ -911,6 +914,16 @@ export function Orchestrator(props: OrchestratorProps) {
           // what this conversation is about (run.title)
           ...(runTitle() && props.width > 40 ? [{ text: `  ${clip(runTitle(), Math.max(10, props.width - 44))}`, fg: ui.theme().textMuted }] : []),
           ...(props.selected ? [{ text: "  selected · z zoom · esc to type", fg: ui.theme().textMuted }] : []),
+          // vim mode: which mode the message box is in
+          ...(vimOn() && !props.slim
+            ? [
+                {
+                  text: `  ${vim().mode === "normal" ? "NORMAL" : "INSERT"}`,
+                  fg: vim().mode === "normal" ? ui.theme().accent : ui.theme().textMuted,
+                  bold: vim().mode === "normal",
+                },
+              ]
+            : []),
         ]}
         right={headerRight()}
         onMouseDown={props.onPaneClick}

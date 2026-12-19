@@ -12,6 +12,7 @@ import { addNote, FEATURES, type FeatureKey, isFeature, readNotes, setFeature } 
 import { resolveEffort, runCapture, shellCommand } from "@batonsh/protocol"
 import { askBtw, btwLimits, closeBtw, parseBtw } from "./btw.ts"
 import { forgetRawConfig } from "./extra-config.ts"
+import { inlineFileMentions, mentionedPaths } from "./file-mentions.ts"
 import { fetchIssue, issueTask, openPr, planPr } from "./github.ts"
 import { moveSession, projectWarning } from "./move.ts"
 import { isStartingNewChat, startNewChat } from "./newchat.ts"
@@ -21,6 +22,7 @@ import { remoteInputRefusal } from "./remote-allow.ts"
 import type { Runtime } from "./runtime.ts"
 import { type Clock, describeWhen, scheduleLines, schedulerFor, splitSchedule } from "./schedule.ts"
 import { formatSelftest, realEstimate, runSelftest, type SelftestOptions, type SelftestReport, selftestOverrides, selftestTargets } from "./selftest.ts"
+import { cancelShells, parseShellPass, shellPassRefusal, trackShell } from "./shell-pass.ts"
 import { cancelSkillAdd, confirmSkillAdd, previewSkillAdd, removeSkill, skillsGallery } from "./skills-gallery.ts"
 import { specFirstTask } from "./spec.ts"
 import { handBack } from "./takeover.ts"
@@ -54,10 +56,17 @@ const SHELL_MAX_OUTPUT = 64_000
  * `!!command`: the user runs a shell command in the project root. It goes through the policy like
  * any execute action — the user typed it, so it is allowed whatever the rules say — and is logged.
  */
-export async function runUserShell(rt: Runtime, command: string, opts: { who?: string; timeoutMs?: number } = {}): Promise<ShellRun> {
+export async function runUserShell(
+  rt: Runtime,
+  command: string,
+  opts: { who?: string; timeoutMs?: number; signal?: AbortSignal; prefix?: string } = {},
+): Promise<ShellRun> {
   const who = opts.who ?? "user"
   const decision = rt.policy.decide({ agentId: "user", agentName: who, adapter: "user", title: `Bash(${command})`, kind: "execute", detail: command })
-  rt.emit({ type: "log", data: { level: "info", message: `${who} ran !!${command} in ${rt.projectRoot} (policy: ${decision}; allowed: typed by the user)` } })
+  rt.emit({
+    type: "log",
+    data: { level: "info", message: `${who} ran ${opts.prefix ?? "!!"}${command} in ${rt.projectRoot} (policy: ${decision}; allowed: typed by the user)` },
+  })
   const started = Date.now()
   const timeoutMs = opts.timeoutMs ?? SHELL_TIMEOUT_MS
   // only a tail is ever held (`!!yes` must not fill the daemon's memory); the rest is drained and dropped
@@ -65,6 +74,7 @@ export async function runUserShell(rt: Runtime, command: string, opts: { who?: s
     cwd: rt.projectRoot,
     timeoutMs,
     maxBytes: SHELL_MAX_OUTPUT * 4,
+    signal: opts.signal,
   }).catch((e: unknown) => ({
     code: null as number | null,
     stdout: "",
@@ -77,8 +87,15 @@ export async function runUserShell(rt: Runtime, command: string, opts: { who?: s
     output = `… (${r.dropped ? `earlier output (${r.dropped} bytes) and ${cut}` : cut} characters cut)\n${output.slice(-SHELL_MAX_OUTPUT)}`
   }
   if (r.timedOut) output += `${output ? "\n" : ""}(timed out after ${Math.round(timeoutMs / 1000)}s — stopped)`
-  const run = { command, output, exitCode: r.timedOut ? null : r.code, timedOut: r.timedOut, durationMs: Date.now() - started }
-  rt.emit({ type: "log", data: { level: run.exitCode === 0 ? "info" : "warn", message: `!!${command} → ${r.timedOut ? "timed out" : `exit ${r.code}`}` } })
+  if (r.aborted) output += `${output ? "\n" : ""}(cancelled)`
+  const run = { command, output, exitCode: r.timedOut || r.aborted ? null : r.code, timedOut: r.timedOut, durationMs: Date.now() - started }
+  rt.emit({
+    type: "log",
+    data: {
+      level: run.exitCode === 0 ? "info" : "warn",
+      message: `${opts.prefix ?? "!!"}${command} → ${r.timedOut ? "timed out" : r.aborted ? "cancelled" : `exit ${r.code}`}`,
+    },
+  })
   return run
 }
 
@@ -144,21 +161,41 @@ export async function handleInput(
   if (!text) return { routedTo: [] }
   if (opts.plain) {
     const orch = await rt.ensureOrchestrator()
-    return { routedTo: [orch.info.name], inputIds: [await rt.userInput(orch.info.agentId, text, { who: opts.who, mode })] }
+    const attach = inlineFileMentions(text, rt.projectRoot, agentNames(rt))
+    return { routedTo: [orch.info.name], inputIds: [await rt.userInput(orch.info.agentId, text, { who: opts.who, mode, attach })] }
   }
 
   if (text.startsWith("/")) return await handleCommand(rt, text, opts)
+
+  const pass = parseShellPass(text)
+  if (pass !== undefined) {
+    if (!pass) throw new Error("usage: $ <command> — runs it in the project root (output is shown to you only)")
+    const refusal = shellPassRefusal(rt, opts)
+    if (refusal) throw new Error(refusal)
+    const job = trackShell(rt)
+    try {
+      return { routedTo: [], command: "shell", shell: await runUserShell(rt, pass, { who: opts.who, signal: job.signal, prefix: "$ " }) }
+    } finally {
+      job.done()
+    }
+  }
 
   if (text.startsWith("!!")) {
     const command = text.slice(2).trim()
     if (!command) throw new Error("usage: !!<command> — runs it in the project root")
     if (!opts.shell) throw new Error("!!commands only run from Baton in your terminal")
-    const shell = await runUserShell(rt, command, { who: opts.who })
-    return { routedTo: [], command: "shell", shell }
+    const job = trackShell(rt)
+    try {
+      return { routedTo: [], command: "shell", shell: await runUserShell(rt, command, { who: opts.who, signal: job.signal }) }
+    } finally {
+      job.done()
+    }
   }
 
   if (text.startsWith("!")) {
     const target = text.slice(1).trim() || "all"
+    // `!shell` (ctrl+c on a running `$` command) stops it — unless an agent is really named that
+    if (target === "shell" && !rt.findAgent("shell")) return { routedTo: [], command: `cancelled ${cancelShells(rt)} shell command(s)` }
     const targets = target === "all" ? [...rt.agents.values()].filter((a) => a.busy) : [rt.findAgent(target)].filter(Boolean)
     for (const t of targets) await rt.interrupt(t!.info.agentId)
     return { routedTo: targets.map((t) => t!.info.name), command: "interrupt" }
@@ -170,12 +207,16 @@ export async function handleInput(
   while (true) {
     const m = /^@([\w.:*-]+)[,\s]*/.exec(rest)
     if (!m) break
+    // `@README.md …` from a client that doesn't quote it: a file for the lead, not an agent address
+    const tok = /^@(\S+)/.exec(rest)?.[1] ?? ""
+    if (mentionedPaths(`@${tok}`, agentNames(rt)).length && !rt.resolveRecipients(m[1] as string).length) break
     mentions.push(m[1] as string)
     rest = rest.slice(m[0].length)
   }
   if (mentions.length) {
     if (!rest.trim()) throw new Error("message is empty")
     const targets = new Map<string, { agentId: string; name: string }>()
+    const attach = inlineFileMentions(rest, rt.projectRoot, agentNames(rt))
     for (const mention of mentions) {
       const recipients = rt.resolveRecipients(mention === "all" ? "*" : mention)
       if (recipients.length === 0) throw new Error(`no agent matches @${mention}`)
@@ -183,14 +224,17 @@ export async function handleInput(
     }
     // each agent gets it as the user's own input: pending until it reads it (input.* events)
     const inputIds: string[] = []
-    for (const t of targets.values()) inputIds.push(await rt.userInput(t.agentId, rest, { who: opts.who, mode }))
+    for (const t of targets.values()) inputIds.push(await rt.userInput(t.agentId, rest, { who: opts.who, mode, attach }))
     return { routedTo: [...targets.values()].map((t) => t.name), inputIds }
   }
 
   const orch = await rt.ensureOrchestrator()
-  const inputId = await rt.userInput(orch.info.agentId, text, { who: opts.who, mode })
+  const attach = inlineFileMentions(text, rt.projectRoot, agentNames(rt))
+  const inputId = await rt.userInput(orch.info.agentId, text, { who: opts.who, mode, attach })
   return { routedTo: [orch.info.name], inputIds: [inputId] }
 }
+
+const agentNames = (rt: Runtime) => [...rt.agents.values()].map((a) => a.info.name)
 
 const selftests = new WeakMap<Runtime, Promise<SelftestReport | undefined>>()
 

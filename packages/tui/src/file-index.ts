@@ -7,7 +7,7 @@ import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, join, relative } from "node:path"
 import { type FuzzyMatch, fuzzyFilter } from "./fuzzy.ts"
 
-export const MAX_FILES = 20000
+export const MAX_FILES = 100_000
 export const REFRESH_MS = 10_000
 
 export interface FileEntry {

@@ -112,7 +112,7 @@ Taking the wheel: the worker's own CLI (`claude --resume`, `codex resume`, `open
 In a replay: `f` forks the team at that moment (`/fork <event#> [agents…]` from the live run).
 "While you were away": coming back to the terminal (or out of focus mode) after `ui.digest_after_s` (300 s; 0 = never) shows what happened, and number keys jump to it.
 In History: `/` search (task, run name, agent, date), `n` name a run, `P` pin it to the top, Enter resume, `p` replay, `e`/`h`/`E` export.
-In the input: `!name` / `!all` interrupts; `!!command` runs a shell command in the project root and shows its output in the orchestrator pane (killed after 2 minutes, logged; only from the terminal, never the web view). Tab completes `@names`, `/commands` and their arguments; ↑/↓ moves through history.
+In the input: `!name` / `!all` interrupts; `!!command` or `$ command` (dollar + space; ctrl+c stops it) runs a shell command in the project root and shows its output in the orchestrator pane (killed after 2 minutes, logged; only from the terminal, never the web view). Tab completes `@names`, `/commands` and their arguments; ↑/↓ moves through history.
 Mouse: click a card to focus it, double-click to zoom.
 
 **Hint bar.** The bar above the status line shows the keys that matter right now, and changes with what

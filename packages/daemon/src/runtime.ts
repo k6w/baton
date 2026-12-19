@@ -60,6 +60,7 @@ import { Checkpoints } from "./checkpoints.ts"
 import { CheckQueue, type CheckResult, type CheckState, inconclusive } from "./checks.ts"
 import { Collaboration } from "./collab.ts"
 import { extraBool } from "./extra-config.ts"
+import { inlineFileMentions } from "./file-mentions.ts"
 import { watchForecast } from "./forecast-watch.ts"
 import { clipWithPointer, readStoredMessage, readStoredResult, resultIds, saveMessage, saveResult } from "./full-text.ts"
 import { checkEvidence, claimsPassed, doneMeansBlock, needsEvidence } from "./gates.ts"
@@ -298,6 +299,8 @@ export interface UserInput {
   text: string
   mode: "steer" | "queue"
   author?: string
+  /** Appended to what the agent receives (inlined @file mentions), not to what the user sees. */
+  attach?: string
   /** Given to the adapter (a steer, or a prompt in flight): no longer cancellable. */
   handed: boolean
   /** A steer the agent has passed a step boundary since (all tools done): it reads it with its next step. */
@@ -1895,7 +1898,7 @@ export class Runtime {
    * when the adapter can, else held until the turn ends (cancellable and editable until then).
    * Every step is an `input.*` event, so any client can show what is still pending.
    */
-  async userInput(agentId: string, text: string, opts: { who?: string; mode?: "steer" | "queue" } = {}): Promise<string> {
+  async userInput(agentId: string, text: string, opts: { who?: string; mode?: "steer" | "queue"; attach?: string } = {}): Promise<string> {
     const rt = this.agents.get(agentId)
     if (!rt || !this.reachable(rt) || rt.closing) throw new Error(`agent ${agentId} is not running`)
     // a sleeping agent is idle: its input goes in as a prompt (which wakes it)
@@ -1906,7 +1909,14 @@ export class Runtime {
     const mode: UserInput["mode"] = waiting ? "steer" : opts.mode === "queue" || !canSteer ? "queue" : "steer"
     // the run is named after the first thing asked of it
     if (!this.state.title) this.setTitle(titleFromTask(text), "auto")
-    const input: UserInput = { inputId: newId("in"), text, mode, handed: false, ...(opts.who ? { author: opts.who } : {}) }
+    const input: UserInput = {
+      inputId: newId("in"),
+      text,
+      mode,
+      handed: false,
+      ...(opts.who ? { author: opts.who } : {}),
+      ...(opts.attach ? { attach: opts.attach } : {}),
+    }
     rt.inputs.push(input)
     this.emit({ type: "input.pending", data: { inputId: input.inputId, text, mode, ...(opts.who ? { author: opts.who } : {}) } }, agentId)
     if (waiting) for (const w of [...rt.waiters]) w()
@@ -1919,7 +1929,7 @@ export class Runtime {
   private async handSteer(rt: AgentRuntime, input: UserInput) {
     input.handed = true
     try {
-      await this.promptAgent(rt.info.agentId, input.text, { from: "user", delivery: "steer" })
+      await this.promptAgent(rt.info.agentId, input.text + (input.attach ?? ""), { from: "user", delivery: "steer" })
     } catch {
       if (!rt.inputs.includes(input)) return
       input.handed = false
@@ -1940,7 +1950,7 @@ export class Runtime {
     const held = rt.inputs.filter((i) => !i.handed)
     if (rt.held || !held.length || rt.busy || rt.finishing || rt.closing || !this.reachable(rt) || rt.waiters.size > 0) return false
     for (const i of held) i.handed = true
-    void this.promptAgent(rt.info.agentId, held.map((i) => i.text).join("\n\n"), { from: "user" }).then(
+    void this.promptAgent(rt.info.agentId, held.map((i) => i.text + (i.attach ?? "")).join("\n\n"), { from: "user" }).then(
       () => {
         for (const i of held) this.inputDelivered(rt, i, "prompt")
       },
@@ -1988,7 +1998,7 @@ export class Runtime {
     if (!rt) return { messages: [], following: 0 }
     const held = rt.inputs.filter((i) => !i.handed)
     for (const i of held) this.inputDelivered(rt, i, "wait")
-    return { messages: held.map((i) => ({ text: i.text, ...(i.author ? { author: i.author } : {}) })), following: rt.inputs.length }
+    return { messages: held.map((i) => ({ text: i.text + (i.attach ?? ""), ...(i.author ? { author: i.author } : {}) })), following: rt.inputs.length }
   }
 
   /** Withdraw a message the agent has not received yet (only while the daemon still holds it). */
@@ -2004,6 +2014,12 @@ export class Runtime {
     if (!t) throw new Error("message is empty")
     const { rt, input } = this.heldInput(inputId)
     input.text = t
+    input.attach =
+      inlineFileMentions(
+        t,
+        this.projectRoot,
+        [...this.agents.values()].map((a) => a.info.name),
+      ) || undefined
     this.emit({ type: "input.updated", data: { inputId, text: t } }, rt.info.agentId)
   }
 

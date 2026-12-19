@@ -36,7 +36,7 @@ import { HistoryOverlay } from "./components/History.tsx"
 import { LayoutPicker } from "./components/LayoutPicker.tsx"
 import { DoctorOverlay, GuideOverlay, InitOverlay, RecipesOverlay, WelcomeOverlay } from "./components/Learn.tsx"
 import { exportThemeFile, StylePicker, ThemePicker } from "./components/Looks.tsx"
-import { Orchestrator } from "./components/Orchestrator.tsx"
+import { isShellPass, Orchestrator } from "./components/Orchestrator.tsx"
 import { CommandPalette, HelpOverlay, Inbox, type PaletteItem, Toasts, TodosOverlay } from "./components/Overlays.tsx"
 import { PeekOverlay } from "./components/Peek.tsx"
 import { parseShareArgs, RemoteOverlay } from "./components/Remote.tsx"
@@ -999,9 +999,19 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
 
   /** `!!command`: runs in the project root; shown in the orchestrator pane while it runs and after. */
   const runShell = (text: string) => {
-    const command = text.trim().slice(2).trim()
+    const t = text.trim()
+    const command = (t.startsWith("!!") ? t.slice(2) : t.slice(1)).trim()
     const id = `sh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
-    const item: FeedItem = { kind: "tool", id, toolKind: "execute", name: "shell", title: `! ${command}`, status: "in_progress", diffs: [], ts: Date.now() }
+    const item: FeedItem = {
+      kind: "tool",
+      id,
+      toolKind: "execute",
+      name: "shell",
+      title: `${t.startsWith("$") ? "$" : "!"} ${command}`,
+      status: "in_progress",
+      diffs: [],
+      ts: Date.now(),
+    }
     const update = (patch: Partial<Extract<FeedItem, { kind: "tool" }>>) =>
       ui.setShellRuns((list) => list.map((x) => (x.id === id && x.kind === "tool" ? { ...x, ...patch } : x)))
     if (command) ui.setShellRuns((list) => [...list.slice(-49), item])
@@ -1021,7 +1031,7 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
     const lead = text.trimStart()
     ui.noteUse(opts.plain ? "input.submit" : lead.startsWith("/") ? "input.slash" : lead.startsWith("@") ? "input.mention" : "input.submit")
     if (!opts.plain && localCommand(text)) return
-    if (!opts.plain && text.trim().startsWith("!!")) return runShell(text)
+    if (!opts.plain && (text.trim().startsWith("!!") || isShellPass(text))) return runShell(text)
     // a message shows up through the daemon's input.pending / input.delivered events (pending until the agent has it)
     void call(ui.client?.submit(text, undefined, opts), (r) => {
       if (r.output) ui.toast(r.output)
@@ -1038,6 +1048,13 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         debugKeys,
         `${Date.now()} key=${key.name} seq=${JSON.stringify(key.sequence)} overlay=${ui.overlay()} focus=${ui.focus().kind} zoom=${ui.zoomed()}\n`,
       )
+    // ctrl+c while a `$` / `!!` command runs stops it (and nothing else)
+    if (key.ctrl && key.name === "c" && !key.meta && !key.shift && ui.shellRuns().some((x) => x.kind === "tool" && x.status === "in_progress")) {
+      key.preventDefault?.()
+      void ui.client?.submit("!shell").catch(() => {})
+      ui.toast("stopping the shell command…")
+      return
+    }
     // ctrl+c again right after "press ctrl+c again to quit": quit and stop everything. Only after that
     // warning: a ctrl+c that closed an overlay, cleared the input or left a text box doesn't arm it.
     if (key.ctrl && key.name === "c" && !key.meta && !key.shift) {

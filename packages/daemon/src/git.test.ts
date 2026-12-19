@@ -23,6 +23,44 @@ async function seeds(cwd: string): Promise<boolean> {
   }
 }
 
+test("snapshotTree works when .gitignore lists Baton's runtime files (git rejects excludes for ignored paths)", async () => {
+  const d = mkdtempSync(join(tmpdir(), "baton-snap-"))
+  try {
+    await git(d, ["init", "-q", "-b", "main"])
+    await git(d, ["config", "core.autocrlf", "false"])
+    writeFileSync(join(d, ".gitignore"), ".baton/run/\n.baton/state.db*\n")
+    writeFileSync(join(d, "a.txt"), "a\n")
+    await git(d, ["add", "-A"])
+    await git(d, ["commit", "-q", "-m", "init"])
+    mkdirSync(join(d, ".baton", "run"), { recursive: true })
+    mkdirSync(join(d, ".baton", "full"), { recursive: true })
+    writeFileSync(join(d, ".baton", "run", "daemon.log"), "x\n")
+    writeFileSync(join(d, ".baton", "state.db"), "x\n")
+    writeFileSync(join(d, ".baton", "notes.md"), "note\n") // runtime, not ignored: still left out
+    writeFileSync(join(d, ".baton", "full", "r.txt"), "x\n")
+    writeFileSync(join(d, ".baton", "config.toml"), "# user file\n")
+    const tree = await same(d)
+    const files = (await git(d, ["ls-tree", "-r", "--name-only", tree])).stdout.trim().split("\n")
+    expect(files.sort()).toEqual([".baton/config.toml", ".gitignore", "a.txt"])
+    // the whole folder ignored: nothing of it is added, and the add still succeeds
+    writeFileSync(join(d, ".gitignore"), ".baton/\n")
+    const all = (await git(d, ["ls-tree", "-r", "--name-only", await same(d)])).stdout.trim().split("\n")
+    expect(all.sort()).toEqual([".gitignore", "a.txt"])
+    // a runtime file that is committed AND ignored: its exclude is refused too; the entry stays as HEAD has it
+    writeFileSync(join(d, ".gitignore"), "")
+    await git(d, ["add", "-f", ".gitignore", ".baton/notes.md", ".baton/run/daemon.log"])
+    await git(d, ["commit", "-q", "-m", "runtime files committed"])
+    writeFileSync(join(d, ".gitignore"), ".baton/\n")
+    writeFileSync(join(d, ".baton", "notes.md"), "changed\n")
+    writeFileSync(join(d, ".baton", "run", "daemon.log"), "changed\n")
+    const kept = await same(d)
+    expect((await git(d, ["show", `${kept}:.baton/notes.md`])).stdout).toBe("note\n")
+    expect((await git(d, ["show", `${kept}:.baton/run/daemon.log`])).stdout).toBe("x\n")
+  } finally {
+    rmSync(d, { recursive: true, force: true })
+  }
+})
+
 describe("snapshotTree seeded from the repository's index", () => {
   test("gives the same tree as a plain read-tree snapshot", async () => {
     const d = mkdtempSync(join(tmpdir(), "baton-snap-"))

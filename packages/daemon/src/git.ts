@@ -188,7 +188,30 @@ export function isBatonRuntime(path: string): boolean {
   return RUNTIME_RE.test(path.replace(/\\/g, "/"))
 }
 
-const CACHE_PATHSPECS = [...CACHE_DIRS.map((d) => `:(exclude,glob)**/${d}/**`), ":(exclude,glob)**/.DS_Store", ...RUNTIME_EXCLUDES]
+const CACHE_EXCLUDES = [...CACHE_DIRS.map((d) => `:(exclude,glob)**/${d}/**`), ":(exclude,glob)**/.DS_Store"]
+const CACHE_PATHSPECS = [...CACHE_EXCLUDES, ...RUNTIME_EXCLUDES]
+
+/**
+ * RUNTIME_EXCLUDES that `git add` accepts in `cwd`. git refuses an exclude pathspec ("paths are
+ * ignored by one of your .gitignore files", exit 1) when the part of it before any wildcard exists
+ * and is ignored (itself or a folder above it) — and a project's .gitignore usually lists
+ * .baton/run/ and .baton/state.db*. Those are left out: an ignored path is not added anyway, unless
+ * it is tracked (snapshotTree puts such entries back).
+ */
+export async function runtimeExcludes(cwd: string, env?: Record<string, string>): Promise<string[]> {
+  const fixed = (p: string) => `.baton/${p.replace(/[*/]+$/, "")}`
+  if (!existsSync(join(cwd, ".baton"))) return RUNTIME_EXCLUDES
+  const present = BATON_RUNTIME.filter((p) => existsSync(join(cwd, fixed(p))))
+  // --no-index: a tracked path counts too (git add refuses its exclude all the same)
+  const paths = [".baton/", ...present.map((p) => (p.endsWith("/") ? `${fixed(p)}/` : fixed(p)))]
+  const r = await git(cwd, ["check-ignore", "--no-index", "-z", "--stdin"], { input: `${paths.join("\0")}\0`, allowFail: true, ...(env ? { env } : {}) })
+  if (r.code !== 0) return RUNTIME_EXCLUDES // 1: none ignored
+  const ignored = new Set(r.stdout.split("\0").filter(Boolean))
+  if (ignored.has(".baton/")) return [] // the whole folder: every exclude under it is refused, present or not
+  return BATON_RUNTIME.filter((p) => !ignored.has(p.endsWith("/") ? `${fixed(p)}/` : fixed(p))).map(
+    (p) => `:(exclude,glob).baton/${p.endsWith("/") ? `${p}**` : p}`,
+  )
+}
 
 /**
  * `seed` (default on) takes the fast path: start from the repository index's stat data, so only
@@ -213,7 +236,10 @@ export async function snapshotTree(cwd: string, exclude: string[] = [], opts: { 
     const needed = await notIgnored(cwd, exclude)
     const nested = (await untrackedRepos(cwd, env)).map((p) => `:(exclude,literal)${p}`)
     // reads (hashes) every changed file: a big tree may legitimately take longer than one git call usually does
-    await git(cwd, ["add", "-A", "--", ".", ...needed.map((e) => `:(exclude)${e}`), ...nested, ...CACHE_PATHSPECS], { env, timeoutMs: 600_000 })
+    const runtime = await runtimeExcludes(cwd, env)
+    await git(cwd, ["add", "-A", "--", ".", ...needed.map((e) => `:(exclude)${e}`), ...nested, ...CACHE_EXCLUDES, ...runtime], { env, timeoutMs: 600_000 })
+    // an exclude git would not take: a tracked runtime file under it was added, so put HEAD's entry back
+    if (head && runtime.length < RUNTIME_EXCLUDES.length) await git(cwd, ["reset", "-q", head, "--", ...RUNTIME_PATHSPECS], { env })
     if (opts.keep && opts.keep !== head && (await runtimeEntries(cwd, opts.keep)) !== (head ? await runtimeEntries(cwd, head) : "")) {
       // the base's runtime files, not HEAD's (removed where the base has none)
       await git(cwd, ["reset", "-q", opts.keep, "--", ...RUNTIME_PATHSPECS], { env })

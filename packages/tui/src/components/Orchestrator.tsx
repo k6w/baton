@@ -664,7 +664,7 @@ export function Orchestrator(props: OrchestratorProps) {
     if (delivery && ui.client && (plain || (text[0] !== "/" && text[0] !== "!" && !isShellPass(text)))) {
       void ui.client.submit(text, delivery, { plain }).then(
         (r) => {
-          if (r.output) ui.toast(r.output)
+          if (r.output) ui.report(text.trim(), r.output)
         },
         (e: unknown) => ui.toast(e instanceof Error ? e.message : String(e), "error"),
       )

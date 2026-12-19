@@ -794,7 +794,7 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         // only `edit` needs the terminal; the rest is the daemon's
         if (!/^(edit|open)$/i.test(arg)) return false
         void editMemory(ui.run.projectRoot || process.cwd(), { renderer, editor: { configured: composerConfig(ui.config.ui).editor || undefined } })
-          .then((m) => ui.toast(m))
+          .then((m) => ui.report("/memory edit", m))
           .catch((e: unknown) => ui.toast(e instanceof Error ? e.message : String(e), "warn"))
         break
       }
@@ -802,7 +802,7 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         const client = ui.client
         if (!arg || !client) return false // the list (or no daemon connection): the daemon answers
         void loginInApp(client, arg.split(/\s+/)[0] as string, { renderer })
-          .then((r) => ui.toast(r.message, r.level))
+          .then((r) => ui.report(`/login ${arg}`, r.message, r.level))
           .catch((e: unknown) => ui.toast(e instanceof Error ? e.message : String(e), "error"))
         break
       }
@@ -845,12 +845,12 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         break
       case "clean": {
         const dryRun = /^(dry|--dry-run|-n)$/.test(arg)
-        void call(ui.client?.call("storage.clean", { dryRun }), (r) => ui.toast(r.summary))
+        void call(ui.client?.call("storage.clean", { dryRun }), (r) => ui.report(`/clean${arg ? ` ${arg}` : ""}`, r.summary))
         break
       }
       case "budget": {
         if (!arg) {
-          ui.toast(formatBudget(budgetView(ui.run.budgetUsd ?? ui.config.budget.run_usd, ui.run.totals.costUsd)))
+          ui.report("/budget", formatBudget(budgetView(ui.run.budgetUsd ?? ui.config.budget.run_usd, ui.run.totals.costUsd)))
           break
         }
         const usd = Number(arg.replace(/^\$/, ""))
@@ -1060,9 +1060,18 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
     if (!opts.plain && localCommand(text)) return
     if (!opts.plain && (text.trim().startsWith("!!") || isShellPass(text))) return runShell(text)
     // a message shows up through the daemon's input.pending / input.delivered events (pending until the agent has it)
-    void call(ui.client?.submit(text, undefined, opts), (r) => {
-      if (r.output) ui.toast(r.output)
-    })
+    const shown = text.trim()
+    const isCommand = !opts.plain && shown.startsWith("/")
+    ui.client?.submit(text, undefined, opts).then(
+      (r) => {
+        if (r.output) ui.report(shown, r.output)
+      },
+      (e: unknown) => {
+        const msg = e instanceof Error ? e.message : String(e)
+        if (isCommand) ui.report(shown, msg, "error")
+        else ui.toast(msg, "error")
+      },
+    )
   }
 
   // ───────────────────────────── keyboard ─────────────────────────────

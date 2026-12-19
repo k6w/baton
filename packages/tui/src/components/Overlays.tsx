@@ -343,8 +343,9 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     if (p.plan) return ui.toast(PLAN_KEYS, "warn")
     if (!guardApprove(lastChange, Date.now())) return ui.toast("the list just changed — check the selection and press again", "warn")
     try {
-      const r = await ui.client.submit(`/permissions allow ${requestId} --project`)
-      if (r.output) ui.toast(r.output)
+      const command = `/permissions allow ${requestId} --project`
+      const r = await ui.client.submit(command)
+      if (r.output) ui.report(command, r.output)
     } catch (e) {
       ui.toast(e instanceof Error ? e.message : String(e), "error")
     }
@@ -1022,50 +1023,25 @@ export function HelpOverlay(props: { onClose: () => void }) {
   )
 }
 
+/**
+ * Short notifications, top right of the screen so the input box and status bar stay clear: one row
+ * each (longer text wraps at 72 columns), a coloured glyph for the level, the text in the normal
+ * colour. Command output never comes here (it goes to the feed: ui.report).
+ */
 export function Toasts(props: { width: number }) {
   const ui = useUi()
   return (
     <Show when={ui.toasts().length > 0}>
-      <box position="absolute" right={1} bottom={1} zIndex={90} flexDirection="column" width={Math.min(60, props.width - 2)}>
+      <box position="absolute" right={1} top={1} zIndex={90} flexDirection="column" alignItems="flex-end">
         <For each={ui.toasts()}>
           {(t) => {
             const th = ui.theme()
+            const ascii = ui.prefs.icons === "ascii"
             const color = t.level === "error" ? th.error : t.level === "warn" ? th.attention : th.focus
-            const icon =
-              ui.prefs.icons === "ascii"
-                ? t.level === "error"
-                  ? "x"
-                  : t.level === "warn"
-                    ? "!"
-                    : "i"
-                : t.level === "error"
-                  ? "✗"
-                  : t.level === "warn"
-                    ? "!"
-                    : "●"
-            const stripe = ui.prefs.icons === "ascii" ? "|" : "▎"
+            const icon = t.level === "error" ? (ascii ? "x" : "✗") : t.level === "warn" ? (ascii ? "!" : "▲") : ascii ? "-" : "●"
+            const w = Math.min(72, Math.max(10, props.width - 4), Bun.stringWidth(t.text) + 5)
             return (
-              <box
-                border={["left"]}
-                borderColor={color}
-                customBorderChars={{
-                  topLeft: stripe,
-                  topRight: " ",
-                  bottomLeft: stripe,
-                  bottomRight: " ",
-                  horizontal: " ",
-                  vertical: stripe,
-                  topT: stripe,
-                  bottomT: stripe,
-                  leftT: stripe,
-                  rightT: " ",
-                  cross: " ",
-                }}
-                backgroundColor={th.backgroundOverlay}
-                paddingLeft={1}
-                paddingRight={1}
-                marginTop={1}
-              >
+              <box backgroundColor={th.backgroundOverlay} paddingLeft={1} paddingRight={1} width={w}>
                 <Txt wrapMode="word" value={segs({ text: `${icon} `, fg: color, bold: true }, { text: t.text, fg: th.text })} />
               </box>
             )

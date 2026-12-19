@@ -10,6 +10,7 @@ import type { FeedItem } from "@batonsh/kernel"
 import { formatClock, formatDuration, formatTokens } from "@batonsh/kernel"
 import type { AgentView } from "@batonsh/protocol"
 import { mix, type ResolvedTheme } from "@batonsh/themes"
+import { type CommandItem, isCommandItem, renderCommandBlock } from "./command-result.ts"
 import { highlightCode, langFromPath } from "./highlight.ts"
 import { renderMarkdown } from "./markdown.ts"
 import { modelWithEffort } from "./models.ts"
@@ -550,6 +551,10 @@ export function renderItem(item: FeedItem, ctx: RenderCtx, out: Line[], nextTs?:
       return
     }
     case "error":
+      if (isCommandItem(it)) {
+        renderCommandBlock(it as CommandItem, ctx, out)
+        return
+      }
       for (const l of wrap(it.text, w - 2).slice(0, 4))
         out.push({
           segs: [
@@ -562,6 +567,10 @@ export function renderItem(item: FeedItem, ctx: RenderCtx, out: Line[], nextTs?:
       renderTodo(it, ctx, out)
       return
     case "note":
+      if (isCommandItem(it)) {
+        renderCommandBlock(it as CommandItem, ctx, out)
+        return
+      }
       out.push({
         segs: [
           { text: "· ", fg: t.textMuted },

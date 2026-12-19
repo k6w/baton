@@ -21,6 +21,7 @@ import type { BatonClient } from "@batonsh/sdk"
 import { DEFAULT_VERBS, type ResolvedTheme, SPINNERS, STYLES, type StylePrefs } from "@batonsh/themes"
 import { type Accessor, createSignal, type Setter } from "solid-js"
 import { createStore, type SetStoreFunction } from "solid-js/store"
+import { commandItem, fitsToast, TOAST_MAX } from "./command-result.ts"
 import { Keymap } from "./keymap.ts"
 import { loadOnboarding, saveOnboarding } from "./onboarding.ts"
 import type { Replay } from "./replay.ts"
@@ -313,6 +314,8 @@ export interface UiState {
   setPage: Setter<number>
   toasts: Accessor<Toast[]>
   toast: (text: string, level?: Toast["level"]) => void
+  /** A command's reply: a one-line confirmation toasts; longer output and errors become a block in the lead's feed. */
+  report: (command: string, text: string, level?: Toast["level"]) => void
   /** `!!command` runs from this terminal, shown inline in the orchestrator pane (tool items, oldest first). */
   shellRuns: Accessor<FeedItem[]>
   setShellRuns: Setter<FeedItem[]>
@@ -558,6 +561,24 @@ export function createUiState(opts: {
     toastTimers.add(timer)
   }
 
+  const report = (command: string, text: string, level: Toast["level"] = "info") => {
+    if (level !== "error" && fitsToast(text)) return toast(text.trim(), level)
+    if (!text.trim()) return
+    setShellRuns((list) => [...list.slice(-49), commandItem(command, text, level === "error")])
+    // the lead's feed is hidden (an agent zoomed, a panel open): say where the answer went
+    if (zoomed() || overlay()) {
+      const first = text.trim().split("\n")[0] ?? ""
+      toast(
+        level === "error"
+          ? first.length > TOAST_MAX
+            ? `${first.slice(0, TOAST_MAX - 1)}…`
+            : first
+          : `${command.trim().split(/\s+/)[0]}: the answer is in the lead's conversation`,
+        level,
+      )
+    }
+  }
+
   return {
     client: opts.client,
     run: opts.run,
@@ -615,6 +636,7 @@ export function createUiState(opts: {
     setComposerAction: (fn) => setComposerActionSig(() => fn),
     toasts,
     toast,
+    report,
     shellRuns,
     setShellRuns,
     wrongProject,

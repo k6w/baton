@@ -74,6 +74,7 @@ import { AdapterRegistry } from "./registry.ts"
 import { readReport, reportLines, type StoredReport } from "./reports.ts"
 import { ResourceMonitor } from "./resources.ts"
 import { ReviewLoops } from "./review-loop.ts"
+import { rewindBeforeTurn } from "./rewind.ts"
 import { houseRulesBlock, type Rules, rulesActive, staticRulesActive, staticViolations, withProtected } from "./rules.ts"
 import { ScreenManager } from "./screen/manager.ts"
 import { SPEC_FIRST_BLOCK, SpecFlow, specWorkerBlock } from "./spec.ts"
@@ -1436,6 +1437,7 @@ export class Runtime {
     const session = rt.session
     rt.prompting = (rt.prompting ?? 0) + 1
     try {
+      await rewindBeforeTurn(this, rt, text, delivery)
       if (delivery === "interrupt" && rt.busy) {
         await session.interrupt()
         await session.prompt(input)

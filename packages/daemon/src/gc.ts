@@ -23,6 +23,7 @@ import type { BatonConfig, EventStore } from "@batonsh/kernel"
 import { projectPaths, stateDir } from "@batonsh/kernel"
 import { findDepDirs, provisionDeps, removeTree } from "./deps.ts"
 import { diffStat, git, headCommit, RUNTIME_EXCLUDES, repoPrefix, snapshotTree, treeOf } from "./git.ts"
+import { pruneRewindRefs } from "./rewind.ts"
 import type { Runtime } from "./runtime.ts"
 import { holdStop } from "./stop-guard.ts"
 import { listDaemons } from "./update-restart.ts"
@@ -851,6 +852,8 @@ export interface SweepOptions {
   /** Also the state dir's folders of projects that no longer exist. */
   global?: boolean
   vacuum?: boolean
+  /** Remove the /rewind snapshots of every run but the kept ones (`baton clean`, `/clean`). */
+  rewindAll?: boolean
   log?: (l: string) => void
 }
 
@@ -859,6 +862,8 @@ export interface SweepReport {
   folders: FolderItem[]
   artifacts: ArtifactItem[]
   runs: string[]
+  /** Runs whose /rewind snapshots (refs/baton/rewind/<run>) were removed. */
+  rewind?: string[]
 }
 
 /** Everything above for one project (and, with `global`, the state dir). Never throws. */
@@ -914,6 +919,17 @@ export async function sweep(o: SweepOptions): Promise<SweepReport> {
       report.runs = pruneRunHistory(store, { days: o.storage.run_days, keepRuns: keep, dryRun: o.dryRun, vacuum: o.vacuum })
     })
   }
+  await step("rewind snapshots", async () => {
+    // a pruned run's turn snapshots go with it (and those of runs the event log no longer has)
+    const knownRuns = o.store?.listRuns(100_000).map((r) => r.runId)
+    report.rewind = await pruneRewindRefs(o.projectRoot, {
+      keepRuns: [...(o.keepRuns ?? []), ...(o.activeRuns ?? [])],
+      dropRuns: report.runs,
+      all: o.rewindAll,
+      ...(knownRuns ? { knownRuns } : {}),
+      dryRun: o.dryRun,
+    })
+  })
   return report
 }
 
@@ -930,6 +946,7 @@ export function sweepSummary(r: SweepReport, dryRun = false): string {
     folders && `${folders} leftover project folder${folders === 1 ? "" : "s"}`,
     art.length && `${art.length} old artifact${art.length === 1 ? "" : "s"} (${formatBytes(art.reduce((n, a) => n + a.bytes, 0))})`,
     r.runs.length && `the history of ${r.runs.length} old run${r.runs.length === 1 ? "" : "s"}`,
+    r.rewind?.length && `the /rewind snapshots of ${r.rewind.length} run${r.rewind.length === 1 ? "" : "s"}`,
   ].filter(Boolean)
   return parts.length ? `${dryRun ? "would remove" : "removed"} ${parts.join(", ")}` : ""
 }
@@ -1029,7 +1046,7 @@ export async function cleanNow(rt: Runtime, o: { dryRun?: boolean } = {}): Promi
   const lines: string[] = []
   const worktreeDir = worktreeRoot(rt.projectRoot, rt.config.workspace)
   const before = await projectDiskUse(rt.projectRoot, worktreeDir)
-  const r = await sweep(runtimeSweep(rt, rt.projectRoot, { dryRun: o.dryRun, log: (l) => lines.push(l) }))
+  const r = await sweep({ ...runtimeSweep(rt, rt.projectRoot, { dryRun: o.dryRun, log: (l) => lines.push(l) }), rewindAll: true })
   const after = o.dryRun ? before : await projectDiskUse(rt.projectRoot, worktreeDir)
   const what = sweepSummary(r, o.dryRun) || "nothing to clean"
   const freed = before.total - after.total

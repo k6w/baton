@@ -669,6 +669,20 @@ export const SETTINGS: SettingDef[] = [
     help: "Busy time between asking a worker to save where it is (a fresh session continues from it). 0 = off.",
     type: { kind: "number", min: 0, max: 3600, step: 60, unit: "s" },
   },
+  {
+    key: "workspace.rewind",
+    section: "Workspaces",
+    label: "Rewind snapshots",
+    help: "Snapshot each agent's files before every turn (private git refs), so /rewind <agent> <turn> can restore them.",
+    type: { kind: "bool" },
+  },
+  {
+    key: "workspace.rewind_keep",
+    section: "Workspaces",
+    label: "Rewind turns kept",
+    help: "Turn snapshots kept per agent; older ones are dropped.",
+    type: { kind: "number", min: 1, max: 500, step: 10, unit: "turns" },
+  },
   // ── Notifications
   {
     key: "notify.desktop",

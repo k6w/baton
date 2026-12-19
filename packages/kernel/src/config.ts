@@ -522,6 +522,10 @@ export const BatonConfig = z.object({
        * starting over. 0 = off (no prompting, no automatic checkpoints).
        */
       checkpoint_every_s: z.number().int().min(0).default(300),
+      /** Snapshot each agent's files before every turn (private git refs) so /rewind can restore them. */
+      rewind: z.boolean().default(true),
+      /** Turn snapshots kept per agent (older ones are dropped). */
+      rewind_keep: z.number().int().min(1).default(50),
     })
     .default({
       isolation: "worktree",
@@ -540,6 +544,8 @@ export const BatonConfig = z.object({
       conflict_interrupt: false,
       conflict_priority: [],
       checkpoint_every_s: 300,
+      rewind: true,
+      rewind_keep: 50,
     }),
   /**
    * House rules: project rules Baton enforces before a worker's result counts (and before a

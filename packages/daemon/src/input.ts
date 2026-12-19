@@ -21,6 +21,7 @@ import { isStartingNewChat, startNewChat } from "./newchat.ts"
 import { formatPoll, startPoll } from "./poll.ts"
 import { listRecipes, renderRecipe } from "./recipes.ts"
 import { remoteInputRefusal } from "./remote-allow.ts"
+import { REWIND_USAGE, rewindCommand } from "./rewind.ts"
 import type { Runtime } from "./runtime.ts"
 import { type Clock, describeWhen, scheduleLines, schedulerFor, splitSchedule } from "./schedule.ts"
 import { formatSelftest, realEstimate, runSelftest, type SelftestOptions, type SelftestReport, selftestOverrides, selftestTargets } from "./selftest.ts"
@@ -116,6 +117,7 @@ export const DAEMON_COMMANDS: Record<string, string> = {
   agents: "/agents — list agents and installed adapters",
   merge: "/merge <agent|all> — merge worktree changes into the project",
   undo: "/undo [agent] — undo the last merge (three-way: later edits are kept)",
+  rewind: REWIND_USAGE,
   sync: "/sync <agent> — bring the project's latest state into an agent's worktree",
   review: "/review <agent> [reviewer] — cross-vendor review of an agent's changes",
   diff: "/diff <agent> — show what an agent changed",
@@ -758,6 +760,8 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
       const e = sched.after(agent.replace(/^@/, ""), command, opts.who, opts.origin)
       return { routedTo: [], command: "after", output: `${e.id}: when ${e.agent} reports → ${e.command}` }
     }
+    case "rewind":
+      return { routedTo: [], command: "rewind", output: await rewindCommand(rt, args) }
     case "compact":
     case "clear":
       return runContextCommand(rt, cmd, args)

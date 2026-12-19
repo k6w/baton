@@ -122,6 +122,7 @@ async function cleanProject(root: string, f: CleanFlags): Promise<number> {
     store,
     keepRuns: activeRuns,
     vacuum: true,
+    rewindAll: true,
   }
   try {
     const plan = await sweep({ ...opts, dryRun: true })
@@ -178,6 +179,10 @@ function printPlan(r: SweepReport): number {
   if (r.runs.length) {
     n += r.runs.length
     console.log(`  ${c.yellow("forget")} the history of ${r.runs.length} old run${r.runs.length === 1 ? "" : "s"} ${c.dim("(storage.run_days)")}`)
+  }
+  if (r.rewind?.length) {
+    n += r.rewind.length
+    console.log(`  ${c.yellow("remove")} the /rewind snapshots of ${r.rewind.length} run${r.rewind.length === 1 ? "" : "s"} ${c.dim("(refs/baton/rewind)")}`)
   }
   return n
 }

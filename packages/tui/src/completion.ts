@@ -94,6 +94,7 @@ export const REMOTE_COMMANDS: Record<string, string> = {
   merge: "/merge <agent|all> — land worktree changes",
   sync: "/sync <agent>",
   undo: "/undo [agent] — undo the last merge",
+  rewind: "/rewind <agent> [turn|undo] [force] — list an agent's turns, or restore its files to before one",
   review: "/review <agent> [reviewer]",
   diff: "/diff <agent>",
   plan: "/plan approve|reject [notes] · /plan show|note <text>|export [--force] — the team's PLAN",
@@ -236,6 +237,7 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
       case "zoom":
       case "sync":
       case "undo":
+      case "rewind":
       case "review":
       case "diff":
         options = agents()

@@ -35,7 +35,7 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 - `/mcp` lists your servers with status and tool count; `/mcp add|remove|enable|disable|check` and `baton mcp add|list|remove` manage them. Bare `baton mcp` is unchanged (Baton as an MCP server).
 - stdio, http and SSE servers work with Claude (SDK and CLI), Codex (no SSE), opencode, native, ACP, amp and qwen. Agents that can't take a server say "MCP servers not supported by <agent>" instead of dropping it. Tokens never appear on an agent's command line or in `/mcp`, `baton mcp list` or `baton trust`; an unset token reference is left out with a warning. qwen no longer auto-trusts your MCP servers: their tool calls go through Baton's approvals.
 - Plan mode per agent: `/spawn … --plan`, `spawn_agent mode: "plan"`, `defaults.mode`, `/plan <agent> on|off|approve|changes`. The agent only reads and plans until you approve its plan in the inbox; "PLAN" shows on its card and it survives a resume. Claude uses its own plan mode; other agents are held read-only by Baton's policy (a strict allowlist of read-only commands; Baton's spawn/merge/ship tools are blocked).
-- `/permissions`: see every approval rule with where it comes from (session, user, project), add and delete them (overlay or commands). Config files are edited in place, comments kept. "Always allow" on an approval saves a rule (this session; `p` saves it to the project); for Claude the rule is its own suggestion, e.g. `Bash(npm test:*)`.
+- `/permissions`: see every approval rule with where it comes from (session, user, project), add and delete them (overlay or commands). Config files are edited in place, comments kept. "Always allow" on an approval saves a rule (this session; `p` saves it to the project); for Claude the rule is its own suggestion, e.g. `Bash(npm test:*)`. The card shows the exact rule before it is saved, and a rule broader than the request asks once more.
 - Permission rules from your own config and the project's now both apply (yours first), and deny rules from config files beat session "always allow" rules.
 
 **Files, images and shell in the prompt**
@@ -60,7 +60,7 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 - Output styles: `/style <name> [agent|all]`, `/style off`, `/style list`; built-ins concise, explanatory, review-only; `[styles.<name>]` in config; `orchestrator.style` and `defaults.style` settings.
 
 **Editors**
-- `baton acp`: Baton as an Agent Client Protocol agent on stdio. Add it to Zed (or any ACP editor) and drive the whole team from the agent panel: streamed messages, tool calls with status, the task plan, approvals and questions, and cancel. Closing the editor stops what the session started. See docs/acp-server.md.
+- `baton acp`: Baton as an Agent Client Protocol agent on stdio. Add it to Zed (or any ACP editor) and drive the whole team from the agent panel: streamed messages, tool calls with status, the task plan, approvals and questions, and cancel. Closing the editor stops what the session started. Images in a prompt are passed on. See docs/acp-server.md.
 
 **Closing Baton, and the web view as the interface**
 - Closing Baton (ctrl+c twice, `/quit`, closing the window) now stops the team and everything it started. `/detach` leaves it running once; `daemon.background = true` does so every time.
@@ -69,6 +69,7 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 **Speed**
 - Event pipeline: events are sent to clients in batches, the timeline updates incrementally and process sampling is cached.
 - TUI render caches: markdown and styled text are cached and drawn in blocks.
+- Fixed: object and list defaults in the config were shared between loaded configs, so one project's settings could leak into another.
 - Fewer git processes while agents work: worktree changes are watched instead of polled, and conflict prediction is cached per pair.
 - Faster start: the TUI loads while the daemon starts, and the branch and git user are read from files instead of running git.
 

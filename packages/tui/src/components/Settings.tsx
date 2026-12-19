@@ -25,6 +25,7 @@ import type { InputRenderable } from "@opentui/core"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import { createMemo, createSignal, Show } from "solid-js"
 import { agentLook } from "../agent-style.ts"
+import { type AgentOption, agentOptions, detectedAgents } from "../agents.ts"
 import { useUi } from "../context.ts"
 import { type CommandDef, keyString } from "../keymap.ts"
 import { presetNames } from "../layout-presets.ts"
@@ -37,23 +38,6 @@ import { Txt } from "../ui/Txt.tsx"
 import { choice, keycap, slider, swatch, toggle } from "../ui/widgets.ts"
 import { Modal } from "./Overlays.tsx"
 
-const ADAPTERS = [
-  "claude",
-  "codex",
-  "opencode",
-  "gemini",
-  "cursor",
-  "copilot",
-  "goose",
-  "qwen",
-  "kiro",
-  "droid",
-  "cline",
-  "amp",
-  "claude-cli",
-  "opencode-acp",
-  "mock",
-]
 const PREFS = new Set<string>(PREF_KEYS)
 
 type Scope = "project" | "global"
@@ -234,6 +218,12 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
     ui.toast(`${s.label}: ${formatValue(v ?? getPath(loaded().config, s.key))} → ${scope()} config`)
   }
 
+  /** The agents an adapter setting can take: installed ones, the current value, and "auto" where allowed. */
+  const pickable = (s: Pick<SettingDef, "type" | "key">): AgentOption[] => {
+    const cur = String(getPath(loaded().config, s.key) ?? "")
+    return agentOptions(detectedAgents(ui.client), cur, { auto: s.type.kind === "adapter" && s.type.auto })
+  }
+
   const cycle = (s: SettingDef, dir: 1 | -1) => {
     const v = value(s)
     const t = s.type
@@ -249,10 +239,15 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
         return write(s, step(STYLES.map((x) => x.name)))
       case "layout":
         return write(s, step(presetNames(ui)))
-      case "adapter":
-        return write(s, step(ADAPTERS))
+      case "adapter": {
+        // only agents installed here (the daemon detects them), plus the current value
+        const ids = pickable(s).map((o) => o.id)
+        const cur = String(v ?? "") // unset = auto = ""
+        return write(s, ids[(ids.indexOf(cur) + dir + ids.length) % ids.length] || undefined)
+      }
       case "model": {
         // "" = the agent's default; a typed name that isn't in the list still cycles from the start
+        if (!getPath(loaded().config, t.adapterKey)) return ui.toast("pick a reviewer agent first: the model applies only to a chosen agent, not auto", "info")
         const opts = ["", ...modelsFor(ui.client, String(getPath(loaded().config, t.adapterKey) ?? ""))]
         const i = opts.indexOf((v as string | undefined) ?? "")
         const next = opts[(i + dir + opts.length) % opts.length]
@@ -473,10 +468,18 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
         ]
       }
       case "adapter": {
-        const look = agentLook(ui, { adapter: String(v), name: String(v) })
+        const id = String(v ?? "")
+        if (!id)
+          return [
+            { text: "auto", fg: t.textSubtle, italic: true },
+            { text: "  a different vendor than the author", fg: t.textSubtle },
+          ]
+        const look = agentLook(ui, { adapter: id, name: id })
+        const note = detectedAgents(ui.client).length ? pickable(s).find((o) => o.id === id)?.note : undefined
         return [
           { text: `${look.glyph} `, fg: look.color, bold: true },
-          { text: String(v), fg: t.accent, bold: active },
+          { text: id, fg: t.accent, bold: active },
+          ...(note ? [{ text: `  ${note}`, fg: t.warning }] : []),
         ]
       }
       case "list": {
@@ -638,6 +641,7 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
     const t = ui.theme()
     const adapter = String(getPath(loaded().config, adapterKey) ?? "")
     const list = modelsFor(ui.client, adapter)
+    if (!adapter) return { segs: [{ text: "applies once an agent is chosen above (not with auto)", fg: t.textSubtle }] }
     return {
       segs: [
         { text: `${adapter} offers: `, fg: t.textSubtle },

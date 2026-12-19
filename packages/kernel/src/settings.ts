@@ -11,7 +11,8 @@ export type SettingType =
   | { kind: "style" }
   /** A layout preset: built-ins and the project's own; enter opens the picker. */
   | { kind: "layout" }
-  | { kind: "adapter" }
+  /** An installed agent; `auto` adds an empty choice (e.g. the reviewer: a different vendor than the author). */
+  | { kind: "adapter"; auto?: boolean }
   /** A model for the agent named by the setting at `adapterKey`: ←→ picks from its list, enter types one. */
   | { kind: "model"; adapterKey: string; placeholder?: string }
   | { kind: "list"; options?: readonly string[] }
@@ -562,8 +563,15 @@ export const SETTINGS: SettingDef[] = [
     key: "workspace.reviewer",
     section: "Workspaces",
     label: "Reviewer",
-    help: "Adapter used for reviews (empty = a different vendor than the author).",
-    type: { kind: "string", optional: true, placeholder: "auto" },
+    help: "Agent used for reviews. auto = a different vendor than the author.",
+    type: { kind: "adapter", auto: true },
+  },
+  {
+    key: "workspace.reviewer_model",
+    section: "Workspaces",
+    label: "Reviewer model",
+    help: "Model for reviews (empty = the agent's default). Applies only once a reviewer agent is chosen above, not with auto. ←→ picks; enter types any name.",
+    type: { kind: "model", adapterKey: "workspace.reviewer", placeholder: "default" },
   },
   {
     key: "workspace.verify",

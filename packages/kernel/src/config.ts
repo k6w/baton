@@ -467,6 +467,8 @@ export const BatonConfig = z.object({
       review: z.enum(["off", "suggested", "required"]).default("suggested"),
       /** Adapter used for reviews (default: a different vendor than the author). */
       reviewer: z.string().optional(),
+      /** Model for reviews by the configured reviewer agent (empty = the agent's default). */
+      reviewer_model: z.string().optional(),
       /** What happens to a worktree when its agent is removed. */
       cleanup: z.enum(["merged", "always", "never"]).default("merged"),
       /** Ports reserved per worktree: BATON_PORT_0..N-1 (and PORT = the first) so dev servers don't collide. */

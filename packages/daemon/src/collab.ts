@@ -684,7 +684,12 @@ When done, call the baton tool submit_review with verdict "approve" or "changes_
         // the built-in (or your) reviewer role: read-only, with review instructions
         role: "reviewer",
         parentId: opts.requester,
-        ...(opts.model ? { model: opts.model } : {}),
+        // an explicit model wins; else workspace.reviewer_model, but only for the configured reviewer agent
+        ...(opts.model
+          ? { model: opts.model }
+          : adapter === this.rt.config.workspace.reviewer && this.rt.config.workspace.reviewer_model
+            ? { model: this.rt.config.workspace.reviewer_model }
+            : {}),
         cwd: reviewCwd,
         isolation: "shared",
         prompt: task,

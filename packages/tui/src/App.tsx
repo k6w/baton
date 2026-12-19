@@ -19,6 +19,7 @@ import {
 import { FRAME_STYLES, listThemes, loadTheme, matchStyle, STYLES, type StylePrefs } from "@batonsh/themes"
 import { onBlur, onFocus, useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createMemo, Match, onCleanup, Show, Switch } from "solid-js"
+import { detectedAgents } from "./agents.ts"
 import { AUTONOMY_CYCLE, AUTONOMY_INFO, type Autonomy } from "./autonomy.ts"
 import { copyText } from "./clipboard.ts"
 import { completions, LOCAL_COMMANDS } from "./completion.ts"
@@ -1119,7 +1120,12 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
     for (const f of FRAME_STYLES) items.push({ id: `frame:${f}`, label: `Frame: ${f}`, run: () => setPref("frame", f) })
     for (const m of ["normal", "ask", "auto", "yolo"] as const)
       items.push({ id: `autonomy:${m}`, label: `Autonomy: ${AUTONOMY_INFO[m].label}`, detail: AUTONOMY_INFO[m].blurb, run: () => setAutonomy(m) })
-    const adapters = ["claude", "codex", "opencode", "gemini", "cursor", "copilot", ...Object.keys(ui.config.agents)]
+    // installed agents (before detection arrives, the well-known ones), plus your profiles
+    const found = detectedAgents(ui.client).filter((a) => a.installed && a.id !== "mock")
+    const adapters = [
+      ...(found.length ? found.map((a) => a.id) : ["claude", "codex", "opencode", "gemini", "cursor", "copilot"]),
+      ...Object.keys(ui.config.agents),
+    ]
     for (const a of [...new Set(adapters)])
       items.push({ id: `spawn:${a}`, label: `Spawn: ${a}`, detail: "start a new agent", run: () => submit(`/spawn ${a}`) })
     items.push({ id: "merge-all", label: "Merge all worker changes", detail: "/merge all", run: () => submit("/merge all") })

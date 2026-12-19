@@ -2,6 +2,7 @@
 import { type BatonConfig, BUILTIN_LAYOUT_PRESETS, FEATURES, layoutPresetNames, loadRoles, type RunState } from "@batonsh/kernel"
 import type { BatonClient } from "@batonsh/sdk"
 import { FRAME_STYLES, listThemes, STYLES } from "@batonsh/themes"
+import { detectedAgents } from "./agents.ts"
 import { fileIndexFor, formatBytes } from "./file-index.ts"
 import { fuzzyFilter } from "./fuzzy.ts"
 import { modelDetailFor, modelsFor } from "./models.ts"
@@ -125,6 +126,13 @@ const KNOWN_ADAPTERS = [
   "mock",
 ]
 
+/** Adapters /spawn can start: the installed ones (before detection arrives, the well-known ones). Never mock. */
+function installedAdapters(client?: BatonClient): { v: string; d: string }[] {
+  const found = detectedAgents(client)
+  if (!found.length) return KNOWN_ADAPTERS.filter((v) => v !== "mock").map((v) => ({ v, d: "adapter" }))
+  return found.filter((a) => a.installed && a.id !== "mock").map((a) => ({ v: a.id, d: a.auth === "missing" ? "adapter · signed out" : "adapter" }))
+}
+
 let themeNames: string[] | undefined
 
 export function completions(input: string, run: RunState, config: BatonConfig, client?: BatonClient): Completion[] {
@@ -170,7 +178,7 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
             d: `role · ${r.description}`,
           })),
           ...Object.keys(config.agents).map((k) => ({ v: k, d: `profile → ${config.agents[k]?.adapter}` })),
-          ...KNOWN_ADAPTERS.map((v) => ({ v, d: "adapter" })),
+          ...installedAdapters(client),
         ]
         break
       case "kill":

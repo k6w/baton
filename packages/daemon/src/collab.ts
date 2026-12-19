@@ -62,12 +62,12 @@ function vendorOf(adapter: string): string {
   return adapter.replace(/-(acp|cli|stream)$/, "")
 }
 
-/** Identity of the reviewed content: the snapshot's git tree hash (exact bytes, not just +/- counts). */
 /** While an agent works, its workspace is refreshed this long after its last change (trailing)… */
 const REFRESH_BUSY_MS = 3000
 /** …but at least this often. */
 const REFRESH_MAX_WAIT_MS = 10_000
 
+/** Identity of the reviewed content: the snapshot's git tree hash (exact bytes, not just +/- counts). */
 function signature(ws: Workspace | undefined): string {
   return ws?.tree ?? `files:${(ws?.files ?? []).map((f) => `${f.path}:${f.added}:${f.removed}`).join("|")}`
 }
@@ -637,6 +637,9 @@ export class Collaboration {
   async remove(agentId: string) {
     const timer = this.refreshTimers.get(agentId)
     if (timer) clearTimeout(timer)
+    this.refreshTimers.delete(agentId)
+    this.refreshAsked.delete(agentId)
+    this.refreshFull.delete(agentId)
     for (const [id, l] of this.leases) if (l.agentId === agentId) this.releaseLease(id)
     this.pauses.delete(agentId)
     this.firstEdit.delete(agentId)

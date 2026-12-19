@@ -317,6 +317,17 @@ export class WorkspaceManager {
   /** Per agent: whether its worktree changed since the last snapshot (see refresh's `ifChanged`). */
   private watchers = new Map<string, ChangeWatcher>()
 
+  /** Stop watching an agent's worktree (it is being removed). */
+  private unwatch(agentId: string): void {
+    this.watchers.get(agentId)?.close()
+    this.watchers.delete(agentId)
+  }
+
+  /** Worktrees being watched (tests). */
+  get watching(): string[] {
+    return [...this.watchers.keys()]
+  }
+
   private watcherFor(ws: Workspace): ChangeWatcher {
     for (const [id, w] of this.watchers)
       if (this.byAgent.get(id)?.path !== w.path) {
@@ -349,7 +360,7 @@ export class WorkspaceManager {
     if (opts.ifChanged && !changed && ws.snapshot && snapshotBase.get(ws) === ws.base) return ws
     try {
       const base = ws.base
-      const tree = await snapshotTree(ws.path, ws.exclude, { seed: !opts.exact })
+      const tree = await snapshotTree(ws.path, ws.exclude, { seed: !opts.exact, keep: ws.base })
       // nothing changed since the last refresh (same tree, same base): its stats and commit still hold
       if (ws.snapshot && ws.tree === tree && snapshotBase.get(ws) === base) return ws
       const stat = await diffStatBlobs(ws.path, base, tree)
@@ -575,7 +586,7 @@ export class WorkspaceManager {
         opts.onStage?.("verifying")
         const r = await this.verifyRunner(this.cfg.verify, ws.path, 900_000)
         if (r.code !== 0) return { status: "failed", files: ws.files, detail: `verify \`${this.cfg.verify}\` failed:\n${tail(r.output)}` }
-        const after = await snapshotTree(ws.path, ws.exclude, { seed: false })
+        const after = await snapshotTree(ws.path, ws.exclude, { seed: false, keep: ws.base })
         if (after !== tree) return { status: "failed", files: ws.files, detail: "workspace changed during verify (agent still editing?); retry the merge" }
       }
       const wtRoot = ws.root ?? ws.path
@@ -836,6 +847,7 @@ export class WorkspaceManager {
   async discard(agentId: string): Promise<void> {
     const ws = this.byAgent.get(agentId)
     this.byAgent.delete(agentId)
+    this.unwatch(agentId)
     if (ws?.mode !== "worktree") return
     const wtRoot = ws.root ?? ws.path
     await git(this.projectRoot, ["worktree", "remove", "--force", wtRoot], { allowFail: true })
@@ -851,13 +863,15 @@ export class WorkspaceManager {
   async remove(agentId: string): Promise<{ kept: boolean; reason?: string }> {
     const ws = this.byAgent.get(agentId)
     this.byAgent.delete(agentId)
+    // before the folder goes: an open watch handle can keep it from being deleted (Windows)
+    this.unwatch(agentId)
     if (ws?.mode !== "worktree") return { kept: false }
     let hasChanges = false
     if (this.cfg.cleanup === "never") return { kept: true, reason: "cleanup = never" }
     try {
       if (existsSync(ws.path) && ws.base) {
         await excludesReady.get(ws)
-        const tree = await snapshotTree(ws.path, ws.exclude, { seed: false }) // deciding whether work may be thrown away
+        const tree = await snapshotTree(ws.path, ws.exclude, { seed: false, keep: ws.base }) // deciding whether work may be thrown away
         hasChanges = (await diffStat(ws.path, ws.base, tree)).length > 0
       }
     } catch (e) {

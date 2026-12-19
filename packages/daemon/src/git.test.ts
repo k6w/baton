@@ -2,7 +2,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { GIT_TIMEOUT_MS, GIT_WRITE_TIMEOUT_MS, git, headCommit, isGitWrite, seedIndex, snapshotTree } from "./git.ts"
+import { GIT_TIMEOUT_MS, GIT_WRITE_TIMEOUT_MS, git, headCommit, isGitWrite, notIgnored, seedIndex, snapshotTree } from "./git.ts"
 
 setDefaultTimeout(60_000)
 
@@ -171,6 +171,9 @@ test("excludes are checked against .gitignore in one call: ignored ones skipped,
     mkdirSync(join(d, "deps"))
     writeFileSync(join(d, "deps", "y"), "y\n")
     const tree = await same(d, ["ignored", ".env", "deps"])
+    expect(await notIgnored(d, ["ignored", ".env", "deps"])).toEqual([".env", "deps"])
+    // a path git can't check fails the batched call: the others are still told apart one by one
+    expect(await notIgnored(d, ["ignored", ".env", "../outside", "deps"])).toEqual([".env", "../outside", "deps"])
     const names = (await git(d, ["ls-tree", "-r", "--name-only", tree])).stdout.trim().split("\n")
     expect(names.sort()).toEqual([".gitignore", "a.txt"])
   } finally {

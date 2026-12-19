@@ -113,3 +113,13 @@ test("a pair's conflict check runs again only when a file both agents changed ch
   expect(await count(async () => (found = await m.conflictsFor("a")))).toBeGreaterThan(0)
   expect(found).toEqual([])
 })
+
+test("removing or discarding a workspace stops watching its folder", async () => {
+  await m.refresh("a")
+  await m.refresh("b")
+  expect(m.watching.sort()).toEqual(["a", "b"])
+  await m.discard("b")
+  expect(m.watching).toEqual(["a"])
+  await m.remove("a")
+  expect(m.watching).toEqual([])
+})

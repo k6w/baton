@@ -22,7 +22,7 @@ import { basename, dirname, join, relative, resolve } from "node:path"
 import type { BatonConfig, EventStore } from "@batonsh/kernel"
 import { projectPaths, stateDir } from "@batonsh/kernel"
 import { findDepDirs, provisionDeps, removeTree } from "./deps.ts"
-import { diffStat, git, headCommit, repoPrefix, snapshotTree, treeOf } from "./git.ts"
+import { diffStat, git, headCommit, RUNTIME_EXCLUDES, repoPrefix, snapshotTree, treeOf } from "./git.ts"
 import type { Runtime } from "./runtime.ts"
 import { listDaemons } from "./update-restart.ts"
 import { worktreeRoot } from "./workspace.ts"
@@ -158,7 +158,7 @@ export async function presentExcludes(dir: string, exclude: string[]): Promise<s
 /** Does the worktree hold anything its base doesn't (uncommitted, committed but unmerged)? */
 async function hasChanges(dir: string, base: string, exclude: string[]): Promise<boolean> {
   const present = await presentExcludes(dir, exclude)
-  const tree = await snapshotTree(dir, present, { seed: false })
+  const tree = await snapshotTree(dir, present, { seed: false, keep: base })
   return (await diffStat(dir, base, tree)).length > 0
 }
 
@@ -559,7 +559,7 @@ export async function saveStray(projectRoot: string, dir: string, exclude: strin
   try {
     const env = { GIT_DIR: common, GIT_WORK_TREE: dir, GIT_INDEX_FILE: join(tmp, "index") }
     const skip = (await presentExcludes(dir, exclude)).map((e) => `:(exclude)${e}`)
-    await git(dir, ["add", "-A", "--", ".", ...skip, ":(exclude).git"], { env, timeoutMs: 600_000 })
+    await git(dir, ["add", "-A", "--", ".", ...skip, ":(exclude).git", ...RUNTIME_EXCLUDES], { env, timeoutMs: 600_000 })
     const tree = (await git(dir, ["write-tree"], { env })).stdout.trim()
     const head = await headCommit(projectRoot)
     const name = basename(dir).replace(/[^\w.-]+/g, "-")

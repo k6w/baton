@@ -623,6 +623,67 @@ describe("WorkspaceManager", () => {
     expect(await wm.conflictsFor("a1")).toEqual([{ with: "a2", files: ["f.txt"] }])
   })
 
+  test("Baton's runtime files in .baton/ are not copied into worktrees and never count as an agent's work", async () => {
+    mkdirSync(join(root, ".baton/full/r1"), { recursive: true })
+    mkdirSync(join(root, ".baton/roles"), { recursive: true })
+    writeFileSync(join(root, ".baton/notes.md"), "team notes\n")
+    writeFileSync(join(root, ".baton/learned.json"), "[]\n")
+    writeFileSync(join(root, ".baton/full/r1/out.txt"), "x\n")
+    writeFileSync(join(root, ".baton/roles/tester.md"), "user-authored role\n")
+    const wm = new WorkspaceManager(root, cfg(), "run_rt")
+    const w1 = await wm.create("a1", "codex-1", "worktree")
+    const w2 = await wm.create("a2", "claude-1", "worktree")
+    expect(existsSync(join(w1.path, ".baton/notes.md"))).toBe(false)
+    expect(existsSync(join(w1.path, ".baton/full"))).toBe(false)
+    expect(readFileSync(join(w1.path, ".baton/roles/tester.md"), "utf8")).toBe("user-authored role\n")
+    // the daemon writes them in both worktrees, differently: no change, no conflict
+    for (const [w, n] of [
+      [w1, "one"],
+      [w2, "two"],
+    ] as const) {
+      mkdirSync(join(w.path, ".baton/reports"), { recursive: true })
+      writeFileSync(join(w.path, ".baton/notes.md"), `${n}\n`)
+      writeFileSync(join(w.path, ".baton/reports/r.md"), `${n}\n`)
+      writeFileSync(join(w.path, ".baton/state.db-wal"), n)
+    }
+    writeFileSync(join(w1.path, "a.ts"), "export const a = 'one'\nexport const b = 2\nexport const c = 3\n")
+    writeFileSync(join(w2.path, ".baton/roles/tester.md"), "edited role\n")
+    expect((await wm.refresh("a1"))?.files.map((f) => f.path)).toEqual(["a.ts"])
+    expect((await wm.refresh("a2"))?.files.map((f) => f.path)).toEqual([".baton/roles/tester.md"])
+    expect(await wm.conflictsFor("a1")).toEqual([])
+    expect((await wm.merge("a1")).status).toBe("merged")
+    expect((await wm.merge("a2")).status).toBe("merged")
+    expect(readFileSync(join(root, ".baton/notes.md"), "utf8")).toBe("team notes\n")
+    expect(existsSync(join(root, ".baton/reports"))).toBe(false)
+    expect(readFileSync(join(root, ".baton/roles/tester.md"), "utf8")).toBe("edited role\n")
+  })
+
+  test("a runtime file in the base snapshot but excluded later is neither in the diff nor merged as a deletion", async () => {
+    // the user has .baton/notes.md committed
+    mkdirSync(join(root, ".baton"), { recursive: true })
+    writeFileSync(join(root, ".baton/notes.md"), "committed notes\n")
+    await git(root, ["add", "-A"])
+    await git(root, ["commit", "-q", "-m", "notes"])
+    const wm = new WorkspaceManager(root, cfg(), "run_del")
+    const ws = await wm.create("a1", "codex-1", "worktree")
+    // a base taken before the file was excluded holds a copy the worktree's HEAD doesn't
+    const env = { GIT_INDEX_FILE: join(mkdtempSync(join(tmpdir(), "baton-idx-")), "index") }
+    await git(root, ["read-tree", ws.base as string], { env })
+    const blob = (await git(root, ["hash-object", "-w", "--stdin"], { input: "old copy\n" })).stdout.trim()
+    await git(root, ["update-index", "--add", "--cacheinfo", `100644,${blob},.baton/learned.json`], { env })
+    const tree = (await git(root, ["write-tree"], { env })).stdout.trim()
+    ws.base = (await git(root, ["commit-tree", tree, "-p", ws.base as string, "-m", "old base"])).stdout.trim()
+    // …and the agent's worktree lost both (deleted / never copied)
+    rmSync(join(ws.path, ".baton/notes.md"))
+    writeFileSync(join(ws.path, "new.ts"), "export {}\n")
+    expect((await wm.refresh("a1", { exact: true }))?.files.map((f) => f.path)).toEqual(["new.ts"])
+    writeFileSync(join(root, ".baton/learned.json"), "user copy\n")
+    expect((await wm.merge("a1")).status).toBe("merged")
+    expect(readFileSync(join(root, ".baton/notes.md"), "utf8")).toBe("committed notes\n")
+    expect(readFileSync(join(root, ".baton/learned.json"), "utf8")).toBe("user copy\n")
+    expect(existsSync(join(root, "new.ts"))).toBe(true)
+  })
+
   test("diff stats count every line of large new and modified files", async () => {
     const wm = new WorkspaceManager(root, cfg(), "run_x")
     const ws = await wm.create("a1", "codex-1", "worktree")

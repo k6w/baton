@@ -98,7 +98,7 @@ test("move: workers first, then the lead resumes its session in the new root wit
   expect(notes.some((t) => t.includes(`Moved here from ${from}`))).toBe(true)
   // workers stayed behind
   expect(rt2.findAgent("worker-1")).toBeUndefined()
-})
+}, 30_000) // two daemons start and stop: seconds on a loaded machine (the default 5 s timed out)
 
 test("move refuses a missing folder or the folder it already runs in", async () => {
   const root = repo("solo")

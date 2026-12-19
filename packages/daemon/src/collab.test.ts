@@ -219,10 +219,13 @@ describe("collaboration", () => {
     const w3 = await client.spawn({ adapter: "mock", name: "w3", options: { speed: 0 } })
     const p3 = d.runtime.state.workspaces.get(w3.agentId)!.path
     await client.kill(w3.agentId)
+    // the reply doesn't wait for git: the worktree goes right after
+    await d.runtime.agents.get(w3.agentId)?.cleanedUp
     expect(existsSync(p3)).toBe(false)
     const w2 = d.runtime.findAgent("w2")!
     const p2 = d.runtime.state.workspaces.get(w2.info.agentId)!.path
     await client.kill(w2.info.agentId)
+    await w2.cleanedUp
     expect(existsSync(p2)).toBe(true) // unmerged (conflicted) work is never thrown away
   })
 })

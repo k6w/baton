@@ -41,6 +41,7 @@ import {
   deferred,
   endProcess,
   JobObject,
+  killProcessTree,
   newId,
   type PermissionOption,
   ProcessSampler,
@@ -154,8 +155,14 @@ export interface AgentRuntime {
   flushTimer?: ReturnType<typeof setTimeout>
   /** Approval the agent would have without a run-wide autonomy override. */
   baseApproval: ApprovalMode
-  /** agent.exited side effects (results, tasks, workspace) — started once, awaited by kill(). */
+  /** agent.exited side effects (results, tasks) — started once, awaited by kill(). */
   exitHandled?: Promise<void>
+  /** Its workspace removed and leftovers swept (runs in the background after the exit). */
+  cleanedUp?: Promise<void>
+  /** Its session closed (or its process tree force-ended): kill() doesn't wait for it, close() does. */
+  sessionClosed?: Promise<void>
+  /** An adapter start (spawn or wake) is under way: settles once its session is either kept or being closed. */
+  startSettled?: Promise<void>
   /** Running commands' latest output: shown live (throttled), stored once with the result. */
   liveOutput: Map<string, { content: ToolContent; dirty: boolean; timer?: ReturnType<typeof setTimeout> }>
   /** What the session was started with (a sleeping agent wakes with it plus its resume id). */
@@ -354,6 +361,22 @@ export function isAck(body: string): boolean {
   return t.length <= 160 && !t.includes("?") && ACK.test(t)
 }
 
+/** agent.exited reason for agents of a daemon that died, recorded when its run continues. */
+export const DAEMON_RESTARTED = "daemon restarted"
+
+/** What spawn() takes: the public SpawnParams plus the daemon's own (resume, orchestrator, routing). */
+export type SpawnArgs = SpawnParams & {
+  isOrchestrator?: boolean
+  /** Native session id to resume (history → resume). */
+  resumeId?: string
+  /** Re-attach an existing worktree instead of creating one. */
+  adoptWorkspace?: { path: string; branch?: string; base?: string }
+  /** It continues this agent (resume): if its session starts fresh, the first prompt carries its checkpoint brief. */
+  restore?: { runId: string; agentId: string }
+  /** Baton routed it (no model / tier asked for): recorded for escalation and learning. */
+  routed?: RoutedSpawn
+}
+
 export class Runtime {
   readonly store: EventStore
   readonly state = new RunState()
@@ -364,6 +387,10 @@ export class Runtime {
   config: BatonConfig
   mcpBaseUrl: string | undefined
   private counters = new Map<string, number>()
+  /** Names handed out to spawns that haven't registered their agent yet (lowercase). */
+  private pendingNames = new Set<string>()
+  /** How long kill() lets a session close gracefully before its process tree is force-ended. */
+  killGraceMs = 2000
   /** "a|b" (sorted agent ids) → timestamps of chat between two workers. */
   private pairChat = new Map<string, number[]>()
   private heartbeatTimer?: ReturnType<typeof setInterval>
@@ -464,6 +491,10 @@ export class Runtime {
       // replay existing events to restore state
       for (const e of this.store.query({ runId: this.runId })) this.state.apply(e)
       this.emit({ type: "run.resumed", data: { cwd: opts.projectRoot } })
+      // agents the replay brought back that never exited belonged to a daemon that died: none of
+      // them runs now (resuming the run starts them again, as new agents), so their cards go
+      for (const [id, a] of [...this.state.agents])
+        if (a.status !== "exited") this.emit({ type: "agent.exited", data: { code: null, reason: DAEMON_RESTARTED } }, id)
     } else {
       this.emit({ type: "run.started", data: { cwd: opts.projectRoot, mode: opts.config.orchestrator.mode } })
     }
@@ -501,6 +532,8 @@ export class Runtime {
 
   private allocateName(adapter: string, requested?: string, self?: AgentRuntime): string {
     const taken = new Set([...this.agents.values()].filter((a) => !a.closing && a !== self).map((a) => a.info.name.toLowerCase()))
+    // spawns still starting (awaiting detect) hold theirs: two at once must not both get "claude-1"
+    for (const n of this.pendingNames) taken.add(n)
     // reserved addresses on the bus
     for (const r of ["orchestrator", "lead", "user", "baton", "all"]) taken.add(r)
     if (requested) {
@@ -569,19 +602,16 @@ export class Runtime {
     return { adapterId: ref }
   }
 
-  async spawn(
-    params: SpawnParams & {
-      isOrchestrator?: boolean
-      /** Native session id to resume (history → resume). */
-      resumeId?: string
-      /** Re-attach an existing worktree instead of creating one. */
-      adoptWorkspace?: { path: string; branch?: string; base?: string }
-      /** It continues this agent (resume): if its session starts fresh, the first prompt carries its checkpoint brief. */
-      restore?: { runId: string; agentId: string }
-      /** Baton routed it (no model / tier asked for): recorded for escalation and learning. */
-      routed?: RoutedSpawn
-    },
-  ): Promise<AgentInfo> {
+  async spawn(params: SpawnArgs): Promise<AgentInfo> {
+    const reserved: string[] = []
+    try {
+      return await this.spawnAgent(params, reserved)
+    } finally {
+      for (const n of reserved) this.pendingNames.delete(n)
+    }
+  }
+
+  private async spawnAgent(params: SpawnArgs, reserved: string[]): Promise<AgentInfo> {
     // a role supplies defaults (adapter, model, tier, access, acceptance, skills); explicit params win
     const role = params.role && !params.isOrchestrator ? this.roles().get(params.role.toLowerCase()) : undefined
     const adapterRef = params.adapter || role?.adapter || this.config.defaults.worker
@@ -615,6 +645,10 @@ export class Runtime {
 
     const agentId = newId("ag")
     const name = params.isOrchestrator ? "orchestrator" : this.allocateName(adapterId, params.name ?? (profile ? adapterRef : undefined))
+    if (!params.isOrchestrator) {
+      this.pendingNames.add(name.toLowerCase())
+      reserved.push(name.toLowerCase())
+    }
     let detected = await this.registry.detect(adapterId)
     // fail fast and clearly instead of starting a session that dies with "Not logged in" (a profile
     // with its own env / provider brings its own credentials)
@@ -759,6 +793,35 @@ export class Runtime {
       .filter(Boolean)
       .join("\n")
 
+    try {
+      return await this.startAgent(rt, params, { adapter, profile, model, approval, systemPrompt })
+    } catch (e) {
+      // whatever failed after agent.spawned: the card must not stay up as a live agent
+      if (this.state.agents.get(agentId)?.status !== "exited") {
+        const message = e instanceof Error ? e.message : String(e)
+        rt.closing = true
+        this.emit({ type: "agent.exited", data: { code: null, reason: message } }, agentId)
+        await this.onExited(rt, message)
+      }
+      throw e
+    }
+  }
+
+  /** The part of spawn() after agent.spawned: provider, workspace, the adapter session, first prompt. */
+  private async startAgent(
+    rt: AgentRuntime,
+    params: SpawnArgs,
+    s: {
+      adapter: AgentAdapter
+      profile: BatonConfig["agents"][string] | undefined
+      model: string | undefined
+      approval: ApprovalMode
+      systemPrompt: string
+    },
+  ): Promise<AgentInfo> {
+    const { adapter, profile, model, approval, systemPrompt } = s
+    const info = rt.info
+    const { agentId, name } = info
     const providerId = profile?.provider
     const providerCfg = providerId ? this.config.providers[providerId] : undefined
     const provider = providerCfg
@@ -828,9 +891,11 @@ export class Runtime {
       },
     }
     rt.startCfg = { ...startCfg, resumeId: undefined }
+    const settled = this.startGate(rt)
     try {
       session = await adapter.start(startCfg, this.sessionContext(rt, ac.signal))
     } catch (e) {
+      settled()
       rt.startAbort = undefined
       rt.earlyAnswers = undefined
       const message = e instanceof Error ? e.message : String(e)
@@ -846,11 +911,13 @@ export class Runtime {
     if (rt.closing) {
       // killed (or exited) while the adapter was starting: nobody else would ever close this session
       rt.earlyAnswers = undefined
-      await Promise.race([session.close().catch(() => {}), new Promise((r) => setTimeout(r, 5000))])
+      this.closeLateSession(rt, session)
+      settled()
       throw new Error(`${name} was stopped while starting`)
     }
     rt.session = session
     this.leftovers.track(agentId, session.pids?.() ?? [])
+    settled()
     if (params.restore) {
       rt.restoredFrom = params.restore
       this.freshSession(rt, params.resumeId, params.restore)
@@ -960,9 +1027,11 @@ export class Runtime {
     const ac = new AbortController()
     rt.startAbort = ac
     let session: AgentSession
+    const settled = this.startGate(rt)
     try {
       session = await rt.adapter.start({ ...cfg, name: rt.info.name, approval, resumeId: s.resumeId }, this.sessionContext(rt, ac.signal))
     } catch (e) {
+      settled()
       rt.startAbort = undefined
       const message = e instanceof Error ? e.message : String(e)
       if (rt.closing) throw new Error(`${rt.info.name} was stopped while waking`)
@@ -975,12 +1044,14 @@ export class Runtime {
     }
     rt.startAbort = undefined
     if (rt.closing) {
-      await Promise.race([session.close().catch(() => {}), new Promise((r) => setTimeout(r, 5000))])
+      this.closeLateSession(rt, session)
+      settled()
       throw new Error(`${rt.info.name} was stopped while waking`)
     }
     rt.sleeping = undefined
     rt.session = session
     this.leftovers.track(agentId, session.pids?.() ?? [])
+    settled()
     this.freshSession(rt, s.resumeId, { runId: this.runId, agentId })
     rt.idleSince = rt.lastEventAt = Date.now()
     const st = this.state.agents.get(agentId)?.status
@@ -1030,6 +1101,9 @@ export class Runtime {
   private onAgentEvent(rt: AgentRuntime, ev: AgentEvent) {
     if (this.closed) return
     const agentId = rt.info.agentId
+    // already reported gone (killed: kill() says so first): the adapter's own exit and anything
+    // it sends while shutting down would bring the card back or record the exit twice
+    if (this.state.agents.get(agentId)?.status === "exited") return
     if (ev.type === "permission.resolved" && this.resolvedRequests.has(ev.data.requestId)) return
     // the user's answer is recorded already; a cancel the adapter reports afterwards changes nothing
     if (ev.type === "question.answered" && !this.state.questions.has(ev.data.requestId)) return
@@ -1236,14 +1310,22 @@ export class Runtime {
       this.reportResult(rt, "failed")
     } else this.collab.onResult(rt, "failed")
     if (!this.closed) this.reviewLoops.onReviewerExit(rt, reason)
-    if (!this.closed) await this.collab.remove(rt.info.agentId).catch(() => {})
-    // the entry stays (names, reviews and results still refer to it); what it held goes
-    rt.session = undefined
-    this.sweepLeftovers(rt, true, worktree)
     rt.inbox.length = 0
     rt.deliveries.length = 0
     rt.turnEdits.clear()
     rt.openTools.clear()
+    // removing a worktree runs git: nobody waits for it (kill answers without it)
+    rt.cleanedUp = (async () => {
+      // the leftover sweep looks at what the session's tree left behind: after it ended
+      // killed while its adapter was starting: the late session's close comes first
+      if (rt.startSettled) await rt.startSettled
+      if (rt.sleepClose) await rt.sleepClose
+      if (rt.sessionClosed) await rt.sessionClosed
+      if (!this.closed) await this.collab.remove(rt.info.agentId).catch(() => {})
+      // the entry stays (names, reviews and results still refer to it); what it held goes
+      rt.session = undefined
+      this.sweepLeftovers(rt, true, worktree)
+    })()
   }
 
   private authHinted = new Set<string>()
@@ -1326,16 +1408,57 @@ export class Runtime {
     await rt.session.interrupt()
   }
 
+  /**
+   * Stop an agent. It is reported gone at once; its session closes in the background (a grace of
+   * killGraceMs, then its process tree is force-ended) and its workspace is cleaned up after.
+   */
   async kill(agentId: string): Promise<void> {
     const rt = this.agents.get(agentId)
     if (!rt || rt.closing) return
     rt.closing = true
     rt.startAbort?.abort()
-    try {
-      await Promise.race([rt.session?.close(), new Promise((r) => setTimeout(r, 5000))])
-    } catch {}
     if (this.state.agents.get(agentId)?.status !== "exited") this.emit({ type: "agent.exited", data: { code: 0, reason: "killed" } }, agentId)
+    if (rt.session) this.closeSession(rt, rt.session)
     await this.onExited(rt, "killed")
+  }
+
+  /** Mark an adapter start under way; call the result once the session is kept or being closed. */
+  private startGate(rt: AgentRuntime): () => void {
+    let done!: () => void
+    rt.startSettled = new Promise<void>((r) => {
+      done = r
+    })
+    return done
+  }
+
+  /** A session that started after its agent was killed: track what it runs, then close it. */
+  private closeLateSession(rt: AgentRuntime, session: AgentSession) {
+    this.leftovers.track(rt.info.agentId, session.pids?.() ?? [])
+    void this.closeSession(rt, session)
+  }
+
+  /** Close a session in the background: gracefully for killGraceMs, then end its process tree. */
+  private closeSession(rt: AgentRuntime, session: AgentSession): Promise<void> {
+    if (rt.sessionClosed) return rt.sessionClosed
+    const pids = session.pids?.() ?? []
+    const grace = this.killGraceMs
+    rt.sessionClosed = (async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const closed = await Promise.race([
+        Promise.resolve()
+          .then(() => session.close())
+          .then(
+            () => true,
+            () => true,
+          ),
+        new Promise<false>((r) => {
+          timer = setTimeout(() => r(false), grace)
+        }),
+      ])
+      clearTimeout(timer)
+      if (!closed) await Promise.all(pids.map((pid) => killProcessTree(pid, "SIGKILL").catch(() => {})))
+    })()
+    return rt.sessionClosed
   }
 
   /** After an agent stopped (its tree already ended): look for what it left running. */
@@ -2674,6 +2797,8 @@ export class Runtime {
     // what was still running is what resuming this run brings back (agents killed earlier stay gone)
     const agents = [...this.agents.values()].filter((a) => !a.closing).map((a) => a.info.agentId)
     await Promise.all([...this.agents.keys()].map((id) => this.kill(id)))
+    // kill() doesn't wait for sessions to close or worktrees to go: shutting down does
+    await Promise.all([...this.agents.values()].flatMap((a) => [a.sessionClosed, a.cleanedUp]))
     // rules and resources.leftovers still apply; what nobody decided keeps running
     if (this.leftoverSweeps.size) await Promise.race([Promise.all([...this.leftoverSweeps]), new Promise((r) => setTimeout(r, 20_000))])
     this.leftovers.close()

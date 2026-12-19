@@ -402,7 +402,7 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
     }
     case "kill": {
       const targets = args[0] === "all" ? [...rt.agents.values()].filter((a) => !a.info.isOrchestrator && !a.closing) : [byName(args[0])]
-      for (const t of targets) await rt.kill(t.info.agentId)
+      await Promise.all(targets.map((t) => rt.kill(t.info.agentId)))
       return { routedTo: targets.map((t) => t.info.name), command: cmd, output: `killed ${targets.length}` }
     }
     case "handback": {

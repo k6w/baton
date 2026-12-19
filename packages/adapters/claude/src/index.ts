@@ -15,7 +15,7 @@ import {
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk"
 import type { AgentAdapter, AgentEvent, AgentSession, DetectResult, ModelDetail, PermissionOptionKind, PromptInput, SessionConfig } from "@batonsh/protocol"
-import { AsyncQueue, DEFAULT_PERMISSION_OPTIONS, deferred, defineAdapter, newId, parseVersion, runCapture } from "@batonsh/protocol"
+import { AsyncQueue, DEFAULT_PERMISSION_OPTIONS, deferred, defineAdapter, killProcessTree, newId, parseVersion, runCapture } from "@batonsh/protocol"
 import { cachedModels, FALLBACK_MODELS, probeModels, readModels } from "./models.ts"
 import { baseOptions, buildEnv, permissionModeFor, resolveBinary } from "./options.ts"
 import { ASK_TOOL, askUser, cancelQuestions, type QuestionHost } from "./questions.ts"
@@ -35,6 +35,10 @@ const INIT_TIMEOUT_MS = 30_000
 /** After interrupt(), close the turn ourselves if no result frame arrives in time. */
 const INTERRUPT_GRACE_MS = 10_000
 const CLOSE_TIMEOUT_MS = 5_000
+/** close(): how long the CLI gets to exit after its input ends, before it is aborted. */
+const CLOSE_GRACE_MS = 1_500
+/** close(): after the abort, how long before its whole process tree is SIGKILLed. */
+const CLOSE_KILL_MS = 1_000
 /** stderr kept for start-failure messages. */
 const STDERR_TAIL = 4_000
 
@@ -400,12 +404,30 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
       input.close()
       const done = await withTimeout(
         loop.then(() => true),
-        CLOSE_TIMEOUT_MS,
+        CLOSE_GRACE_MS,
       )
       if (!done) {
         abort.abort()
-        q.close()
-        await withTimeout(loop, CLOSE_TIMEOUT_MS)
+        try {
+          q.close()
+        } catch {}
+        // the SDK's own abort path waits out more grace (then SIGTERM, then SIGKILL 5 s later):
+        // a CLI that still hasn't gone ends now, with everything it started
+        if (
+          (await withTimeout(
+            loop.then(() => true),
+            CLOSE_KILL_MS,
+          )) === undefined &&
+          cliPid
+        )
+          await killProcessTree(cliPid, "SIGKILL").catch(() => {})
+        if (
+          (await withTimeout(
+            loop.then(() => true),
+            CLOSE_KILL_MS,
+          )) === undefined
+        )
+          ctx.log("warn", "claude session still winding down after its process tree was killed; not waiting for it")
       }
     },
   }

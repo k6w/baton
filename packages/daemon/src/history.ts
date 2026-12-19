@@ -7,7 +7,7 @@ import { existsSync } from "node:fs"
 import { type FeedItem, formatCost, formatDuration, RunState, titleFromTask } from "@batonsh/kernel"
 import type { AgentInfo, BatonEvent } from "@batonsh/protocol"
 import { renderRunReport } from "./report-html.ts"
-import type { AgentRuntime, Runtime } from "./runtime.ts"
+import { type AgentRuntime, DAEMON_RESTARTED, type Runtime } from "./runtime.ts"
 import type { UndoEntry } from "./workspace.ts"
 
 export interface RunSummary {
@@ -244,6 +244,10 @@ interface PastAgent {
   session?: string
   workspace?: { path: string; branch?: string; base?: string; mode: string }
   exitedAt?: number
+  /** When it was spawned (a run.ended before that doesn't speak for it). */
+  spawnedAt?: number
+  /** Its exit was the daemon dying, recorded when the run continued: it was still running. */
+  restarted?: boolean
 }
 
 /**
@@ -258,7 +262,7 @@ export function resumableAgents(events: BatonEvent[]): { oldId: string; agent: P
     const a = e.agentId ? agents.get(e.agentId) : undefined
     switch (e.type) {
       case "agent.spawned":
-        agents.set(e.data.agentId, { info: { ...e.data } })
+        agents.set(e.data.agentId, { info: { ...e.data }, spawnedAt: e.ts })
         break
       case "agent.updated":
         if (a) for (const [k, v] of Object.entries(e.data)) if (v !== undefined) (a.info as Record<string, unknown>)[k] = v
@@ -267,7 +271,10 @@ export function resumableAgents(events: BatonEvent[]): { oldId: string; agent: P
         if (a) a.session = e.data.sessionId
         break
       case "agent.exited":
-        if (a) a.exitedAt ??= e.ts
+        if (a && a.exitedAt === undefined) {
+          a.exitedAt = e.ts
+          if (e.data.reason === DAEMON_RESTARTED) a.restarted = true
+        }
         break
       case "workspace.created":
         if (a) a.workspace = e.data
@@ -281,8 +288,9 @@ export function resumableAgents(events: BatonEvent[]): { oldId: string; agent: P
     }
   }
   const alive = (id: string, a: PastAgent) => {
-    if (ended?.agents) return ended.agents.includes(id)
-    if (a.exitedAt === undefined) return true
+    // run.ended lists who was running then; an agent spawned after it (a continued run) isn't on it
+    if (ended?.agents && (a.spawnedAt === undefined || a.spawnedAt <= ended.ts)) return ended.agents.includes(id)
+    if (a.exitedAt === undefined || a.restarted) return true
     return !!ended && ended.ts - a.exitedAt <= SHUTDOWN_WINDOW_MS
   }
   const byName = new Map<string, { oldId: string; agent: PastAgent }>()
@@ -325,7 +333,23 @@ export function undoEntries(events: BatonEvent[], ids: Map<string, string> = new
  * come back with their native sessions (adapters that support resume) and their worktrees.
  * Only lifecycle events and each agent's latest events are read, so a big run resumes quickly.
  */
-export async function resumeRun(rt: Runtime, runId: string): Promise<string[]> {
+export function resumeRun(rt: Runtime, runId: string): Promise<string[]> {
+  // the daemon (continuing an unfinished run), the CLI and an update restart can all ask at once:
+  // one resume per run at a time, the others share it
+  const runs = resuming.get(rt) ?? new Map<string, Promise<string[]>>()
+  resuming.set(rt, runs)
+  const inFlight = runs.get(runId)
+  if (inFlight) return inFlight
+  const p = doResume(rt, runId).finally(() => {
+    if (runs.get(runId) === p) runs.delete(runId)
+  })
+  runs.set(runId, p)
+  return p
+}
+
+const resuming = new WeakMap<Runtime, Map<string, Promise<string[]>>>()
+
+async function doResume(rt: Runtime, runId: string): Promise<string[]> {
   const events = rt.store.query({ runId, types: LIFECYCLE_TYPES })
   if (!events.length) throw new Error(`no run ${runId}`)
   const history = (oldId: string, newId: string) => {
@@ -349,7 +373,8 @@ export async function resumeRun(rt: Runtime, runId: string): Promise<string[]> {
   try {
     rt.planDoc.adopt(runId)
   } catch {}
-  const live = new Set([...rt.agents.values()].filter((a) => !a.closing).map((a) => a.info.name.toLowerCase()))
+  // read per agent, not once: what started meanwhile (another resume, a spawn) counts too
+  const live = () => new Set([...rt.agents.values()].filter((a) => !a.closing).map((a) => a.info.name.toLowerCase()))
   // the lead first: a message typed meanwhile waits for it instead of starting a fresh lead
   const resumable = resumableAgents(events).sort((x, y) => Number(!!y.agent.info.isOrchestrator) - Number(!!x.agent.info.isOrchestrator))
   for (const { oldId, agent } of resumable) {
@@ -360,7 +385,7 @@ export async function resumeRun(rt: Runtime, runId: string): Promise<string[]> {
       if (r.started) started.push(r.lead.info.name)
       continue
     }
-    if (live.has(info.name.toLowerCase())) continue
+    if (live().has(info.name.toLowerCase())) continue
     const ws = agent.workspace
     const adopt = ws?.mode === "worktree" && existsSync(ws.path) ? ws : undefined
     try {

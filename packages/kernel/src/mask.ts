@@ -61,9 +61,19 @@ function isIpv6(m: string): boolean {
 }
 
 function isPhone(m: string): boolean {
+  // phone-shaped: a country code, an area code in parentheses, or dash / dot separators — not
+  // space-separated numbers ("tokens 1024 2048 4096")
+  if (!m.startsWith("+") && !m.includes("(") && !/\d[.-]\d/.test(m)) return false
   const digits = m.replace(/\D/g, "").length
   return m.startsWith("+") ? digits >= 8 && digits <= 15 : digits >= 10 && digits <= 12
 }
+
+/** Hostnames that are ordinary words: never masked on their own. */
+const COMMON_HOSTS = new Set(
+  "localhost local server laptop desktop macbook macbook-pro macbook-air imac mac-mini ubuntu debian fedora arch linux build builder runner worker devbox workstation home work test main master admin user node host default docker container sandbox router gateway raspberrypi".split(
+    " ",
+  ),
+)
 
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
@@ -81,21 +91,30 @@ function cachedRe(key: string, make: () => RegExp): RegExp {
   return re
 }
 
+// where a path segment ends: not in the middle of a name ("al" in "alex", "al.bak"), but a full stop may follow
+const PATH_END = "(?![\\w-]|\\.[\\w-])"
+
 /** `text` with secrets, emails, addresses, phone numbers, the home directory, username and hostname masked. */
 export function maskForDisplay(text: string, ctx: MaskContext = localMaskContext()): string {
   if (!text) return text
   let out = redactSecrets(text).text
   const { home, user, host } = ctx
-  if (home && home.length > 1 && out.includes(home)) out = out.split(home).join("~")
+  if (home && home.length > 1 && out.includes(home)) {
+    // the whole folder only: "/Users/al" must not eat into "/Users/alex" or "/Users/al.bak", nor "x/Users/al"
+    // become "x~"; but a sentence's full stop ("is /Users/al.") and a URL ("file:///Users/al") are fine
+    const re = cachedRe(`d:${home}`, () => new RegExp(`(?<![\\w.\\\\~-])(?<![^:/]/)${escapeRe(home)}${PATH_END}`, "g"))
+    out = out.replace(re, "~")
+  }
   if (user && user.length > 1 && out.includes(user)) {
     // only inside home-like paths: a username that is a common word ("dev") stays elsewhere
-    const re = cachedRe(`u:${user}`, () => new RegExp(`([/\\\\](?:Users|home|export/home)[/\\\\])${escapeRe(user)}(?![\\w.-])`, "gi"))
+    const re = cachedRe(`u:${user}`, () => new RegExp(`([/\\\\](?:Users|home|export/home)[/\\\\])${escapeRe(user)}${PATH_END}`, "gi"))
     out = out.replace(re, `$1${MASK}`)
   }
-  if (host && host.length > 2) {
-    const base = host.replace(/\.local$/i, "")
-    if (base.length > 2 && out.toLowerCase().includes(base.toLowerCase())) {
-      const re = cachedRe(`h:${base}`, () => new RegExp(`(?<![\\w-])${escapeRe(base)}(?:\\.local)?(?![\\w-])`, "gi"))
+  if (host) {
+    const base = host.replace(/\.(?:local|lan|home|localdomain)$/i, "")
+    // a short or everyday name ("dev", "server", "localhost") would mask every such word
+    if (base.length >= 4 && !COMMON_HOSTS.has(base.toLowerCase()) && out.toLowerCase().includes(base.toLowerCase())) {
+      const re = cachedRe(`h:${base}`, () => new RegExp(`(?<![\\w-])${escapeRe(base)}(?:\\.(?:local|lan|home|localdomain))?(?![\\w-])`, "gi"))
       out = out.replace(re, MASK)
     }
   }

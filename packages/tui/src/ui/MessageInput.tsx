@@ -11,6 +11,7 @@ import { useUi } from "../context.ts"
 import { width as sw } from "../lines.ts"
 import { imagePath, type PasteStore, shouldCollapse } from "../paste.ts"
 import { type VimState, vimKey } from "../vim.ts"
+import { maskRef } from "./mask-input.ts"
 
 export const MESSAGE_MAX_ROWS = 8
 
@@ -166,6 +167,8 @@ export function MessageInput(props: MessageInputProps) {
     <textarea
       ref={(r: TextareaRenderable) => {
         ref = r
+        // streamer mode: a key typed or pasted here is painted over (the value stays what you typed)
+        maskRef(r, () => ui.theme().textSubtle)
         props.ref?.(r)
       }}
       height={rows()}

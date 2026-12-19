@@ -622,7 +622,7 @@ async function cmdDoctor() {
       a.auth === "ok"
         ? c.green(`logged in${a.authMethod ? ` · ${a.authMethod}` : ""}`)
         : a.auth === "missing"
-          ? c.red(`not logged in${a.authHint ? ` — ${a.authHint}` : ""}`)
+          ? c.yellow(`not logged in${a.authHint ? ` — ${a.authHint}` : ""}`)
           : c.yellow("auth unknown")
     console.log(`  ${c.green("●")} ${a.id.padEnd(14)} ${c.dim(`v${a.version ?? "?"} · ${a.protocols.join(", ")}`)}  ${auth}`)
   }
@@ -659,7 +659,7 @@ async function cmdAgents() {
   for (const a of await detectAgents()) {
     const status = a.installed ? c.green("●") : c.dim("○")
     const detail = a.installed
-      ? `${c.dim(`v${a.version ?? "?"}`)} ${a.auth === "ok" ? c.green(`logged in${a.authMethod ? ` · ${a.authMethod}` : ""}`) : a.auth === "missing" ? c.red("not logged in") : c.dim("auth ?")}`
+      ? `${c.dim(`v${a.version ?? "?"}`)} ${a.auth === "ok" ? c.green(`logged in${a.authMethod ? ` · ${a.authMethod}` : ""}`) : a.auth === "missing" ? c.yellow("not logged in") : c.dim("auth ?")}`
       : c.dim("not installed")
     console.log(`${status} ${a.id.padEnd(14)} ${a.displayName.padEnd(18)} ${detail}`)
   }
@@ -871,7 +871,7 @@ async function cmdLogin(args: Args) {
     console.log(c.bold("Sign in to an agent") + c.dim(" — each runs its own login; Baton never sees your credentials\n"))
     for (const [i, a] of choices.entries())
       console.log(
-        `  ${c.bold(String(i + 1))}  ${a.id.padEnd(14)} ${a.auth === "ok" ? c.green(`logged in${a.authMethod ? ` · ${a.authMethod}` : ""}`) : a.auth === "missing" ? c.red("not logged in") : c.dim("unknown")}`,
+        `  ${c.bold(String(i + 1))}  ${a.id.padEnd(14)} ${a.auth === "ok" ? c.green(`logged in${a.authMethod ? ` · ${a.authMethod}` : ""}`) : a.auth === "missing" ? c.yellow("not logged in") : c.dim("unknown")}`,
       )
     if (!process.stdin.isTTY) return
     process.stdout.write("\nwhich one? ")

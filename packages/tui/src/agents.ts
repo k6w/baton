@@ -43,6 +43,15 @@ export function detectedAgents(client: BatonClient | undefined): Detected[] {
   return cache.list
 }
 
+/**
+ * How a picker draws an agent's state. Not installed is neutral, not an error: the theme's muted text
+ * (works on every theme, terminal-palette ones included) and a hollow glyph. Signed out is the
+ * warning tone at most; red stays for real failures.
+ */
+export function agentNoteTone(note: string | undefined): "muted" | "warning" | undefined {
+  return note === "not installed" ? "muted" : note === "signed out" ? "warning" : note ? "muted" : undefined
+}
+
 /** What an adapter picker cycles through: installed agents (signed-out marked), plus the current value, plus "auto" if allowed. */
 export function agentOptions(found: readonly Detected[], current: string, opts: { auto?: boolean } = {}): AgentOption[] {
   const out: AgentOption[] = opts.auto ? [{ id: "", note: "auto" }] : []

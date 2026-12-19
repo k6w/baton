@@ -392,6 +392,11 @@ export interface ViewOptions {
   versions?: Map<string, number>
 }
 
+/**
+ * The web view's data. With streamer mode on, streamer.ts masks every string in it except fields
+ * named like identifiers (id, kind, status, role, mode, state, verb, …, and any *Id / *Ids / *Key):
+ * a new field the page posts back or matches on must be named that way, or it arrives masked.
+ */
 export function buildView(s: RunState, opts: ViewOptions = {}) {
   const name = (id: string) =>
     id === "user" ? "you" : id === s.orchestratorId ? "lead" : (s.agents.get(id)?.name ?? s.findAgent(id)?.name ?? (id === "baton" ? "baton" : id))

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { stateDir } from "@batonsh/kernel"
@@ -635,6 +635,63 @@ token ${secret} rejected`,
     )
     expect(deviceName("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126 Safari/537.36 Edg/126")).toBe("Windows · Edge")
     expect(deviceName(undefined)).toBe("Browser")
+  })
+})
+
+describe("streamer mode", () => {
+  test("on in the app (ui.json): the web view gets masked text and real ids; off: the real text", async () => {
+    await api("/api/submit", { text: "write to bob@corp-mail.io about it" })
+    const view = async () => (await (await api("/api/view")).json()) as { agents: { id: string }[] }
+    const before = await view()
+    expect(JSON.stringify(before)).toContain("bob@corp-mail.io")
+    const ui = join(stateDir(), "ui.json")
+    mkdirSync(stateDir(), { recursive: true })
+    try {
+      writeFileSync(ui, JSON.stringify({ streamer: true }))
+      const on = await view()
+      expect(JSON.stringify(on)).not.toContain("bob@corp-mail.io")
+      expect(on.agents.map((a) => a.id)).toEqual(before.agents.map((a) => a.id))
+    } finally {
+      writeFileSync(ui, JSON.stringify({ streamer: false }))
+      // (a later mtime, so the flip back is seen even within the file system's time resolution)
+      const t = new Date(Date.now() + 5000)
+      utimesSync(ui, t, t)
+    }
+    expect(JSON.stringify(await view())).toContain("bob@corp-mail.io")
+  })
+})
+
+describe("streamer mode: learn offers", () => {
+  test("an offer's text, shown masked, applied unedited saves the real text; a still-masked edit is refused", async () => {
+    const w = await d.runtime.spawn({ adapter: "mock", name: "learner", options: { speed: 0 } })
+    const offer = async () => {
+      await Bun.sleep(20)
+      return [...d.runtime.state.learnOffers.values()].find((o) => o.agentId === w.agentId)
+    }
+    await d.runtime.userInput(w.agentId, "no, don't email bob@corp-mail.io about releases")
+    let o = await offer()
+    expect(o?.text).toContain("bob@corp-mail.io")
+    const ui = join(stateDir(), "ui.json")
+    mkdirSync(stateDir(), { recursive: true })
+    try {
+      writeFileSync(ui, JSON.stringify({ streamer: true }))
+      const v = (await (await api("/api/view")).json()) as { attention: { requestId?: string; learn?: { text: string } }[] }
+      const shown = v.attention.find((a) => a.requestId === o!.offerId)?.learn?.text ?? ""
+      expect(shown).not.toContain("bob@corp-mail.io")
+      expect(shown).toContain("•••")
+      // edited, but the masked part kept: refused (it would save "•••")
+      const bad = await api("/api/learn/apply", { offerId: o!.offerId, target: "note", text: `${shown} Ever.` })
+      expect(bad.status).toBe(400)
+      // the box as it was sent: the real text is saved
+      const r = (await (await api("/api/learn/apply", { offerId: o!.offerId, target: "note", text: shown })).json()) as { learned: { text: string } }
+      expect(r.learned.text).toContain("bob@corp-mail.io")
+    } finally {
+      writeFileSync(ui, JSON.stringify({ streamer: false }))
+      const t = new Date(Date.now() + 5000)
+      utimesSync(ui, t, t)
+    }
+    o = await offer()
+    expect(o).toBeUndefined()
   })
 })
 

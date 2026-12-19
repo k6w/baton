@@ -56,6 +56,7 @@ import { extraPaletteItems, withPreviews } from "./palette-items.ts"
 import { tabTitle } from "./run-title.ts"
 import type { Prefs } from "./state.ts"
 import { buildSystemTheme } from "./system-theme.ts"
+import { maskText } from "./ui/mask.ts"
 
 const debugKeys = process.env.BATON_DEBUG_KEYS
 
@@ -372,7 +373,9 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
     ui.version()
     if (!ui.config.ui.tab_title) return
     const n = urgentCount(attentionItems(ui.run))
-    const title = tabTitle({ urgent: n, projectName: ui.run.projectName, title: ui.run.title })
+    // streamer mode: the tab title is on screen too (maskText reads the pref, so a toggle re-runs this)
+    // (masked before tabTitle clips it: a clipped "bob@cor…" would no longer look like an email)
+    const title = tabTitle({ urgent: n, projectName: maskText(ui.run.projectName), title: ui.run.title && maskText(ui.run.title) })
     if (title !== lastTitle) {
       lastTitle = title
       // must not run inside a render phase (OpenTUI session control) — defer to the next tick

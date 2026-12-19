@@ -12,6 +12,7 @@ import type { Line } from "../lines.ts"
 import { clip } from "../lines.ts"
 import { type Conversation, chatRows, conversations, unansweredAll } from "../threads.ts"
 import { shortMs } from "../timeline.ts"
+import { maskRef } from "../ui/mask-input.ts"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
 import { Modal } from "./Overlays.tsx"
@@ -181,6 +182,7 @@ export function ConversationView(props: ConversationViewProps) {
           <input
             ref={(el: InputRenderable) => {
               input = el
+              maskRef(el, () => ui.theme().textSubtle)
             }}
             flexGrow={1}
             focused

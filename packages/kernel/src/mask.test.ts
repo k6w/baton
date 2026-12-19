@@ -75,6 +75,42 @@ describe("maskForDisplay", () => {
     expect(m("host Alices-MacBook-Pro.local up")).toBe(`host ${MASK} up`)
   })
 
+  test("home: the whole folder only (no prefix matches inside a longer name or path)", () => {
+    const al = (x: string) => maskForDisplay(x, { home: "/Users/al", user: "al", host: "" })
+    expect(al("/Users/al/y")).toBe("~/y")
+    expect(al("cd /Users/al")).toBe("cd ~")
+    expect(al('"/Users/al"')).toBe('"~"')
+    expect(al("/Users/alex/y")).toBe("/Users/alex/y")
+    expect(al("path/Users/al")).toBe("path/Users/al".replace("/Users/al", `/Users/${MASK}`))
+    expect(al("/Users/al.bak")).toBe("/Users/al.bak")
+    // end of a sentence, and URLs
+    expect(al("Home is /Users/al.")).toBe("Home is ~.")
+    expect(al("open file:///Users/al/x")).toBe("open file://~/x")
+    expect(al("C:/Users/al/y")).toBe("C:~/y")
+    const bob = (x: string) => maskForDisplay(x, { home: "/home/bob", user: "bob", host: "" })
+    expect(bob("/home/bobby/x and /home/bob/x")).toBe("/home/bobby/x and ~/x")
+  })
+
+  test("hostname: short or everyday names stay; real ones are masked", () => {
+    expect(maskForDisplay("dev server is up", { host: "dev" })).toBe("dev server is up")
+    expect(maskForDisplay("the server is up", { host: "server" })).toBe("the server is up")
+    expect(maskForDisplay("on localhost:3000", { host: "localhost" })).toBe("on localhost:3000")
+    expect(maskForDisplay("ssh jdoe-x1.lan", { host: "jdoe-x1.lan" })).toBe(`ssh ${MASK}`)
+  })
+
+  test("phone: phone-shaped only, never space-separated numbers", () => {
+    for (const s of ["tokens 1024 2048 4096", "415 555 0132", "sizes 1280 720 1080 1920", "12 345 6789"]) expect(m(s)).toBe(s)
+    expect(m("+1 415 555 0132")).toBe(MASK)
+    expect(m("415.555.0132")).toBe(MASK)
+  })
+
+  test("Stripe secret, restricted and webhook keys", () => {
+    for (const k of ["sk_live_51HxAbCdEfGhIjKlMnOp", "rk_test_51HxAbCdEfGhIjKlMnOpQr", "whsec_AbCdEfGhIjKlMnOpQrStUv"])
+      expect(m(`key ${k} end`)).toBe(`key ${REDACTED} end`)
+    // publishable keys are meant to be public
+    expect(m("pk_live_51HxAbCdEfGhIjKlMnOp")).toBe("pk_live_51HxAbCdEfGhIjKlMnOp")
+  })
+
   test("idempotent, and plain text is returned as is", () => {
     const s = "a@b.io at 192.168.0.1, /Users/alice/x, +1 415 555 0132, PASSWORD=abcdefgh1"
     const once = m(s)

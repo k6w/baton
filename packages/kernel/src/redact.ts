@@ -51,6 +51,9 @@ const RULES: Rule[] = [
   { re: /\bxox[abposr]-[A-Za-z0-9-]{10,200}/g, to: whole },
   { re: /https:\/\/hooks\.slack\.com\/(?:services|workflows|triggers)\/[A-Za-z0-9/_-]{10,200}/g, to: whole },
   { re: /\bnpm_[A-Za-z0-9]{30,200}/g, to: whole },
+  // Stripe secret / restricted keys and webhook signing secrets
+  { re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,200}/g, to: whole },
+  { re: /\bwhsec_[A-Za-z0-9]{20,200}/g, to: whole },
   { re: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, to: whole },
   { re: /\bAIza[A-Za-z0-9_-]{35}/g, to: whole },
   // JSON web tokens: three base64url segments

@@ -303,7 +303,7 @@ export async function initProject(opts: InitOptions): Promise<{ created: string[
   const agents = await detectAgents()
   for (const a of agents.filter((x) => x.installed)) {
     const auth =
-      a.auth === "ok" ? c.green("logged in") : a.auth === "missing" ? c.red(`not logged in${a.authHint ? ` — ${a.authHint}` : ""}`) : c.dim("auth unknown")
+      a.auth === "ok" ? c.green("logged in") : a.auth === "missing" ? c.yellow(`not logged in${a.authHint ? ` — ${a.authHint}` : ""}`) : c.dim("auth unknown")
     say(`  ${c.green("●")} ${a.id.padEnd(14)} ${c.dim(`v${a.version ?? "?"}`)}  ${auth}`)
   }
   const missing = agents.filter((a) => !a.installed).map((a) => a.id)

@@ -25,7 +25,7 @@ import type { InputRenderable } from "@opentui/core"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
 import { createMemo, createSignal, Show } from "solid-js"
 import { agentLook } from "../agent-style.ts"
-import { type AgentOption, agentOptions, detectedAgents } from "../agents.ts"
+import { type AgentOption, agentNoteTone, agentOptions, detectedAgents } from "../agents.ts"
 import { useUi } from "../context.ts"
 import { type CommandDef, keyString } from "../keymap.ts"
 import { presetNames } from "../layout-presets.ts"
@@ -33,6 +33,7 @@ import { clip, type Line, type Seg, width as sw, wrap } from "../lines.ts"
 import { modelsFor } from "../models.ts"
 import { playSound, SOUND_KINDS } from "../sound.ts"
 import { PREF_KEYS, type Prefs } from "../state.ts"
+import { maskRef } from "../ui/mask-input.ts"
 import { toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
 import { choice, keycap, slider, swatch, toggle } from "../ui/widgets.ts"
@@ -479,10 +480,12 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
           ]
         const look = agentLook(ui, { adapter: id, name: id })
         const note = detectedAgents(ui.client).length ? pickable(s).find((o) => o.id === id)?.note : undefined
+        // not installed: neutral (muted, hollow glyph), never an error
+        const missing = note === "not installed"
         return [
-          { text: `${look.glyph} `, fg: look.color, bold: true },
-          { text: id, fg: t.accent, bold: active },
-          ...(note ? [{ text: `  ${note}`, fg: t.warning }] : []),
+          { text: `${missing ? "○" : look.glyph} `, fg: missing ? t.textMuted : look.color, bold: !missing },
+          { text: id, fg: missing ? t.textMuted : t.accent, bold: active },
+          ...(note ? [{ text: `  ${note}`, fg: agentNoteTone(note) === "warning" ? t.warning : t.textMuted }] : []),
         ]
       }
       case "list": {
@@ -706,6 +709,7 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
         <box height={1} flexDirection="row">
           <Txt value={toStyled([{ segs: [{ text: "/ ", fg: ui.theme().primary, bold: true }] }], 2)} />
           <input
+            ref={(r: InputRenderable) => maskRef(r, () => ui.theme().textSubtle)}
             flexGrow={1}
             focused
             backgroundColor="transparent"
@@ -752,6 +756,7 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
               editRef = r
               const v = value(editing()!)
               r.value = v === undefined || v === null ? "" : Array.isArray(v) ? v.join(", ") : String(v)
+              maskRef(r, () => ui.theme().textSubtle)
             }}
             flexGrow={1}
             focused

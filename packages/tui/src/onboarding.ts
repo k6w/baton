@@ -208,7 +208,7 @@ export function doctorChecks(i: DoctorInput): DoctorCheck[] {
       if (a.auth === "ok") add("Agents", "ok", `${a.id}${v} · logged in${a.authMethod ? ` · ${a.authMethod}` : ""}`)
       else if (a.auth === "missing") {
         const cmd = loginCommand(a)
-        add("Agents", "bad", `${a.id}${v} · not logged in`, cmd ? { label: `copy \`${cmd}\``, kind: "copy", value: cmd } : undefined)
+        add("Agents", "warn", `${a.id}${v} · not logged in`, cmd ? { label: `copy \`${cmd}\``, kind: "copy", value: cmd } : undefined)
       } else add("Agents", "warn", `${a.id}${v} · can't tell if it's logged in`)
     }
   }

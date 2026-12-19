@@ -19,7 +19,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { hostname, networkInterfaces, userInfo } from "node:os"
 import { join } from "node:path"
-import { digest, digestText, projectName, redactDeep, redactSecrets, stateDir } from "@batonsh/kernel"
+import { digest, digestText, MASK, projectName, redactDeep, redactSecrets, stateDir } from "@batonsh/kernel"
 import type { PendingQuestion, WrongProjectView } from "@batonsh/protocol"
 import qrcode from "qrcode-generator"
 import { hostAllowed, hostOf, misdirected } from "./host-guard.ts"
@@ -34,6 +34,7 @@ import { REMOTE_PAGE } from "./remote-page.ts"
 import { formatSpan, parseDuration, SHARE_DEFAULT_TTL_MS, type ShareInfo, shareStore } from "./remote-shares.ts"
 import { sleepNow } from "./resources.ts"
 import type { Runtime } from "./runtime.ts"
+import { maskShown, streamerMode } from "./streamer.ts"
 import { buildView, memoryPanel, type WebView } from "./web-view.ts"
 
 export interface RemoteServer {
@@ -216,7 +217,7 @@ export interface ViewAccess {
  * redacted — feeds, diffs, tool output, names — since it may be on someone else's screen.
  */
 export function viewFor(rt: Runtime, caller: Caller, opts: { sent?: Map<string, number>; versions?: Map<string, number> } = {}) {
-  const v = remoteView(rt, opts)
+  const v = shown(rt, remoteView(rt, opts))
   if (caller.kind !== "viewer") return v
   const access: ViewAccess = { readOnly: true, name: caller.share.name, sharedBy: caller.share.sharedBy, expiresAt: caller.share.expiresAt }
   // a viewer can't act: the project-move banner (it offers a Move button) is not theirs to see
@@ -245,6 +246,12 @@ export function remoteDigest(rt: Runtime, since: number) {
     text: r(digestText(g)),
   }
 }
+
+/** Streamer mode on (the app's toggle, saved in ui.json; config's ui.streamer by default)? */
+export const streamerOn = (rt: Runtime): boolean => streamerMode(rt.projectRoot, rt.config.ui?.streamer)
+
+/** What the page shows: with streamer mode on, emails, keys, IPs, your home path, … masked (ids stay). */
+const shown = <T>(rt: Runtime, v: T): T => (streamerOn(rt) ? maskShown(v) : v)
 
 // ───────────────────────────── server ─────────────────────────────
 
@@ -346,15 +353,15 @@ const GET_ROUTES: Record<string, Route> = {
   "/api/view": { viewer: true, run: ({ rt, caller }) => json(viewFor(rt, caller)) },
   "/api/stream": { viewer: true, run: ({ rt, req, who, caller }) => stream(rt, req.signal, who, caller) },
   // what Baton learned from your corrections (the inbox lists it; undo is a POST)
-  "/api/learned": { run: ({ rt }) => json(rt.learning.list()) },
-  "/api/devices": { run: ({ rt, caller }) => json({ ...remoteDevices(rt.projectRoot), current: callerId(caller) }) },
+  "/api/learned": { run: ({ rt }) => json(shown(rt, rt.learning.list())) },
+  "/api/devices": { run: ({ rt, caller }) => json(shown(rt, { ...remoteDevices(rt.projectRoot), current: callerId(caller) })) },
   // names of the project's files for @path completion: read-only, git ls-files only (viewers have no composer)
   "/api/files": { run: async ({ rt, url }) => json(await projectFiles(rt.projectRoot, url.searchParams.get("q") ?? "")) },
   // the whole text of a result / message the bus clipped ("Open full result"); not for read-only viewers
   "/api/full": {
     run: ({ rt, url }) => {
       const r = rt.fullText({ messageId: url.searchParams.get("msg") ?? undefined, resultId: url.searchParams.get("result") ?? undefined })
-      return r ? json(r) : json({ error: "no stored text for that message" }, 404)
+      return r ? json(shown(rt, r)) : json({ error: "no stored text for that message" }, 404)
     },
   },
   // a worker's diff for the review screen; like /diff: off when "diff" is taken out of [remote] commands
@@ -365,9 +372,9 @@ const GET_ROUTES: Record<string, Route> = {
       if (!rt.agents.has(agentId) && !rt.state.workspaces.has(agentId)) return json({ error: "no such agent" }, 404)
       const patch = await rt.collab.diff(agentId, [])
       const MAX = 512 * 1024
-      if (patch.length <= MAX) return json({ patch })
+      if (patch.length <= MAX) return json(shown(rt, { patch }))
       const cut = patch.lastIndexOf("\ndiff --git ", MAX)
-      return json({ patch: patch.slice(0, cut > 0 ? cut + 1 : MAX), truncated: true })
+      return json(shown(rt, { patch: patch.slice(0, cut > 0 ? cut + 1 : MAX), truncated: true }))
     },
   },
   // "while you were away": what happened since a moment (ms epoch), secrets redacted like notifications
@@ -376,7 +383,7 @@ const GET_ROUTES: Record<string, Route> = {
     run: ({ rt, url }) => {
       const since = Number(url.searchParams.get("since"))
       if (!Number.isFinite(since) || since <= 0) return json({ error: "since (ms) required" }, 400)
-      return json(remoteDigest(rt, since))
+      return json(shown(rt, remoteDigest(rt, since)))
     },
   },
   // the team's PLAN doc (the Plan tab): viewers may read it (secrets redacted), not edit it
@@ -384,7 +391,7 @@ const GET_ROUTES: Record<string, Route> = {
     viewer: true,
     run: ({ rt, caller }) => {
       const doc = rt.planDoc.read()
-      return json(caller.kind === "viewer" ? redactDeep(doc) : doc)
+      return json(shown(rt, caller.kind === "viewer" ? redactDeep(doc) : doc))
     },
   },
   // memory per agent (the page asks every 10 s while its Memory panel shows; that keeps sampling on)
@@ -392,7 +399,7 @@ const GET_ROUTES: Record<string, Route> = {
     viewer: true,
     run: async ({ rt, caller }) => {
       const m = memoryPanel(await rt.resources.snapshot(true), rt.orchestrator()?.info.agentId)
-      return json(caller.kind === "viewer" ? redactDeep(m) : m)
+      return json(shown(rt, caller.kind === "viewer" ? redactDeep(m) : m))
     },
   },
 }
@@ -424,11 +431,19 @@ const POST_ROUTES: Record<string, Route> = {
   "/api/learn/apply": {
     run: ({ rt, body }) => {
       const target = body.target === "note" || body.target === "skill" || body.target === "rule" ? body.target : undefined
+      let text = typeof body.text === "string" && body.text.trim() ? body.text : undefined
+      // streamer mode: the page was sent the offer masked, so its edit box starts out masked
+      const original = rt.state.learnOffers.get(String(body.offerId))?.text
+      if (text && original !== undefined && text.includes(MASK) && !original.includes(MASK)) {
+        if (text.trim() === maskShown(original).trim())
+          text = undefined // not edited: keep the real text
+        else return json({ error: "This text still has masked (•••) parts. Turn streamer mode off to edit it, or accept it unedited." }, 400)
+      }
       return json({
         ok: true,
         ...rt.learning.apply(String(body.offerId), {
           ...(target ? { target } : {}),
-          ...(typeof body.text === "string" && body.text.trim() ? { text: body.text } : {}),
+          ...(text ? { text } : {}),
           ...(typeof body.skill === "string" && body.skill ? { skill: body.skill } : {}),
         }),
       })
@@ -673,9 +688,11 @@ function stream(rt: Runtime, signal: AbortSignal, who: string | undefined, from:
   const enc = new TextEncoder()
   // feeds this connection already has, by version: each push carries only the ones that changed
   const sent = new Map<string, number>()
+  let masked = streamerOn(rt)
   let timer: ReturnType<typeof setTimeout> | undefined
   let off: (() => void) | undefined
   let ping: ReturnType<typeof setInterval> | undefined
+  let flip: ReturnType<typeof setInterval> | undefined
   let expiry: ReturnType<typeof setTimeout> | undefined
   let cut: (() => void) | undefined
   const forget = () => {
@@ -686,6 +703,11 @@ function stream(rt: Runtime, signal: AbortSignal, who: string | undefined, from:
       const send = () => {
         timer = undefined
         try {
+          // streamer mode flipped: what the page has was sent the other way, so every feed goes again
+          if (streamerOn(rt) !== masked) {
+            masked = !masked
+            sent.clear()
+          }
           const versions = new Map<string, number>()
           ctrl.enqueue(enc.encode(`${JSON.stringify(viewFor(rt, from, { sent, versions }))}\n`))
           // only what went out counts as sent: a view that failed to build goes out in full next time
@@ -702,12 +724,17 @@ function stream(rt: Runtime, signal: AbortSignal, who: string | undefined, from:
           ctrl.enqueue(enc.encode("\n"))
         } catch {}
       }, 15_000)
+      // the toggle changes no event: look for it every 2 s (a stat of ui.json while nothing changed)
+      flip = setInterval(() => {
+        if (streamerOn(rt) !== masked && !timer) timer = setTimeout(send, 0)
+      }, 2_000)
       const end = () => {
         forget()
         off?.()
         if (timer) clearTimeout(timer)
         if (expiry) clearTimeout(expiry)
         clearInterval(ping)
+        clearInterval(flip)
         try {
           ctrl.close()
         } catch {}
@@ -730,6 +757,7 @@ function stream(rt: Runtime, signal: AbortSignal, who: string | undefined, from:
       if (timer) clearTimeout(timer)
       if (expiry) clearTimeout(expiry)
       clearInterval(ping)
+      clearInterval(flip)
     },
   })
   return new Response(body, { headers: { "content-type": "application/x-ndjson", "cache-control": "no-store" } })

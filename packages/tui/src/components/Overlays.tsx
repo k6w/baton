@@ -15,6 +15,7 @@ import { type PreviewDoc, type PreviewFn, renderPreview } from "../palette-previ
 import { draftAnswer, formKey, isPicked, newForm, type QuestionForm } from "../question-form.ts"
 import { SPEC_KEYS, specCard } from "../spec-card.ts"
 import { EmptyState, Modal, selectRow } from "../ui/Modal.tsx"
+import { maskRef } from "../ui/mask-input.ts"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
 import { keycap } from "../ui/widgets.ts"
@@ -189,6 +190,7 @@ export function CommandPalette(props: { items: PaletteItem[]; onClose: () => voi
       <box height={1} flexDirection="row">
         <Txt wrapMode="none" value={segs({ text: "› ", fg: ui.theme().primary, bold: true })} />
         <input
+          ref={(r: InputRenderable) => maskRef(r, () => ui.theme().textSubtle)}
           flexGrow={1}
           focused
           placeholder="type to search commands, themes, agents…"

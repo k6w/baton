@@ -18,6 +18,7 @@ import { agentLook, whoFn } from "../agent-style.ts"
 import { useUi } from "../context.ts"
 import { keyString } from "../keymap.ts"
 import { clip, type Line, type Seg, width } from "../lines.ts"
+import { maskRef } from "../ui/mask-input.ts"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
 import { pairChangedLines, type WordSpan, wordDiff } from "../word-diff.ts"
@@ -565,6 +566,7 @@ export function DiffOverlay(props: { onClose: () => void }) {
           <input
             ref={(r: InputRenderable) => {
               inputRef = r
+              maskRef(r, () => ui.theme().textSubtle)
             }}
             flexGrow={1}
             focused
@@ -884,6 +886,7 @@ export function TasksOverlay(props: { onClose: () => void; onPrefill: (text: str
             ref={(r: InputRenderable) => {
               inputRef = r
               r.value = initial(field()!)
+              maskRef(r, () => ui.theme().textSubtle)
             }}
             flexGrow={1}
             focused

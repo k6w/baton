@@ -10,6 +10,7 @@ import { filterRuns } from "../history-filter.ts"
 import { keyString } from "../keymap.ts"
 import { clip, type Line } from "../lines.ts"
 import { maskText } from "../ui/mask.ts"
+import { maskRef } from "../ui/mask-input.ts"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
 import { ListView, Modal } from "./Overlays.tsx"
@@ -191,6 +192,7 @@ export function HistoryOverlay(props: { onClose: () => void }) {
                 ref={(el: InputRenderable) => {
                   inputRef = el
                   el.value = current()?.name ?? ""
+                  maskRef(el, () => ui.theme().textSubtle)
                 }}
                 flexGrow={1}
                 focused
@@ -211,6 +213,7 @@ export function HistoryOverlay(props: { onClose: () => void }) {
           <input
             ref={(el: InputRenderable) => {
               el.value = query()
+              maskRef(el, () => ui.theme().textSubtle)
             }}
             flexGrow={1}
             focused

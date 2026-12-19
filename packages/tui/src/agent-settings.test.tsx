@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { type Daemon, startDaemon } from "@batonsh/daemon"
 import { BatonClient, type LiveRun } from "@batonsh/sdk"
 import { loadTheme } from "@batonsh/themes"
+import { RGBA } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 import { App } from "./App.tsx"
 import { detectedAgents } from "./agents.ts"
@@ -67,6 +68,17 @@ test("settings: Default worker and Reviewer cycle only through agents installed 
   let f = await open("default worker")
   expect(f).toContain("ghost-agent")
   expect(f).toContain("not installed")
+  // not installed is neutral: the theme's muted text and a hollow glyph, never the error color or a ✗
+  const spans = t.captureSpans().lines.flatMap((l) => l.spans)
+  const muted = RGBA.fromHex(ui.theme().textMuted)
+  const error = RGBA.fromHex(ui.theme().error)
+  const note = spans.find((sp) => sp.text.includes("not installed"))!
+  expect(note.fg.equals(muted)).toBe(true)
+  const ghost = spans.find((sp) => sp.text.includes("ghost-agent"))!
+  expect(ghost.fg.equals(muted)).toBe(true)
+  expect(spans.some((sp) => sp.text.includes("○") && sp.fg.equals(muted))).toBe(true)
+  expect(spans.some((sp) => /ghost-agent|not installed/.test(sp.text) && sp.fg.equals(error))).toBe(false)
+  expect(f).not.toContain("✗ ghost-agent")
   t.mockInput.pressEnter() // jump to the row (this first press also cycles once)
   await frame()
   // walk the whole cycle (until a choice comes round again): the daemon lists agents in no fixed order

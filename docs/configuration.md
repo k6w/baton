@@ -455,3 +455,23 @@ jq -r '"\u001b[32m" + ([.agents[] | select(.status == "busy")] | length | tostri
 The orchestrator's system prompt is a Markdown playbook. To change how it plans, delegates and verifies,
 drop `orchestrator.md` (or any `<mode>.md`, selected with `/mode <name>`) into `.baton/playbooks/` or
 `~/.config/baton/playbooks/`. Workers use `worker.md`.
+
+## Hooks
+
+Run your own commands on events. User config always applies; a project's `[[hooks]]` only run after `baton trust`.
+
+```toml
+[[hooks]]
+event = "pre_tool"        # pre_tool | post_tool | agent_stop | session_start | user_prompt | merge
+match = "Bash"            # optional: tool name glob, agent name or adapter ("Edit|Write" = either)
+command = "./scripts/check-tool.sh"
+timeout_s = 30            # default 30; the command's process tree is killed after it
+
+hooks_import = true       # also read the hooks of .claude/settings.json (PreToolUse, PostToolUse, Stop, SessionStart, UserPromptSubmit)
+```
+
+The command runs in the agent's worktree with JSON on stdin (`event`, `run_id`, `agent`, `cwd`, `tool_name`,
+`tool_input`, …). A `pre_tool` hook that exits 2 (or prints `{"decision":"block","reason":"…"}`) blocks the tool and
+the reason goes to the agent; any other failure is shown once and never blocks. `post_tool` / `agent_stop` output shows
+as a note. `pre_tool` only sees tools that ask Baton for approval; tools an agent's CLI auto-approves run unchecked
+(`/hooks` says so). `/hooks` lists the active hooks with source and last result.

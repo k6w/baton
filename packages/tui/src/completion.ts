@@ -76,6 +76,7 @@ export const REMOTE_COMMANDS: Record<string, string> = {
   team: "/team <name> [task] — start a saved team ([teams] in the config)",
   features: "/features [name on|off] — switch roles, skills, acceptance checks, team notes",
   new: "/new [force] — end this chat, start an empty one (the old one stays in /history)",
+  hooks: "/hooks — list the active user hooks with source and last result",
   kill: "/kill <name|all>",
   btw: "/btw [@agent] <question> — ask the lead's (or an agent's) context on the side; it keeps working and never sees it (alt+b reopens)",
   interrupt: "/interrupt <name|all>",

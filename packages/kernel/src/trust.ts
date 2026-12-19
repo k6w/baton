@@ -10,6 +10,7 @@ import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { dirname, isAbsolute, join, resolve } from "node:path"
 import { stateDir } from "./config.ts"
+import { hooksSurface } from "./hooks-config.ts"
 
 export const PROJECT_LAYERS = new Set(["project", "project-local"])
 
@@ -123,6 +124,8 @@ export function trustSurface(root: string, data: Record<string, unknown>): Trust
       if (data.remote[k] !== undefined && data.remote[k] !== false) push(`remote.${k}`, data.remote[k])
   // what a phone may run is the user's call too
   if (isObj(data.remote) && data.remote.commands !== undefined) push("remote.commands", data.remote.commands)
+  // user hooks run commands on every tool call
+  out.push(...hooksSurface(root, data))
   if (isObj(data.telemetry)) for (const k of ["otlp_endpoint", "headers"]) push(`telemetry.${k}`, data.telemetry[k])
   if (isObj(data.policy)) {
     if (data.policy.preset === "yolo") push("policy.preset", "yolo")

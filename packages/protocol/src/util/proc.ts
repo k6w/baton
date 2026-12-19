@@ -318,6 +318,8 @@ export async function runCapture(
      * shell was killed must not run on as an orphan).
      */
     reap?: boolean
+    /** Written to the command's stdin (then closed); default: no stdin. */
+    input?: string
   } = {},
 ): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted?: boolean; dropped?: number }> {
   const run = spawnable(cmd)
@@ -327,7 +329,7 @@ export async function runCapture(
     env: { ...process.env, PATH: augmentedPath(), ...opts.env },
     stdout: "pipe",
     stderr: "pipe",
-    stdin: "ignore",
+    stdin: opts.input === undefined ? "ignore" : Buffer.from(opts.input),
     detached: !IS_WINDOWS,
   })
   opts.onSpawn?.(proc.pid)

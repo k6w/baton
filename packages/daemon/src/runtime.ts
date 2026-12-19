@@ -64,6 +64,7 @@ import { inlineFileMentions } from "./file-mentions.ts"
 import { watchForecast } from "./forecast-watch.ts"
 import { clipWithPointer, readStoredMessage, readStoredResult, resultIds, saveMessage, saveResult } from "./full-text.ts"
 import { checkEvidence, claimsPassed, doneMeansBlock, needsEvidence } from "./gates.ts"
+import { type HookAgent, HookRunner, toolNameOf } from "./hooks.ts"
 import { Learning } from "./learn.ts"
 import { type LeftoverDeps, LeftoverManager } from "./leftovers.ts"
 import { SharedPlan } from "./plan-doc.ts"
@@ -393,6 +394,8 @@ export class Runtime {
   private warmTimer?: ReturnType<typeof setTimeout>
   readonly agents = new Map<string, AgentRuntime>()
   readonly policy: PolicyEngine
+  /** User hooks (`[[hooks]]` in config). */
+  readonly hooks: HookRunner
   runId: string
   config: BatonConfig
   mcpBaseUrl: string | undefined
@@ -486,6 +489,11 @@ export class Runtime {
     this.mcpBaseUrl = opts.mcpBaseUrl
     this.store = new EventStore(opts.storePath ?? ":memory:")
     this.policy = new PolicyEngine(opts.config.policy.preset, opts.config.policy.rules)
+    this.hooks = new HookRunner({
+      projectRoot: opts.projectRoot,
+      runId: () => this.runId,
+      note: (agentId, level, text) => this.emit({ type: "orch.note", data: { level, text } }, agentId ?? this.orchestrator()?.info.agentId),
+    })
     this.runId = opts.continueRunId ?? this.store.createRun(opts.projectRoot)
     this.collab = new Collaboration(this)
     // merge verifies wait their turn with the acceptance checks (one test suite at a time)
@@ -1164,6 +1172,7 @@ export class Runtime {
       return
     }
     rt.lastEventAt = stored.ts
+    this.hooks.onEvent(this.hookAgent(rt), stored.type, stored.data as unknown as Record<string, unknown>)
     if (rt.flagged === "stalled") rt.flagged = undefined
     if (stored.type === "tool.call") {
       rt.bg.call(stored.data)
@@ -1246,7 +1255,7 @@ export class Runtime {
         }
         break
       case "permission.requested":
-        this.routePermission(rt, stored.data.requestId, stored.data.title, stored.data.kind, stored.data.detail, stored.data.options)
+        this.routePermission(rt, stored.data.requestId, stored.data.title, stored.data.kind, stored.data.detail, stored.data.options, stored.data.toolCallId)
         break
       case "question.requested": {
         // only the user answers questions: no policy, no autonomy level, no timeout
@@ -1421,6 +1430,7 @@ export class Runtime {
       if (brief) text = `${brief}\n\n---\n\n${text}`
     }
     const input = { text, from: fromAgent?.info.name ?? opts.from }
+    if (!fromAgent && opts.from !== "baton") this.hooks.fire({ event: "user_prompt", agent: this.hookAgent(rt), prompt: text })
     const delivery = opts.delivery ?? "queue"
     if (!rt.session || rt.closing) throw new Error(`agent ${agentId} is not running`)
     const session = rt.session
@@ -2522,6 +2532,45 @@ export class Runtime {
     kind: ToolKind | undefined,
     detail: string | undefined,
     options: PermissionOption[],
+    toolId?: string,
+  ) {
+    if (this.hooks.has("pre_tool")) {
+      const call = toolId ? this.hooks.toolCall(toolId) : undefined
+      void this.hooks
+        .preTool({
+          event: "pre_tool",
+          agent: this.hookAgent(rt),
+          toolName: call?.name ?? toolNameOf(title),
+          toolInput: call?.rawInput ?? (detail !== undefined ? { command: detail, title } : { title }),
+          toolUseId: toolId,
+        })
+        .then((v) => {
+          if (!v) return this.routePermission2(rt, requestId, title, kind, detail, options)
+          this.emit({ type: "orch.note", data: { level: "warn", text: `${rt.info.name}: hook ${v.by} blocked "${title}": ${v.blocked}` } }, rt.info.agentId)
+          const opt = pickOption(options, "deny")
+          void this.resolvePermission(rt.info.agentId, requestId, opt?.optionId ?? null, "policy").then(() => {
+            try {
+              this.send({ from: "baton", to: rt.info.agentId, body: `A pre_tool hook blocked "${title}": ${v.blocked}`, kind: "system", delivery: "steer" })
+            } catch {}
+          })
+        })
+        .catch(() => this.routePermission2(rt, requestId, title, kind, detail, options))
+      return
+    }
+    this.routePermission2(rt, requestId, title, kind, detail, options)
+  }
+
+  private hookAgent(rt: AgentRuntime): HookAgent {
+    return { agentId: rt.info.agentId, name: rt.info.name, adapter: rt.info.adapter, cwd: rt.info.cwd }
+  }
+
+  private routePermission2(
+    rt: AgentRuntime,
+    requestId: string,
+    title: string,
+    kind: ToolKind | undefined,
+    detail: string | undefined,
+    options: PermissionOption[],
   ) {
     const req = { agentId: rt.info.agentId, agentName: rt.info.name, adapter: rt.info.adapter, title, kind, detail }
     const decision = this.policy.decide(req)
@@ -2810,6 +2859,7 @@ export class Runtime {
     // a budget set for this run (/budget) outlives config reloads, unless the config now allows more
     if (this.runBudgetOverride && (!next.budget.run_usd || next.budget.run_usd < this.runBudgetOverride)) next.budget.run_usd = this.runBudgetOverride
     this.policy.configure(next.policy.preset, next.policy.rules)
+    this.hooks.reload()
     this.collab.workspaces.configure(next.workspace)
     this.recheckBudgetStops()
     if (autonomyChanged) void this.setAutonomy(next.policy.autonomy)

@@ -14,6 +14,7 @@ import { askBtw, btwLimits, closeBtw, parseBtw } from "./btw.ts"
 import { forgetRawConfig } from "./extra-config.ts"
 import { inlineFileMentions, mentionedPaths } from "./file-mentions.ts"
 import { fetchIssue, issueTask, openPr, planPr } from "./github.ts"
+import { describeHooks } from "./hooks.ts"
 import { moveSession, projectWarning } from "./move.ts"
 import { isStartingNewChat, startNewChat } from "./newchat.ts"
 import { formatPoll, startPoll } from "./poll.ts"
@@ -130,6 +131,7 @@ export const DAEMON_COMMANDS: Record<string, string> = {
   after: "/after <agent> <command> — run it when that agent next reports",
   selftest:
     "/selftest [agent…] [--real] — check which agent integrations still work, in the background (free; --real runs a small paid task) · the table arrives as a note",
+  hooks: "/hooks — list the active user hooks ([[hooks]] in config) with source and last result",
   btw: "/btw [@agent] <question> — ask the lead's (or an agent's) context on the side: it keeps working and never sees it",
   "ask-all": "/ask-all [--fresh n] [--agents a,b] [--adapters x,y] <question> — ask agents the same read-only question, answers side by side",
   approve: "/approve [all] — approve the oldest (or all) pending requests",
@@ -754,6 +756,8 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
       const e = sched.after(agent.replace(/^@/, ""), command, opts.who, opts.origin)
       return { routedTo: [], command: "after", output: `${e.id}: when ${e.agent} reports → ${e.command}` }
     }
+    case "hooks":
+      return { routedTo: [], command: "hooks", output: describeHooks(rt.hooks.list()) }
     case "btw": {
       const p = parseBtw(rt, rest)
       if (!p.question) throw new Error(`usage: ${DAEMON_COMMANDS.btw}`)

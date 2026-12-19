@@ -5,6 +5,12 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+## 0.6.1 — 2026-12-19
+
+- Fixed: no worker could get a worktree ("could not create a worktree … paths are ignored by one of your .gitignore files") in a project whose `.gitignore` lists Baton's runtime files, such as `.baton/run/` or `.baton/state.db*`, or the whole `.baton/` folder. The same refusal could stop a stray worktree's files from being saved during clean-up.
+- A slash command's answer no longer squeezes into a notification. Anything longer than one short line (`/mcp`, `/roles`, `/skills`, `/notes`, `/agents`, `/features`, `/clean`, `/login`, …) is a block in the lead's conversation: the command as typed, then its output with columns kept, there until it scrolls away. A command that fails shows its message the same way, in the error colour. With an agent zoomed or a panel open, a one-line notification says the answer is in the lead's conversation.
+- Notifications are for one-line messages only. They are a single compact row at the top right and no longer cover the input box.
+
 ## 0.6.0 — 2026-12-19
 
 **New chat, and the lead's model before the first prompt**

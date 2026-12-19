@@ -472,6 +472,6 @@ hooks_import = true       # also read the hooks of .claude/settings.json (PreToo
 
 The command runs in the agent's worktree with JSON on stdin (`event`, `run_id`, `agent`, `cwd`, `tool_name`,
 `tool_input`, …). A `pre_tool` hook that exits 2 (or prints `{"decision":"block","reason":"…"}`) blocks the tool and
-the reason goes to the agent; any other failure is shown once and never blocks. `post_tool` / `agent_stop` output shows
+the reason goes to the agent. Careful: a broken script that exits 2 (python on a missing file, a bash syntax error) blocks every matching tool until you fix it; any other failure is shown once and never blocks. `post_tool` / `agent_stop` output shows
 as a note. `pre_tool` only sees tools that ask Baton for approval; tools an agent's CLI auto-approves run unchecked
 (`/hooks` says so). `/hooks` lists the active hooks with source and last result.

@@ -14,7 +14,8 @@
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { loadConfig } from "./config.ts"
+import { parse as parseToml } from "smol-toml"
+import { configDir, loadConfig } from "./config.ts"
 import { PROJECT_LAYERS, type TrustEntry, trustEntry, trustedIds } from "./trust.ts"
 
 export const HOOK_EVENTS = ["pre_tool", "post_tool", "agent_stop", "session_start", "user_prompt", "merge"] as const
@@ -111,12 +112,22 @@ export function claudeSettingsHooks(projectRoot: string, home = homedir()): { fi
   return out
 }
 
+/** `hooks_import = true` in the user's own config (it applies to every project). */
+function globalImport(): boolean {
+  try {
+    const f = join(configDir(), "config.toml")
+    return existsSync(f) && (parseToml(readFileSync(f, "utf8")) as Record<string, unknown>).hooks_import === true
+  } catch {
+    return false
+  }
+}
+
 /** Trust entries for the hooks in one config layer (called from trustSurface). */
 export function hooksSurface(root: string, data: Record<string, unknown>): TrustEntry[] {
   const out: TrustEntry[] = []
   if (Array.isArray(data.hooks)) for (const [i, h] of data.hooks.entries()) out.push(trustEntry(root, `hooks[${i}]`, h))
   // the project's Claude settings run commands too: pinned by their content, only when the import is on
-  if (data.hooks_import === true)
+  if (data.hooks_import === true || globalImport())
     for (const f of claudeSettingsHooks(root, join(root, ".baton", "no-home")))
       if (f.scope === "project") out.push(trustEntry(root, `hooks_import:${f.file.slice(root.length + 1)}`, f.hooks))
   return out

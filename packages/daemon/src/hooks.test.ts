@@ -199,3 +199,41 @@ describe("verdicts and listing", () => {
     expect(text).toContain("auto-approves")
   })
 })
+
+describe("follow-ups", () => {
+  test("a block reason is redacted before it reaches notes or the agent", async () => {
+    globalConfig(`[[hooks]]\nevent = "pre_tool"\ncommand = "printf 'leaked sk-ant-%s%s' api03-abcdefghij klmnopqrstuvwxyz0123456789 >&2; exit 2"\n`)
+    const v = await runner().preTool(pre())
+    expect(v?.blocked).toContain("[REDACTED]")
+    expect(v?.blocked).not.toContain("klmnopqrstuvwxyz")
+  })
+
+  test("a slow post_tool backlog does not delay pre_tool, and a long queue is dropped with one note", async () => {
+    globalConfig(`[[hooks]]\nevent = "post_tool"\ncommand = "sleep 1"\ntimeout_s = 5\n[[hooks]]\nevent = "pre_tool"\ncommand = "true"\n`)
+    const r = runner()
+    for (let i = 0; i < 120; i++) {
+      r.onEvent(agent, "tool.call", { toolCallId: `t${i}`, name: "Bash" })
+      r.onEvent(agent, "tool.update", { toolCallId: `t${i}`, status: "completed" })
+    }
+    const t0 = Date.now()
+    expect(await r.preTool(pre())).toBeUndefined()
+    expect(Date.now() - t0).toBeLessThan(800)
+    expect(notes.filter((n) => n.includes("queued")).length).toBe(1)
+  })
+
+  test("global hooks_import pins the project's Claude hooks in the trust surface", () => {
+    globalConfig("hooks_import = true\n")
+    projectConfig("")
+    mkdirSync(join(root, ".claude"), { recursive: true })
+    writeFileSync(join(root, ".claude", "settings.json"), JSON.stringify({ hooks: { Stop: [{ hooks: [{ command: "p.sh" }] }] } }))
+    const entries = trustSurface(root, {})
+    expect(entries.some((e) => e.path.startsWith("hooks_import:"))).toBe(true)
+    expect(loadHookSpecs(root, { home }).held.length).toBe(1)
+    trustEntries(root, entries)
+    expect(loadHookSpecs(root, { home }).specs.map((x) => x.command)).toEqual(["p.sh"])
+  })
+
+  test("/hooks warns that a broken exit-2 script blocks everything it matches", () => {
+    expect(describeHooks({ hooks: [], held: [], errors: [] })).toContain("broken")
+  })
+})

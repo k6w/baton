@@ -35,7 +35,7 @@ export interface HookContext {
 export interface HookResult {
   at: number
   ms: number
-  outcome: "ok" | "blocked" | "failed" | "timeout"
+  outcome: "ok" | "blocked" | "failed" | "timeout" | "skipped"
   code: number | null
   /** One redacted line of what it said. */
   text: string
@@ -57,6 +57,8 @@ export interface HookRow {
 }
 
 const OUTPUT_CAP = 20_000
+/** Fire-and-forget hook runs queued before more are dropped. */
+const QUEUE_LIMIT = 50
 
 function oneLine(s: string, max = 300): string {
   const t = redactSecrets(s.replace(/\s+/g, " ").trim()).text
@@ -122,15 +124,23 @@ export class HookRunner {
     return this.rows.some((r) => r.spec.event === event)
   }
 
-  private async slot<T>(fn: () => Promise<T>): Promise<T> {
+  /** pre_tool has its own slots (it holds up a permission prompt); everything else shares a bounded queue. */
+  private pools = { pre: { running: 0, waiting: [] as (() => void)[] }, other: { running: 0, waiting: [] as (() => void)[] } }
+  private droppedNoted = false
+
+  /** Run in a pool; undefined = dropped because the queue is long (fire-and-forget events only). */
+  private async slot<T>(kind: "pre" | "other", fn: () => Promise<T>): Promise<T | undefined> {
     const max = this.host.maxConcurrent ?? 4
-    while (this.running >= max) await new Promise<void>((r) => this.waiting.push(r))
-    this.running++
+    const pool = this.pools[kind]
+    if (kind === "other" && pool.running >= max && pool.waiting.length >= QUEUE_LIMIT) return undefined
+    while (pool.running >= max) await new Promise<void>((r) => pool.waiting.push(r))
+    pool.running++
     try {
       return await fn()
     } finally {
-      this.running--
-      this.waiting.shift()?.()
+      pool.running--
+      pool.waiting.shift()?.()
+      if (kind === "other" && !pool.waiting.length && pool.running === 0) this.droppedNoted = false
     }
   }
 
@@ -160,7 +170,7 @@ export class HookRunner {
     const t0 = Date.now()
     let r: Awaited<ReturnType<typeof runCapture>>
     try {
-      r = await this.slot(() =>
+      const ran = await this.slot(ctx.event === "pre_tool" ? "pre" : "other", () =>
         runCapture(shellCommand(row.spec.command), {
           cwd: ctx.agent?.cwd ?? this.host.projectRoot,
           timeoutMs: row.spec.timeout_s * 1000,
@@ -176,6 +186,21 @@ export class HookRunner {
           },
         }),
       )
+      if (!ran) {
+        // the queue is long: this run is dropped (one note per burst)
+        if (!this.droppedNoted) {
+          this.droppedNoted = true
+          this.host.note(
+            ctx.agent?.agentId,
+            "warn",
+            `hooks: more than ${QUEUE_LIMIT} runs queued (a hook is slow?) — dropping ${ctx.event} runs until it catches up`,
+          )
+        }
+        const result: HookResult = { at: t0, ms: 0, outcome: "skipped", code: null, text: "dropped: hook queue is full" }
+        row.last = result
+        return { result, stdout: "", stderr: "" }
+      }
+      r = ran
     } catch (e) {
       const text = oneLine(e instanceof Error ? e.message : String(e))
       const result: HookResult = { at: t0, ms: Date.now() - t0, outcome: "failed", code: null, text }
@@ -211,7 +236,7 @@ export class HookRunner {
       const verdict = blockVerdict(result.code, stdout, stderr)
       if (verdict !== undefined && result.outcome !== "timeout") {
         row.last = { ...result, outcome: "blocked", text: oneLine(verdict) }
-        return { blocked: verdict, by: row.spec.label }
+        return { blocked: oneLine(verdict, 500), by: row.spec.label }
       }
       if (result.outcome !== "ok")
         this.failed(
@@ -230,6 +255,7 @@ export class HookRunner {
       if (!hookApplies(row.spec, ctx)) continue
       void this.exec(row, ctx)
         .then(({ result, stdout }) => {
+          if (result.outcome === "skipped") return
           if (result.outcome !== "ok")
             return this.failed(
               row,
@@ -334,6 +360,7 @@ export function describeHooks(l: { hooks: HookRow[]; held: string[]; errors: str
   for (const h of l.held) lines.push(`held (run \`baton trust\`): ${h}`)
   for (const e of l.errors) lines.push(`error: ${e}`)
   lines.push(
+    "A pre_tool script that exits 2 blocks the tool — including a broken one (python missing file, bash syntax error), which blocks every matching tool until fixed; test hooks before relying on them.",
     "pre_tool blocks only tools that ask Baton for approval; a tool an agent's CLI auto-approves on its own (e.g. Claude's acceptEdits / bypass modes, codex never-ask) runs unchecked and only post_tool sees it.",
   )
   return lines.join("\n")

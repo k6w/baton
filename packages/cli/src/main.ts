@@ -53,6 +53,7 @@ import { availableMemory, BATON_VERSION, CONTROL_PROTOCOL_VERSION, ControlErrorC
 import { BatonClient, connect, daemonListening, discoverSocket, stopDaemon, waitForDaemonGone } from "@batonsh/sdk"
 import { listThemes, loadTheme } from "@batonsh/themes"
 import { lastRun, runLabel, runToContinue } from "./continue.ts"
+import { sessionDaemonArgv } from "./daemon-command.ts"
 import { memoryCheck, strayHomeBaton } from "./doctor.ts"
 import { runHeadless } from "./headless.ts"
 import { ask, detectAgents, initProject, isInitialized } from "./init.ts"
@@ -63,7 +64,7 @@ import { exeName, installDir, isCompiled, rollback, swapInstall } from "./swap.t
 import { cmdTeam } from "./team.ts"
 import { update } from "./update.ts"
 import { buildFromSource, findSource, restartDaemons, startInstalledDaemon } from "./update-local.ts"
-import { openBrowser, shouldOpenBrowser, startsInWeb } from "./web-mode.ts"
+import { hasTui, openBrowser, shouldOpenBrowser, startsInWeb } from "./web-mode.ts"
 
 const c_ = c
 
@@ -142,7 +143,7 @@ function selfCommand(): string[] {
  * without a goodbye (closed window, killed TUI). `baton daemon` / `baton run` start it without.
  */
 function sessionDaemonCommand(root: string): string[] {
-  return [...selfCommand(), "daemon", "--root", root, "--session"]
+  return sessionDaemonArgv(selfCommand(), root)
 }
 
 function overridesFrom(flags: Args["flags"]): Record<string, unknown> {
@@ -941,7 +942,7 @@ async function cmdMove(args: Args) {
     throw new Error(r.error ?? "could not move")
   }
   await waitDaemonGone(root)
-  const next = await connect({ cwd: to, daemonCommand: (d) => [...selfCommand(), "daemon", "--root", d], clientName: "cli" })
+  const next = await connect({ cwd: to, daemonCommand: sessionDaemonCommand, clientName: "cli" })
   next.close()
   console.log(
     `${c.green("✓")} moved the session to ${c.bold(to)}${r.workers?.length ? c.dim(` (workers ${workers === "merge" ? "merged and " : ""}stopped)`) : ""}`,
@@ -1193,6 +1194,15 @@ function printWebView(r: Awaited<ReturnType<typeof startWebView>>, mode: "daemon
   )
 }
 
+/** Is a TUI (another terminal) attached to this team? */
+async function tuiAttached(client: BatonClient): Promise<boolean> {
+  try {
+    return hasTui((await client.call("state.snapshot", {})).viewers)
+  } catch {
+    return false
+  }
+}
+
 /**
  * Baton with the web view as its interface and no TUI (`baton web`, `baton --web`, ui.start = "web"):
  * start or attach the daemon, serve the web view, open it in the browser, and stay until ctrl+c,
@@ -1207,8 +1217,7 @@ async function runWebMode(args: Args) {
   const running = await connect({ cwd: root, autostart: false, clientName: "web-host" }).catch(() => undefined)
   // a TUI is already open here: this is the old `baton web` (a link for the phone), not a second owner
   if (running) {
-    const tui = (await running.call("state.snapshot", {})).viewers?.some((v) => v.via === "tui")
-    if (tui) {
+    if (await tuiAttached(running)) {
       const r = await startWebView(running, args)
       running.close()
       return printWebView(r, "attached")
@@ -1249,6 +1258,11 @@ async function runWebMode(args: Args) {
         client.close()
       } else if (background) {
         say(c.dim("\nleaving the team working in the background (daemon.background)"))
+        await client.detach().catch(() => {})
+        client.close()
+      } else if (await tuiAttached(client)) {
+        // someone opened the TUI on this team from another terminal: don't stop it under them
+        say(c.dim("\nleaving the team running: a Baton terminal is attached to it"))
         await client.detach().catch(() => {})
         client.close()
       } else {

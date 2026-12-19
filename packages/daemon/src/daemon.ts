@@ -3,7 +3,7 @@
  * socket. Clients (TUI, CLI, SDK) come and go; agents keep running.
  */
 import { createHash } from "node:crypto"
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type BatonConfig, checkForUpdate, EventStore, ensureBatonGitignore, loadConfig, projectPaths, type TrustEntry, updateCommand } from "@batonsh/kernel"
@@ -21,6 +21,7 @@ import { ensureRemote, stopRemote } from "./remote.ts"
 import { attachRemoteNotify } from "./remote-notify.ts"
 import { Runtime } from "./runtime.ts"
 import { stopScheduler } from "./schedule.ts"
+import { armHardStop, heldReasons } from "./stop-guard.ts"
 import { TelemetryExporter } from "./telemetry.ts"
 import { drainAgents, registerDaemon, takeResumeMarker, unregisterDaemon, writeResumeMarker } from "./update-restart.ts"
 import { worktreeRoot } from "./workspace.ts"
@@ -261,13 +262,26 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     async stop(closing) {
       if (stopping) return
       stopping = true
-      // a stop that hangs (an agent that won't die, a stuck sweep) must not leave the team running
-      // (only a standalone daemon process: an embedded one shares its process with the host)
-      const hard = setTimeout(() => {
-        if (!opts.exitOnStop) return
-        void killTreeBelow(process.pid).finally(() => process.exit(1))
-      }, hardStopMs)
-      hard.unref?.()
+      // a stop that hangs (an agent that won't die, a stuck sweep) must not leave the team running;
+      // time spent saving work (holdStop) doesn't count. Only a standalone daemon process: an
+      // embedded one shares its process with the host.
+      const cancelHard = opts.exitOnStop
+        ? armHardStop({
+            ms: hardStopMs,
+            held: () => heldReasons(runtime).length > 0,
+            onFire: () => {
+              const pending = [...runtime.agents.values()].map((a) => a.info.name)
+              const line = `stop did not finish in ${Math.round(hardStopMs / 1000)}s: killing what is left (agents not yet closed: ${pending.join(", ") || "none"})`
+              try {
+                appendFileSync(paths.log, `${new Date().toISOString()} ${line}\n`)
+              } catch {}
+              try {
+                runtime.emit({ type: "log", data: { level: "error", message: line } })
+              } catch {}
+              void killTreeBelow(process.pid).finally(() => process.exit(1))
+            },
+          })
+        : () => {}
       if (sessionTimer) clearTimeout(sessionTimer)
       if (idleTimer) clearTimeout(idleTimer)
       stopDemo?.()
@@ -285,7 +299,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         } catch {}
       }
       releaseLock()
-      clearTimeout(hard)
+      cancelHard()
       if (closing?.reason === "move" && closing.root) {
         try {
           opts.onMoved?.(closing.root)

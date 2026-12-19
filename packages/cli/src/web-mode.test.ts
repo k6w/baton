@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { browserCommand, shouldOpenBrowser, startsInWeb } from "./web-mode.ts"
+import { browserCommand, hasTui, shouldOpenBrowser, startsInWeb } from "./web-mode.ts"
 
 describe("web mode", () => {
   test("opens the browser on a normal run", () => {
@@ -21,5 +21,11 @@ describe("web mode", () => {
     expect(startsInWeb({ web: true }, "tui")).toBe(true)
     expect(startsInWeb({}, "web")).toBe(true)
     expect(startsInWeb({ tui: true }, "web")).toBe(false)
+  })
+
+  test("a TUI among the viewers means someone else is using the team", () => {
+    expect(hasTui([{ via: "web" }, { via: "tui" }])).toBe(true)
+    expect(hasTui([{ via: "web" }])).toBe(false)
+    expect(hasTui(undefined)).toBe(false)
   })
 })

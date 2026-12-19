@@ -3,10 +3,12 @@
  * restart that every update ends with: running daemons stop for the update (busy agents finish
  * their turn first), and the new binary starts them again with the run resumed.
  */
+
 import { existsSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { BatonClient, connect, daemonListening, discoverSocket, waitForDaemonGone } from "@batonsh/sdk"
+import { sessionDaemonArgv } from "./daemon-command.ts"
 
 /** A Baton monorepo checkout: the build script, the CLI entry and the monorepo package.json. */
 export function isBatonRepo(dir: string): boolean {
@@ -127,8 +129,14 @@ export async function restartDaemons(o: RestartOptions): Promise<RestartResult[]
   return out
 }
 
+/**
+ * The daemon `baton update` brings back is session-bound: the TUI that reconnects to it owns the
+ * team, and closing its window must stop it (a daemon no client has attached to yet never stops itself).
+ */
+export const installedDaemonCommand = (exe: string, root: string) => sessionDaemonArgv([exe], root)
+
 /** Start the installed binary's daemon for a project (it resumes the run it finds a marker for). */
 export async function startInstalledDaemon(exe: string, root: string): Promise<void> {
-  const cl = await connect({ cwd: root, daemonCommand: (r) => [exe, "daemon", "--root", r], clientName: "cli", startTimeoutMs: 30_000 })
+  const cl = await connect({ cwd: root, daemonCommand: (r) => installedDaemonCommand(exe, r), clientName: "cli", startTimeoutMs: 30_000 })
   cl.close()
 }

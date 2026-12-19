@@ -41,7 +41,7 @@ describe("stopDaemon", () => {
     mkdirSync(run, { recursive: true })
     const lock = join(run, "daemon.lock")
     const childFile = join(root, "child.pid")
-    const script = join(root, "stubborn.js")
+    const script = join(root, "fake-daemon.js") // the name says "daemon", as a real one's command line does
     writeFileSync(script, STUBBORN)
     const proc = Bun.spawn([process.execPath, script, lock, childFile], { stdio: ["ignore", "ignore", "ignore"] })
     for (let i = 0; i < 100 && !existsSync(lock); i++) await Bun.sleep(50)
@@ -61,5 +61,19 @@ describe("stopDaemon", () => {
   test("with no daemon there is nothing to wait for", async () => {
     const root = mkdtempSync(join(tmpdir(), "baton-stop-"))
     expect(await stopDaemon(root, undefined, { forceAfterMs: 400 })).toEqual({ stopped: true, forced: false })
+  })
+
+  test("a pid in the lock that is not a baton daemon is never killed", async () => {
+    const root = mkdtempSync(join(tmpdir(), "baton-stop-"))
+    const run = projectPaths(root).run
+    mkdirSync(run, { recursive: true })
+    const other = Bun.spawn(["sleep", "300"], { stdio: ["ignore", "ignore", "ignore"] }) // an unrelated program that reused the pid
+    cleanup.push(other.pid)
+    writeFileSync(join(run, "daemon.lock"), `${other.pid}:stale`)
+
+    const res = await stopDaemon(root, undefined, { forceAfterMs: 300 })
+
+    expect(res.forced).toBe(false)
+    expect(alive(other.pid)).toBe(true)
   })
 })

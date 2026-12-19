@@ -429,8 +429,22 @@ export async function stopDaemon(projectRoot: string, client?: BatonClient, opts
     await Promise.race([client.call("daemon.shutdown", {}).catch(() => {}), new Promise((r) => setTimeout(r, opts.askTimeoutMs ?? 5000))])
   }
   if (await waitForDaemonGone(projectRoot, opts.forceAfterMs ?? 40_000)) return { stopped: true, forced: false }
-  if (pid) await killTreeBelow(pid, { self: true }).catch(() => [])
+  // only kill what is still the daemon we asked: the lock may have been taken over (a new daemon) and a
+  // pid can be reused, so it must still be named in the lock and still look like a baton daemon
+  if (!pid || daemonLockPid(projectRoot) !== pid || !looksLikeDaemon(pid)) return { stopped: await waitForDaemonGone(projectRoot, 1000), forced: false }
+  await killTreeBelow(pid, { self: true }).catch(() => [])
   return { stopped: await waitForDaemonGone(projectRoot, 5000), forced: true }
+}
+
+/** Does this pid run `… daemon …`? (POSIX: its command line; Windows has no cheap equivalent, the lock match must do) */
+function looksLikeDaemon(pid: number): boolean {
+  if (process.platform === "win32") return true
+  try {
+    const out = Bun.spawnSync(["ps", "-p", String(pid), "-o", "command="], { stdout: "pipe", stderr: "ignore" })
+    return /\bdaemon\b/.test(out.stdout.toString())
+  } catch {
+    return false
+  }
 }
 
 /** The pid in the daemon's lock file (it comes first), if any. */

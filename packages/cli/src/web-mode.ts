@@ -34,3 +34,8 @@ export function startsInWeb(flags: Record<string, string | boolean>, uiStart: st
   if (flags.tui) return false
   return !!flags.web || uiStart === "web"
 }
+
+/** Is a TUI among the people watching the run? (it says who it is; the web host doesn't) */
+export function hasTui(viewers: { via: string }[] | undefined): boolean {
+  return !!viewers?.some((v) => v.via === "tui")
+}

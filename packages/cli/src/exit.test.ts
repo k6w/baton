@@ -150,6 +150,20 @@ describe("baton web (no TUI)", () => {
     await until(() => !alive(pid), 15_000, "the daemon to stop itself")
   }, 60_000)
 
+  test("a TUI attached later from another terminal is not stopped by ctrl+c", async () => {
+    const root = project()
+    const web = cli(root, ["web", "--no-open", "--root", root])
+    await waitFor(web, /#p=/)
+    const pid = lockPid(root)
+    pids.push(pid)
+    const tui = await BatonClient.open(discoverSocket(root), "tui", "someone")
+    web.kill("SIGINT")
+    await web.exited
+    await Bun.sleep(5000)
+    expect(alive(pid)).toBe(true) // detached: it is the TUI's team now
+    tui.close()
+  }, 60_000)
+
   test("a daemon someone else left running is not stopped by ctrl+c", async () => {
     const root = project()
     const headless = Bun.spawn([process.execPath, MAIN, "daemon", "--root", root], { cwd: root, env: env(), stdio: ["ignore", "ignore", "ignore"] })

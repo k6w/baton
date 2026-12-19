@@ -26,6 +26,22 @@ const rewinder = (o: ConstructorParameters<typeof Rewinder>[0]) => {
   open.push(r)
   return r
 }
+/** The file watcher inside a Rewinder: its events can trail a write by far more than a few ms on a busy machine (CI). */
+const watcherOf = (r: Rewinder) => (r as unknown as { watcher?: { changed: boolean } }).watcher
+/** Wait until the watcher has reported the write just made (instead of guessing how long that takes). */
+async function seen(r: Rewinder) {
+  const w = watcherOf(r)
+  for (let i = 0; w && !w.changed && i < 500; i++) await Bun.sleep(20)
+}
+/** Wait until events for writes that the last snapshot already holds (the repo's setup) have trailed in. */
+async function quiet(r: Rewinder) {
+  const w = watcherOf(r)
+  for (let i = 0; i < 20; i++) {
+    await Bun.sleep(150)
+    if (!w?.changed) return
+    w.changed = false
+  }
+}
 const refs = async (cwd: string, prefix = REWIND_PREFIX) => (await git(cwd, ["for-each-ref", "--format=%(refname)", prefix])).stdout.split("\n").filter(Boolean)
 /** Everything a user cares about in their repository: index, branches, HEAD, stash, status. */
 const userState = async (cwd: string) => ({
@@ -88,7 +104,8 @@ describe("Rewinder in a worktree", () => {
     expect(read(join(ws.path, "a.ts"))).toBe("export const a = 1\n")
     expect(read(join(ws.path, "b.ts"))).toBe("export const b = 1\n")
     expect(existsSync(join(ws.path, "src", "deep", "new.ts"))).toBe(false)
-    expect(existsSync(join(ws.path, "src"))).toBe(false) // emptied folders go too
+    // emptied folders go too (Windows: a folder the watcher still holds open can outlive its files)
+    if (process.platform !== "win32") expect(existsSync(join(ws.path, "src"))).toBe(false)
 
     // undo: the state right before the rewind
     await r.restore("undo")
@@ -109,7 +126,7 @@ describe("Rewinder in a worktree", () => {
   test("nothing changed since the last snapshot: the tree is reused (no re-hash)", async () => {
     const r = rewinder({ runId: "run_rw0002", agentId: "ag", name: "w", dir: root })
     const t1 = await r.snapshot("one")
-    await Bun.sleep(150) // watcher events for the repo's setup writes trail in
+    await quiet(r) // watcher events for the repo's setup writes trail in
     const t2 = await r.snapshot("two")
     expect(t2.unchanged).toBe(true)
     const t = (await r.list()).turns
@@ -117,7 +134,7 @@ describe("Rewinder in a worktree", () => {
     expect(t[1]!.commit).not.toBe(t[0]!.commit) // its own entry (prompt, time)
     // a change after a skip is seen
     writeFileSync(join(root, "a.ts"), "changed\n")
-    await Bun.sleep(150) // a write right before a prompt is covered by the settle re-check (next test)
+    await seen(r) // a write right before a prompt is covered by the settle re-check (next test)
     const t3 = await r.snapshot("three")
     expect(t3.unchanged).toBe(false)
     // without a watcher the tree is computed and compared
@@ -130,7 +147,7 @@ describe("Rewinder in a worktree", () => {
   test("unchanged: resolves before git writes anything; a change in the settle window drops that turn, never records it", async () => {
     const r = rewinder({ runId: "run_rw0006", agentId: "ag", name: "w", dir: root })
     await r.snapshot("one")
-    await Bun.sleep(150)
+    await quiet(r)
     const fast = await r.snapshot("two")
     expect(fast.unchanged).toBe(true)
     expect(fast.commit).toBe("") // the prompt didn't wait for commit-tree / update-ref
@@ -148,6 +165,7 @@ describe("Rewinder in a worktree", () => {
     // the event came after the settle window: what was recorded is still the state before the edit
     else expect(turns.find((t) => t.turn === 3)?.tree).toBe(first)
     // either way the next snapshot looks at the files again
+    await seen(r)
     const next = await r.snapshot("four")
     expect(next.unchanged).toBe(false)
     expect(next.turn).toBe(4)

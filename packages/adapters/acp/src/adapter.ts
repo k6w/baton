@@ -54,6 +54,8 @@ export function createAcpAdapter(preset: AcpPreset): AgentAdapter {
         cost: false,
         permissions: true,
         mcp: true,
+        // stdio always (ACP requires it); HTTP / SSE where the agent advertises them at startup
+        mcpTransports: ["stdio", "http", "sse"],
         models: preset.models ?? [],
       }
     },

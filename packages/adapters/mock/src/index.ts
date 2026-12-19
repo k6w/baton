@@ -459,7 +459,8 @@ class MockSession implements AgentSession {
 
   /** Call one of Baton's bus tools over its MCP endpoint (stateless streamable HTTP, JSON responses). */
   private async busTool(name: string, args: Record<string, unknown>): Promise<string> {
-    const server = this.cfg.mcpServers?.find((s) => s.name === "baton") ?? this.cfg.mcpServers?.[0]
+    const remote = this.cfg.mcpServers?.filter((s) => s.type !== "stdio") ?? []
+    const server = remote.find((s) => s.name === "baton") ?? remote[0]
     if (!server) throw new Error("no baton MCP server")
     const toolCallId = newId("tc")
     this.emit({

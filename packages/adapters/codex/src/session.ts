@@ -87,8 +87,10 @@ export class CodexSession implements AgentSession {
   // ───────────────────────────── startup ─────────────────────────────
 
   async start(): Promise<void> {
-    const { args, env, modelProvider } = appServerArgs(this.cfg)
+    const { args, env, modelProvider, mcpSkipped } = appServerArgs(this.cfg)
     this.ctx.emit({ type: "agent.status", data: { status: "starting" } })
+    if (mcpSkipped.length)
+      this.ctx.emit({ type: "error", data: { message: `MCP servers not supported by Codex here: ${mcpSkipped.join("; ")}`, fatal: false } })
     this.ctx.log("info", `spawning ${this.opts.bin} ${args.join(" ")}`)
     const run = spawnable([this.opts.bin, ...args])
     this.proc = Bun.spawn(run.cmd, {

@@ -23,7 +23,7 @@ import type {
   ToolKind,
   ToolStatus,
 } from "@batonsh/protocol"
-import { augmentedPath, deferred, IS_WINDOWS, newId, readLines, spawnable } from "@batonsh/protocol"
+import { augmentedPath, deferred, IS_WINDOWS, newId, readLines, spawnable, which } from "@batonsh/protocol"
 import { blockText, contentKey, diffContent, diffKey, mapKind, mapToolContent, rawSummary, toolName, toolTitle } from "./map.ts"
 import type { AcpPreset } from "./presets.ts"
 import { runAuthCheck } from "./presets.ts"
@@ -292,16 +292,33 @@ export class AcpSession implements AgentSession {
   private mcpServers(caps: acp.AgentCapabilities): acp.McpServer[] {
     const servers = this.cfg.mcpServers ?? []
     if (servers.length === 0) return []
-    if (!caps.mcpCapabilities?.http) {
-      this.ctx.log("warn", `${this.opts.preset.displayName} does not advertise HTTP MCP support; ${servers.length} MCP server(s) not injected`)
-      return []
+    const out: acp.McpServer[] = []
+    const dropped: string[] = []
+    for (const s of servers) {
+      // every ACP agent takes stdio servers; HTTP and SSE only when it says so
+      if (s.type === "stdio") {
+        out.push({
+          name: s.name,
+          command: which(s.command) ?? s.command,
+          args: s.args ?? [],
+          env: Object.entries(s.env ?? {}).map(([name, value]) => ({ name, value })),
+        })
+        continue
+      }
+      const type = s.type ?? "http"
+      if (!caps.mcpCapabilities?.[type]) {
+        dropped.push(`${s.name} (${type})`)
+        continue
+      }
+      out.push({ type, name: s.name, url: s.url, headers: Object.entries(s.headers ?? {}).map(([name, value]) => ({ name, value })) })
     }
-    return servers.map((s) => ({
-      type: "http" as const,
-      name: s.name,
-      url: s.url,
-      headers: Object.entries(s.headers ?? {}).map(([name, value]) => ({ name, value })),
-    }))
+    if (dropped.length) {
+      const message = `MCP servers not supported by ${this.opts.preset.displayName}: ${dropped.join(", ")} (it doesn't take that transport)`
+      this.ctx.log("warn", message)
+      // once per session start; `baton` among them means the agent can't reach the team bus either
+      if (dropped.some((d) => !d.startsWith("baton "))) this.emit("error", { message, fatal: false })
+    }
+    return out
   }
 
   private absorbSessionResponse(r: unknown): void {

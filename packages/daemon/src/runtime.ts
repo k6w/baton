@@ -72,6 +72,7 @@ import { checkEvidence, claimsPassed, doneMeansBlock, needsEvidence } from "./ga
 import { type HookAgent, HookRunner, toolNameOf } from "./hooks.ts"
 import { Learning } from "./learn.ts"
 import { type LeftoverDeps, LeftoverManager } from "./leftovers.ts"
+import { userMcpServers } from "./mcp-servers.ts"
 import { SharedPlan } from "./plan-doc.ts"
 import { identityBlock, loadPlaybook } from "./playbooks.ts"
 import { type Autonomy, PolicyEngine, pickOption } from "./policy.ts"
@@ -922,6 +923,13 @@ export class Runtime {
     const ac = new AbortController()
     rt.startAbort = ac
     let session: AgentSession
+    // the user's own MCP servers (config, .mcp.json, ~/.claude.json) next to Baton's bus
+    const userMcp = await userMcpServers(
+      this,
+      { name, adapter: adapter.id, profile: params.adapter, role: params.role, isOrchestrator: !!params.isOrchestrator },
+      rt.caps,
+      agentId,
+    )
     const startCfg: SessionConfig = {
       agentId,
       name,
@@ -931,7 +939,10 @@ export class Runtime {
       provider,
       systemPrompt,
       // identity travels as a bearer header, not in the URL (URLs end up in process lists and logs)
-      mcpServers: this.mcpBaseUrl && rt.caps.mcp ? [{ name: "baton", url: `${this.mcpBaseUrl}/mcp`, headers: { Authorization: `Bearer ${rt.token}` } }] : [],
+      mcpServers: [
+        ...(this.mcpBaseUrl && rt.caps.mcp ? [{ name: "baton", url: `${this.mcpBaseUrl}/mcp`, headers: { Authorization: `Bearer ${rt.token}` } }] : []),
+        ...userMcp,
+      ],
       approval,
       env: { ...this.collab.workspaces.env(agentId), ...profile?.env, BATON_AGENT: name, BATON_AGENT_ID: agentId, BATON_PROJECT_ROOT: this.projectRoot },
       command: profile?.command,

@@ -88,6 +88,7 @@ export const REMOTE_COMMANDS: Record<string, string> = {
   hooks: "/hooks — list the active user hooks with source and last result",
   kill: "/kill <name|all>",
   btw: "/btw [@agent] <question> — ask the lead's (or an agent's) context on the side; it keeps working and never sees it (alt+b reopens)",
+  mcp: "/mcp [add <name> <command…|url> · remove|enable|disable <name>] — your MCP servers for every agent, with status",
   interrupt: "/interrupt <name|all>",
   mode: "/mode <orchestrator|…>",
   autonomy: "/autonomy <normal|ask|auto|yolo> — how freely every agent acts (shift+tab)",
@@ -234,6 +235,9 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
       case "btw":
         // a side question to that agent's context (default: the lead)
         options = agents().map((a) => ({ v: `@${a.v}`, d: `ask ${a.v}'s context · ${a.d}` }))
+        break
+      case "mcp":
+        options = MCP_SUBCOMMANDS
         break
       case "features":
         options = FEATURES.map((f) => ({ v: f.key, d: `${config.features?.[f.key] ? "on" : "off"} · ${f.what}` }))
@@ -427,3 +431,12 @@ export function quoteLeadingFiles(text: string, files: string[]): string {
   }
   return head + rest
 }
+
+const MCP_SUBCOMMANDS = [
+  { v: "add", d: "add <name> [--project] [--env K=V] [--header 'K: V'] <command…|url>" },
+  { v: "remove", d: "remove <name> — from Baton's config" },
+  { v: "enable", d: "enable <name>" },
+  { v: "disable", d: "disable <name> — imported ones too (.mcp.json, ~/.claude.json)" },
+  { v: "check", d: "check — connect to each server now: status and tool count" },
+  { v: "auth", d: "auth <name> — how to sign a server in" },
+]

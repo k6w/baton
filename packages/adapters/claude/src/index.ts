@@ -30,6 +30,7 @@ import { ForkPoint, forkAnswer } from "./btw.ts"
 import { claudeUserContent } from "./images.ts"
 import { cachedModels, FALLBACK_MODELS, probeModels, readModels } from "./models.ts"
 import { baseOptions, buildEnv, permissionModeFor, resolveBinary } from "./options.ts"
+import { removePrivateMcpFile } from "./private-mcp.ts"
 import { ASK_TOOL, askUser, cancelQuestions, type QuestionHost } from "./questions.ts"
 import { carrySession, claudeConfigDir, SESSION_NOT_FOUND } from "./session.ts"
 import { treeSpawner } from "./spawn.ts"
@@ -454,6 +455,7 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
     async close() {
       if (closing) return loop
       closing = true
+      removePrivateMcpFile(cfg.agentId)
       if (interruptTimer) clearTimeout(interruptTimer)
       for (const d of pendingPerms.values()) d.resolve(null)
       cancelQuestions(questions)
@@ -551,6 +553,7 @@ export const claudeAdapter: AgentAdapter = defineAdapter({
     cost: true,
     permissions: true,
     mcp: true,
+    mcpTransports: ["stdio", "http", "sse"],
     models: cachedModels()?.map((m) => m.id) ?? [...FALLBACK_MODELS],
     efforts: [...EFFORT_LEVELS],
     images: true,

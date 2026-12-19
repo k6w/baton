@@ -48,6 +48,7 @@ import {
   readNotes,
   revokeTrust,
   setFeature,
+  trustDisplayValue,
   trustEntries,
   updateCommand,
 } from "@batonsh/kernel"
@@ -59,6 +60,7 @@ import { lastRun, runLabel, runToContinue } from "./continue.ts"
 import { sessionDaemonArgv } from "./daemon-command.ts"
 import { runHeadless } from "./headless.ts"
 import { ask, detectAgents, initProject, isInitialized } from "./init.ts"
+import { cmdMcpServers, MCP_SUBCOMMANDS } from "./mcp-servers.ts"
 import { askWorkers, defaultMoveTarget, requestMove, type WorkerChoice, waitDaemonGone } from "./move.ts"
 import { cmdSkillsSub, SKILLS_USAGE, skillsList } from "./skills.ts"
 import { c } from "./style.ts"
@@ -938,7 +940,7 @@ async function cmdTrust(args: Args) {
   if (untrusted.length === 0) return console.log(c.green("nothing to trust — every project setting already applies"))
   console.log(`${c.bold("This project's config wants to")} ${c.dim(root)}`)
   for (const e of untrusted) {
-    const v = typeof e.value === "string" ? e.value : JSON.stringify(e.value)
+    const v = trustDisplayValue(e)
     console.log(`  ${c.yellow("•")} ${e.path.padEnd(28)} ${v.length > 90 ? `${v.slice(0, 89)}…` : v}`)
   }
   console.log(c.dim("These run commands, load code or widen agent permissions. Only trust repositories you'd run `make` in."))
@@ -960,6 +962,12 @@ async function daemonClient(): Promise<BatonClient> {
 /** `baton mcp`: Baton as an MCP server on stdio. Nothing but protocol may reach stdout. */
 async function cmdMcp(args: Args) {
   const root = resolve(typeof args.flags.root === "string" ? args.flags.root : findProjectRoot(process.cwd()))
+  // `baton mcp add|list|remove|enable|disable|auth`: your servers for the agents. Bare `baton mcp` (below) stays Baton as an MCP server.
+  if (MCP_SUBCOMMANDS.has(args._[0] ?? "")) {
+    // the `mcp` right before the subcommand (a flag value like `--root mcp` can't be mistaken for it)
+    const at = process.argv.findIndex((a, i) => a === "mcp" && process.argv[i + 1] === args._[0])
+    return cmdMcpServers(root, process.argv.slice((at >= 0 ? at : process.argv.indexOf("mcp")) + 1))
+  }
   console.log = console.error
   if (!isInitialized(root)) {
     // an editor may start `baton mcp` outside any project: never set Baton up in a random folder

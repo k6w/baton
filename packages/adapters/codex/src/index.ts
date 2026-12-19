@@ -31,6 +31,8 @@ export const codexAdapter: AgentAdapter = defineAdapter({
     cost: false,
     permissions: true,
     mcp: true,
+    // streamable HTTP and stdio (codex has no SSE client)
+    mcpTransports: ["stdio", "http"],
     models: codexModels(),
     // what every Codex model takes; a model that also offers `max` says so in model/list (models.ts)
     efforts: EFFORT_LEVELS.filter((l) => l !== "max"),

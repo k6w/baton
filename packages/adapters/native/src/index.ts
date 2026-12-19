@@ -32,6 +32,7 @@
  */
 
 import { createMCPClient, type MCPClient } from "@ai-sdk/mcp"
+import { Experimental_StdioMCPTransport as StdioMCPTransport } from "@ai-sdk/mcp/mcp-stdio"
 import { loadSkills, type Skill } from "@batonsh/kernel"
 import {
   type AdapterCapabilities,
@@ -142,6 +143,7 @@ export const nativeAdapter: AgentAdapter = {
       cost: true,
       permissions: true,
       mcp: true,
+      mcpTransports: ["stdio", "http", "sse"],
       models,
       // a model without vision gets the images' paths instead (prompt-images.ts)
       images: true,
@@ -383,7 +385,17 @@ class NativeSession implements AgentSession {
         try {
           client = await withTimeout(
             createMCPClient({
-              transport: { type: "http", url: srv.url, headers: srv.headers, redirect: "follow" },
+              // stdio: the SDK's safe defaults (HOME, USER, …) + PATH + the server's own env — not the agent's provider keys
+              transport:
+                srv.type === "stdio"
+                  ? new StdioMCPTransport({
+                      command: srv.command,
+                      args: srv.args ?? [],
+                      env: { ...(this.env.PATH ? { PATH: this.env.PATH } : {}), ...srv.env },
+                      cwd: this.ws.root,
+                      stderr: "ignore",
+                    })
+                  : { type: srv.type ?? "http", url: srv.url, headers: srv.headers, redirect: "follow" },
               onUncaughtError: (e) => this.ctx.log("warn", `mcp ${srv.name}: ${errMsg(e)}`),
             }),
             15_000,

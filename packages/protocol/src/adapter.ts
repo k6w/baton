@@ -62,6 +62,8 @@ export interface AdapterCapabilities {
   permissions: boolean
   /** Accepts extra MCP servers (needed for the bus). */
   mcp: boolean
+  /** Transports those servers may use (absent: HTTP only). Servers on others are reported, not passed. */
+  mcpTransports?: McpTransport[]
   models: string[]
   /**
    * Reasoning effort levels the agent can run at (absent: it has no such setting). Per-model levels,
@@ -72,11 +74,29 @@ export interface AdapterCapabilities {
   images?: boolean
 }
 
-export interface McpServerSpec {
+export type McpTransport = "stdio" | "http" | "sse"
+
+/** A remote MCP server: streamable HTTP (`type` absent or "http") or the older HTTP+SSE transport. */
+export interface McpHttpServerSpec {
   name: string
-  /** Streamable HTTP endpoint. */
+  type?: "http" | "sse"
   url: string
   headers?: Record<string, string>
+}
+
+/** A local MCP server the agent starts itself and talks to over stdin/stdout. */
+export interface McpStdioServerSpec {
+  name: string
+  type: "stdio"
+  command: string
+  args?: string[]
+  env?: Record<string, string>
+}
+
+export type McpServerSpec = McpHttpServerSpec | McpStdioServerSpec
+
+export function mcpTransport(s: McpServerSpec): McpTransport {
+  return s.type ?? "http"
 }
 
 export interface ProviderSpec {

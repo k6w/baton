@@ -90,12 +90,38 @@ export function sanitizeKey(name: string): string {
  * Header *values* (the agent's bearer token) go into the app-server's environment, never onto
  * its command line where `ps` would show them (verified with `codex mcp get --json`, 0.162.1).
  */
-export function mcpConfigArgs(servers: McpServerSpec[]): { args: string[]; env: Record<string, string> } {
+/** Codex's own variables: a server's env can't take these names (they'd change codex itself). */
+const CODEX_OWN_ENV = /^(PATH|HOME|USER|SHELL|TMPDIR|PWD|CODEX_.*|OPENAI_.*|BATON_.*)$/i
+
+export function mcpConfigArgs(servers: McpServerSpec[]): { args: string[]; env: Record<string, string>; skipped: string[] } {
   const args: string[] = []
   const env: Record<string, string> = {}
+  /** Servers left out: their env would clash with codex's own or another server's (all share codex's environment). */
+  const skipped: string[] = []
   for (const s of servers) {
     const name = sanitizeKey(s.name)
     const key = `mcp_servers.${name}`
+    const envPrefix = `BATON_MCP_${name.toUpperCase().replace(/-/g, "_")}`
+    if (s.type === "stdio") {
+      // values (tokens, mostly) never go on codex's command line: they ride in its environment and
+      // `env_vars` forwards them by name to the server, which sees them under their own names
+      // (codex has no per-server renaming, so a name two servers set differently can't work for both)
+      const vars = Object.entries(s.env ?? {})
+      const clash = vars.find(([k, v]) => CODEX_OWN_ENV.test(k) || (k in env && env[k] !== v))
+      if (clash) {
+        skipped.push(
+          `${s.name} (its env ${clash[0]} ${CODEX_OWN_ENV.test(clash[0]) ? "is one of codex's own variables" : "is set differently by another MCP server"})`,
+        )
+        continue
+      }
+      args.push("-c", `${key}.command=${tomlString(s.command)}`)
+      if (s.args?.length) args.push("-c", `${key}.args=[${s.args.map(tomlString).join(", ")}]`)
+      if (vars.length) {
+        for (const [k, v] of vars) env[k] = v
+        args.push("-c", `${key}.env_vars=[${vars.map(([k]) => tomlString(k)).join(", ")}]`)
+      }
+      continue
+    }
     args.push("-c", `${key}.url=${tomlString(s.url)}`)
     // Baton's own coordination tools never need a human (Baton's policy allows them anyway):
     // skip codex's per-call elicitation round-trip
@@ -105,13 +131,13 @@ export function mcpConfigArgs(servers: McpServerSpec[]): { args: string[]; env: 
     if (!headers.length) continue
     const refs: Record<string, string> = {}
     headers.forEach(([h, v], i) => {
-      const envVar = `BATON_MCP_${name.toUpperCase().replace(/-/g, "_")}_H${i}`
+      const envVar = `${envPrefix}_H${i}`
       env[envVar] = v
       refs[h] = envVar
     })
     args.push("-c", `${key}.env_http_headers=${tomlStringTable(refs)}`)
   }
-  return { args, env }
+  return { args, env, skipped }
 }
 
 /** Env var through which a provider API key is handed to codex (never put on the command line). */
@@ -142,11 +168,11 @@ export function providerSettings(p: ProviderSpec | undefined): { args: string[];
 }
 
 /** Full argv (after the binary) for `codex app-server`. */
-export function appServerArgs(cfg: SessionConfig): { args: string[]; env: Record<string, string>; modelProvider?: string } {
+export function appServerArgs(cfg: SessionConfig): { args: string[]; env: Record<string, string>; modelProvider?: string; mcpSkipped: string[] } {
   const prov = providerSettings(cfg.provider)
   const mcp = mcpConfigArgs(cfg.mcpServers ?? [])
   const args = ["app-server", ...mcp.args, ...prov.args, ...(cfg.args ?? [])]
-  return { args, env: { ...mcp.env, ...prov.env }, modelProvider: prov.modelProvider }
+  return { args, env: { ...mcp.env, ...prov.env }, modelProvider: prov.modelProvider, mcpSkipped: mcp.skipped }
 }
 
 /** Render a prompt for the thread, attributing non-user senders. */

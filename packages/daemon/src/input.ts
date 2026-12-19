@@ -20,6 +20,7 @@ import { FORK_COMMANDS, runForkCommand } from "./fork-cmd.ts"
 import { fetchIssue, issueTask, openPr, planPr } from "./github.ts"
 import { describeHooks } from "./hooks.ts"
 import { runDoctor, runInit, runLogin } from "./inapp-cli.ts"
+import { MCP_USAGE, mcpCommand, splitWords } from "./mcp-servers.ts"
 import { runMemoryCommand } from "./memory-cmd.ts"
 import { moveSession, projectWarning } from "./move.ts"
 import { isStartingNewChat, startNewChat } from "./newchat.ts"
@@ -140,6 +141,7 @@ export const DAEMON_COMMANDS: Record<string, string> = {
   after: "/after <agent> <command> — run it when that agent next reports",
   selftest:
     "/selftest [agent…] [--real] — check which agent integrations still work, in the background (free; --real runs a small paid task) · the table arrives as a note",
+  mcp: MCP_USAGE,
   ...CONTEXT_COMMANDS,
   hooks: "/hooks — list the active user hooks ([[hooks]] in config) with source and last result",
   btw: "/btw [@agent] <question> — ask the lead's (or an agent's) context on the side: it keeps working and never sees it",
@@ -486,6 +488,15 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
       if (recipe) noteRecipe(rt, recipe.name)
       return { routedTo: names, command: "team", output: `team ${team.name}: ${names.join(", ")}${recipe ? ` · recipe ${recipe.name}` : ""}` }
     }
+    case "mcp":
+      // quotes kept: --header "Authorization: Bearer …"
+      return {
+        routedTo: [],
+        command: cmd,
+        output: await mcpCommand(rt.projectRoot, rt.config, splitWords(rest), {
+          onProbed: (text) => rt.emit({ type: "orch.note", data: { level: "info", text: `MCP servers:\n${text}` } }),
+        }),
+      }
     case "new": {
       if (args[0] && args[0] !== "force") throw new Error(DAEMON_COMMANDS.new!)
       return { routedTo: [], command: cmd, output: await startNewChat(rt, args[0] === "force") }

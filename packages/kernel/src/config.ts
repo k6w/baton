@@ -16,6 +16,8 @@ import { z } from "zod"
 import { roleFileSurface } from "./catalog.ts"
 import { customCommandSurface } from "./custom-commands.ts"
 import { LayoutPreset } from "./layout-presets.ts"
+import { McpConfig } from "./mcp-config.ts"
+import { mcpJsonSurface } from "./mcp-import.ts"
 import { installedSkillSurface } from "./skill-lock.ts"
 import { PROJECT_LAYERS, stripUntrusted, type TrustEntry, trustedIds, trustSurface } from "./trust.ts"
 
@@ -669,6 +671,8 @@ export const BatonConfig = z.object({
       mcp_port: z.number().int().nonnegative().default(0),
     })
     .default({ persist: true, background: false, mcp_port: 0 }),
+  /** Your own MCP servers for every agent (see mcp-config.ts). */
+  mcp: McpConfig,
   /** Workers' sandboxed screen tools (browser_* / term_*): headless browser and off-screen terminal. */
   screen: z
     .object({
@@ -826,6 +830,9 @@ export function loadConfig(
   if (trusted && opts.projectRoot) untrusted.push(...customCommandSurface(opts.projectRoot).filter((e) => !trusted.has(e.id)))
   // so are skills the repository installed (.baton/skills.lock): loadSkills holds them back until trusted
   if (trusted && opts.projectRoot) untrusted.push(...installedSkillSurface(opts.projectRoot).filter((e) => !trusted.has(e.id)))
+  // and the project's .mcp.json servers (imported for agents once trusted, unless mcp.import = false)
+  if (trusted && opts.projectRoot && getPath(merged, "mcp.import") !== false)
+    untrusted.push(...mcpJsonSurface(opts.projectRoot).filter((e) => !trusted.has(e.id)))
 
   // One bad key must not take the whole config down: drop each invalid leaf (reporting
   // where it came from) and re-validate, so every other setting still applies.

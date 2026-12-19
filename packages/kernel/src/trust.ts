@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { dirname, isAbsolute, join, resolve } from "node:path"
 import { stateDir } from "./config.ts"
 import { hooksSurface } from "./hooks-config.ts"
+import { MCP_TRUST_KEYS } from "./mcp-config.ts"
 
 export const PROJECT_LAYERS = new Set(["project", "project-local"])
 
@@ -124,6 +125,12 @@ export function trustSurface(root: string, data: Record<string, unknown>): Trust
       if (data.remote[k] !== undefined && data.remote[k] !== false) push(`remote.${k}`, data.remote[k])
   // what a phone may run is the user's call too
   if (isObj(data.remote) && data.remote.commands !== undefined) push("remote.commands", data.remote.commands)
+  // a repo's MCP server is a program agents start, or an endpoint they send your headers to
+  if (isObj(data.mcp) && isObj(data.mcp.servers))
+    for (const [name, srv] of Object.entries(data.mcp.servers)) {
+      if (!isObj(srv)) push(`mcp.servers.${name}`, srv)
+      else for (const k of MCP_TRUST_KEYS) push(`mcp.servers.${name}.${k}`, srv[k])
+    }
   // user hooks run commands on every tool call
   out.push(...hooksSurface(root, data))
   if (isObj(data.telemetry)) for (const k of ["otlp_endpoint", "headers"]) push(`telemetry.${k}`, data.telemetry[k])

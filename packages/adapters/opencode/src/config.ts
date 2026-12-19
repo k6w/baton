@@ -45,7 +45,10 @@ export function buildConfig(cfg: SessionConfig): OcConfig {
   if (cfg.mcpServers.length) {
     config.mcp = {}
     for (const s of cfg.mcpServers) {
-      config.mcp[s.name] = { type: "remote", url: s.url, enabled: true, ...(s.headers ? { headers: s.headers } : {}), oauth: false }
+      config.mcp[s.name] =
+        s.type === "stdio"
+          ? { type: "local", command: [s.command, ...(s.args ?? [])], enabled: true, ...(s.env && Object.keys(s.env).length ? { environment: s.env } : {}) }
+          : { type: "remote", url: s.url, enabled: true, ...(s.headers ? { headers: s.headers } : {}), oauth: false }
     }
   }
 

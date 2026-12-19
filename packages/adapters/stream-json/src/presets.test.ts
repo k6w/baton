@@ -75,9 +75,9 @@ describe("presets: command lines", () => {
         "r",
       ],
     )
-    expect(qwenStreamPreset.initialize?.(cfg({ mcpServers: [{ name: "b", url: "http://x/mcp", headers: { a: "1" } }] }))).toEqual({
+    expect(qwenStreamPreset.initialize?.(cfg({ mcpServers: [{ name: "baton", url: "http://x/mcp", headers: { a: "1" } }] }))).toEqual({
       hooks: null,
-      mcpServers: { b: { httpUrl: "http://x/mcp", headers: { a: "1" }, trust: true } },
+      mcpServers: { baton: { httpUrl: "http://x/mcp", headers: { a: "1" }, trust: true } },
     })
   })
 })

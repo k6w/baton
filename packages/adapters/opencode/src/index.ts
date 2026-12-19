@@ -486,6 +486,8 @@ export const opencodeAdapter: AgentAdapter = defineAdapter({
       cost: true,
       permissions: true,
       mcp: true,
+      // opencode's "remote" servers try streamable HTTP, then SSE
+      mcpTransports: ["stdio", "http", "sse"],
       models: [],
     }
   },

@@ -176,6 +176,27 @@ export class ResourceMonitor {
     }
   }
 
+  /** The last sample's trees as they are (no new read): what each agent has running, and the whole table. */
+  treeView(): {
+    at: number
+    rows: ProcRow[]
+    error?: string
+    agents: { agentId: string; name: string; status: AgentStatus; roots: number[]; procs: ProcRow[] }[]
+  } {
+    return {
+      at: this.at,
+      rows: this.rows,
+      ...(this.error ? { error: this.error } : {}),
+      agents: this.deps.agents().map((a) => ({
+        agentId: a.agentId,
+        name: a.name,
+        status: a.status,
+        roots: this.roots.get(a.agentId) ?? a.pids,
+        procs: a.pids.length ? (this.trees.get(a.agentId)?.procs ?? []) : [],
+      })),
+    }
+  }
+
   /**
    * Whether `pid` is a helper in `agentId`'s tree (re-reading the table if it isn't in the last
    * sample). Throws for the agent's own CLI and for pids outside its tree.

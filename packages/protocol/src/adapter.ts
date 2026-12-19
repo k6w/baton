@@ -147,7 +147,20 @@ export interface SideQuestionResult {
   costUsd?: number
 }
 
+/** What a new session needs to start as a fork of a live one (`/fork`): resume id plus adapter options. */
+export interface ForkSpec {
+  resumeId: string
+  /** Merged into the new session's options (e.g. Claude: `forkSession`, `resumeSessionAt`). */
+  options: Record<string, unknown>
+}
+
 export interface AgentSession {
+  /**
+   * `/fork`: how to start a new session that is a fork of this one as it stands at its last safe
+   * point (Claude: after the newest completed step, never mid tool call). Without it, Baton starts a
+   * fork from `resumeId()` with the adapter family's usual fork option. Undefined: nothing to fork yet.
+   */
+  forkSpec?(): ForkSpec | undefined
   /** `/btw`: answer from a discarded fork of this session (see SideQuestionInput). */
   sideQuestion?(q: SideQuestionInput): Promise<SideQuestionResult>
   /** Start a new turn (or queue it if one is running and the agent can't steer). */

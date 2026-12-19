@@ -39,6 +39,7 @@ import { exportThemeFile, StylePicker, ThemePicker } from "./components/Looks.ts
 import { isShellPass, Orchestrator } from "./components/Orchestrator.tsx"
 import { CommandPalette, HelpOverlay, Inbox, type PaletteItem, Toasts, TodosOverlay } from "./components/Overlays.tsx"
 import { PeekOverlay } from "./components/Peek.tsx"
+import { ProcessesView } from "./components/Processes.tsx"
 import { parseShareArgs, RemoteOverlay } from "./components/Remote.tsx"
 import { ReplayBar } from "./components/ReplayBar.tsx"
 import { ScoresOverlay } from "./components/Scores.tsx"
@@ -55,6 +56,7 @@ import { applyLayoutPreset, currentPreset, cycleLayoutPreset, deleteLayoutPreset
 import { MemoryPoller, memoryInUse } from "./memory.ts"
 import { loadOnboarding, saveOnboarding } from "./onboarding.ts"
 import { extraPaletteItems, withPreviews } from "./palette-items.ts"
+import { setPsFilter } from "./processes.ts"
 import { tabTitle } from "./run-title.ts"
 import type { Prefs } from "./state.ts"
 import { buildSystemTheme } from "./system-theme.ts"
@@ -478,6 +480,10 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       case "mem.open":
         ui.setOverlay("mem")
         break
+      case "ps.open":
+        setPsFilter(undefined)
+        ui.setOverlay("ps")
+        break
       case "plandoc.open":
         ui.setOverlay("planmd")
         break
@@ -612,6 +618,7 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       case "zoom.nextTool":
       case "zoom.prevTool":
       case "zoom.expandAll":
+      case "zoom.processes":
         ui.zoomAction()?.(id)
         break
       case "input.historySearch":
@@ -855,6 +862,11 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         break
       case "mem":
         ui.setOverlay("mem")
+        break
+      case "ps":
+      case "processes":
+        setPsFilter(arg || undefined)
+        ui.setOverlay("ps")
         break
       case "result":
         openFullResult(arg || undefined)
@@ -1453,6 +1465,9 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         </Match>
       </Switch>
       <TeamViews onJump={digestJump} />
+      <Show when={ui.overlay() === "ps"}>
+        <ProcessesView onClose={() => ui.setOverlay(null)} />
+      </Show>
     </box>
   )
 }

@@ -379,6 +379,12 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
       if (!sessionId || dead || closing) throw new Error("no Claude session to fork yet")
       return forkAnswer({ base, sessionId, point: forkPoint, q: sq })
     },
+    // `/fork`: a new session branches off at the last point with no tool call in flight
+    forkSpec() {
+      const sessionId = tr.sessionId ?? cfg.resumeId
+      if (!sessionId || dead || closing) return undefined
+      return { resumeId: sessionId, options: { forkSession: true, ...(forkPoint.at ? { resumeSessionAt: forkPoint.at } : {}) } }
+    },
     async prompt(p) {
       ensureOpen()
       send(promptText(p), p.images)

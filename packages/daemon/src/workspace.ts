@@ -216,7 +216,7 @@ export class WorkspaceManager {
   }
 
   /** Create the agent's workspace. Falls back to a shared workspace outside git repos. */
-  async create(agentId: string, agentName: string, isolation: "worktree" | "shared"): Promise<Workspace> {
+  async create(agentId: string, agentName: string, isolation: "worktree" | "shared", seedFrom?: string): Promise<Workspace> {
     if (isolation === "shared" || !(await this.isRepo())) {
       const ws: Workspace = { agentId, agentName, mode: "shared", path: this.projectRoot, exclude: [], files: [], merged: false }
       this.byAgent.set(agentId, ws)
@@ -236,14 +236,21 @@ export class WorkspaceManager {
     // uncommitted edits and untracked files are written into the worktree as *uncommitted* changes
     // (never committed onto the branch). `base` is a private snapshot of the project as it is now
     // (committed + uncommitted) — only used to measure the agent's own changes and to merge three-way.
-    const head = await headCommit(this.projectRoot)
-    const base = await snapshotCommit(this.projectRoot, `baton base for ${agentName}`, head, exclude)
+    // a fork (`/fork`) starts from another agent's worktree as it is now: its branch tip, plus its
+    // uncommitted work as uncommitted changes; `base` stays the source's, so the fork's own diff
+    // (and its merge) is measured against the project exactly as the source's is
+    const src = seedFrom ? this.byAgent.get(seedFrom) : undefined
+    const seed = src?.mode === "worktree" && src.branch && existsSync(src.path) ? src : undefined
+    const head = seed ? await headCommit(seed.path) : await headCommit(this.projectRoot)
+    const base = seed?.base ?? (await snapshotCommit(this.projectRoot, `baton base for ${agentName}`, head, exclude))
+    const seedSnap = seed ? await snapshotCommit(seed.path, `baton fork of ${seed.agentName}`, head, seed.exclude) : undefined
     // a worktree folder deleted by hand stays registered ("missing but already registered worktree")
     await git(this.projectRoot, ["worktree", "prune"], { allowFail: true })
     if (head)
       await git(this.projectRoot, ["worktree", "add", "-q", "-b", branch, wtRoot, head], { timeoutMs: 600_000 }) // checks out every file
     else await git(this.projectRoot, ["worktree", "add", "-q", "--orphan", "-b", branch, wtRoot])
-    await checkoutPaths(wtRoot, base, await rawChanges(this.projectRoot, head ?? (await emptyTree(this.projectRoot)), base))
+    if (seed && seedSnap) await checkoutPaths(wtRoot, seedSnap, await rawChanges(seed.path, head ?? (await emptyTree(seed.path)), seedSnap))
+    else await checkoutPaths(wtRoot, base, await rawChanges(this.projectRoot, head ?? (await emptyTree(this.projectRoot)), base))
     // the agent works in the project's subdirectory of the worktree (monorepo package etc.)
     const { prefix } = await this.location()
     const path = prefix ? join(wtRoot, prefix.replace(/\/+$/, "")) : wtRoot

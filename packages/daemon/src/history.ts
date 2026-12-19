@@ -246,14 +246,16 @@ export function exportRun(rt: Runtime, runId: string, format: "md" | "jsonl" | "
 }
 
 /** The events that say which agents a run had and how each one ended. */
-const LIFECYCLE_TYPES = ["agent.spawned", "agent.updated", "agent.session", "agent.exited", "workspace.created", "workspace.removed", "run.ended"]
+export const LIFECYCLE_TYPES = ["agent.spawned", "agent.updated", "agent.session", "agent.exited", "workspace.created", "workspace.removed", "run.ended"]
 /** Runs from before 0.3.7 don't list their agents in run.ended: exits this close to it were the shutdown. */
 const SHUTDOWN_WINDOW_MS = 15_000
 
-interface PastAgent {
+export interface PastAgent {
   info: AgentInfo
   session?: string
   workspace?: { path: string; branch?: string; base?: string; mode: string }
+  /** Its worktree as last created, even when later removed (its branch may still hold its saved work). */
+  lastWorkspace?: { path: string; branch?: string; base?: string; mode: string }
   exitedAt?: number
   /** When it was spawned (a run.ended before that doesn't speak for it). */
   spawnedAt?: number
@@ -261,12 +263,8 @@ interface PastAgent {
   restarted?: boolean
 }
 
-/**
- * The agents a resume brings back: the ones still running when the run ended (or when the
- * daemon died). Agents that were killed, failed or finished before that stay gone; an agent
- * spawned again under the same name counts once, as its latest self.
- */
-export function resumableAgents(events: BatonEvent[]): { oldId: string; agent: PastAgent }[] {
+/** Every agent the lifecycle events mention, as it was last seen, plus how the run ended. */
+function foldPast(events: BatonEvent[]): { agents: Map<string, PastAgent>; ended: { ts: number; agents?: string[] } | undefined } {
   const agents = new Map<string, PastAgent>()
   let ended: { ts: number; agents?: string[] } | undefined
   for (const e of events) {
@@ -288,7 +286,7 @@ export function resumableAgents(events: BatonEvent[]): { oldId: string; agent: P
         }
         break
       case "workspace.created":
-        if (a) a.workspace = e.data
+        if (a) a.workspace = a.lastWorkspace = e.data
         break
       case "workspace.removed":
         if (a && !e.data.kept) a.workspace = undefined
@@ -298,6 +296,16 @@ export function resumableAgents(events: BatonEvent[]): { oldId: string; agent: P
         break
     }
   }
+  return { agents, ended }
+}
+
+/**
+ * The agents a resume brings back: the ones still running when the run ended (or when the
+ * daemon died). Agents that were killed, failed or finished before that stay gone; an agent
+ * spawned again under the same name counts once, as its latest self.
+ */
+export function resumableAgents(events: BatonEvent[]): { oldId: string; agent: PastAgent }[] {
+  const { agents, ended } = foldPast(events)
   const alive = (id: string, a: PastAgent) => {
     // run.ended lists who was running then; an agent spawned after it (a continued run) isn't on it
     if (ended?.agents && (a.spawnedAt === undefined || a.spawnedAt <= ended.ts)) return ended.agents.includes(id)
@@ -397,27 +405,8 @@ async function doResume(rt: Runtime, runId: string): Promise<string[]> {
       continue
     }
     if (live().has(info.name.toLowerCase())) continue
-    const ws = agent.workspace
-    // a worktree folder deleted when the run ended comes back from its branch (its saved work included)
-    if (ws?.mode === "worktree" && !existsSync(ws.path) && ws.branch)
-      await reviveWorktree(rt.projectRoot, ws.path, ws.branch, rt.config.workspace).catch((e) =>
-        rt.emit({ type: "log", data: { level: "warn", message: `resume ${info.name}: ${e instanceof Error ? e.message : e}` } }),
-      )
-    const adopt = ws?.mode === "worktree" && existsSync(ws.path) ? ws : undefined
     try {
-      const a = await rt.spawn({
-        adapter: info.adapter,
-        name: info.name,
-        label: info.label,
-        model: info.model,
-        ...(info.effort ? { effort: info.effort } : {}),
-        role: info.role,
-        approval: info.approval as never,
-        resumeId: agent.session,
-        // a session that can't be resumed starts fresh with its checkpoint, worktree state and task
-        restore: { runId, agentId: oldId },
-        adoptWorkspace: adopt ? { path: adopt.path, branch: adopt.branch, base: adopt.base } : undefined,
-      })
+      const a = await resumeWorker(rt, runId, oldId, agent)
       ids.set(oldId, a.agentId)
       history(oldId, a.agentId)
       started.push(a.name)
@@ -430,6 +419,43 @@ async function doResume(rt: Runtime, runId: string): Promise<string[]> {
   const undo = undoEntries(merges, ids)
   if (undo.length) await rt.collab.workspaces.restoreUndo(undo).catch(() => 0)
   return started
+}
+
+/**
+ * Bring one past worker back: its worktree (checked out again from its branch when the folder was
+ * removed, saved work included), then a new agent resuming its native session (or, where that can't
+ * be resumed, a fresh one carrying its checkpoint). Throws when it can't start.
+ */
+export async function resumeWorker(rt: Runtime, runId: string, oldId: string, agent: PastAgent): Promise<AgentInfo> {
+  const info = agent.info
+  // a worktree retired when the agent exited (its work saved on its branch) is no longer its "workspace",
+  // but the branch is still there: reviveWorktree checks it out again, or finds nothing and a fresh one is made
+  const ws = agent.workspace ?? agent.lastWorkspace
+  if (ws?.mode === "worktree" && !existsSync(ws.path) && ws.branch)
+    await reviveWorktree(rt.projectRoot, ws.path, ws.branch, rt.config.workspace).catch((e) =>
+      rt.emit({ type: "log", data: { level: "warn", message: `resume ${info.name}: ${e instanceof Error ? e.message : e}` } }),
+    )
+  const adopt = ws?.mode === "worktree" && existsSync(ws.path) ? ws : undefined
+  return rt.spawn({
+    adapter: info.adapter,
+    name: info.name,
+    label: info.label,
+    model: info.model,
+    ...(info.effort ? { effort: info.effort } : {}),
+    role: info.role,
+    approval: info.approval as never,
+    resumeId: agent.session,
+    // a session that can't be resumed starts fresh with its checkpoint, worktree state and task
+    restore: { runId, agentId: oldId },
+    adoptWorkspace: adopt ? { path: adopt.path, branch: adopt.branch, base: adopt.base } : undefined,
+  })
+}
+
+/** The latest worker of `runId` called `name`, alive or not (for `/revive`). */
+export function pastWorker(events: BatonEvent[], name: string): { oldId: string; agent: PastAgent } | undefined {
+  const found = [...foldPast(events).agents].filter(([, a]) => !a.info.isOrchestrator && a.info.name.toLowerCase() === name.toLowerCase())
+  const last = found.at(-1)
+  return last ? { oldId: last[0], agent: last[1] } : undefined
 }
 
 /**

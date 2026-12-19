@@ -46,6 +46,8 @@ export const LOCAL_COMMANDS: Record<string, string> = {
   talk: "/talk [agent] — conversations between agents, unanswered requests first (alt+c)",
   result: "/result [agent] — a worker's full result (the card shows its head and tail; alt+o)",
   radar: "/radar — conflict radar: files by agent, red where worktrees collide (alt+r)",
+  processes: "/processes [agent] — same as /ps",
+  ps: "/ps [agent] — what each agent has running: pid, command, memory, cpu, age, port; k ends one",
   mem: "/mem — memory per agent: RAM, biggest processes, sleep / end / stop (alt+m)",
   planmd: "/planmd — the team's PLAN: the living doc every agent reads and updates (alt+n; e edits it in $EDITOR)",
   learned: "/learned — rules the team learned from your corrections, with where each came from; u undoes one",

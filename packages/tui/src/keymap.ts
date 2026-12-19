@@ -92,6 +92,8 @@ export const DEFAULT_COMMANDS: CommandDef[] = [
   { id: "btw.open", title: "Reopen the last /btw side answer", context: "global", keys: ["alt+b"] },
   { id: "plandoc.open", title: "The team's PLAN: the living doc every agent reads (e edits it)", context: "global", keys: ["alt+n"] },
   { id: "mem.open", title: "Memory: RAM per agent and its processes (sleep, end, stop)", context: "global", keys: ["alt+m"] },
+  { id: "ps.open", title: "Processes: what each agent has running (end one)", context: "global", keys: [] },
+  { id: "zoom.processes", title: "This agent's running processes (end one)", context: "zoom", keys: ["p"] },
   { id: "pane.takeover", title: "Take the wheel: drive the focused worker in its own CLI", context: "grid", keys: ["shift+t"] },
   { id: "digest.open", title: "While you were away: what happened in the last 30 min", context: "global", keys: [] },
   { id: "toggle.icons", title: "Cycle icon style (logo / nerd / unicode / ascii)", context: "global", keys: [] },

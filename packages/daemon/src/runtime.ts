@@ -392,6 +392,8 @@ export type SpawnArgs = SpawnParams & {
   restore?: { runId: string; agentId: string }
   /** Baton routed it (no model / tier asked for): recorded for escalation and learning. */
   routed?: RoutedSpawn
+  /** `/fork`: its worktree starts from this agent's current one. */
+  seedFrom?: string
 }
 
 export class Runtime {
@@ -448,6 +450,8 @@ export class Runtime {
   readonly checkpoints: Checkpoints
   /** Spec-first: the spec the lead proposes, the red run, the approval, its protected tests. */
   readonly spec: SpecFlow
+  /** The cached process listing (memory view, leftover sweep, /ps). */
+  readonly procs: ProcessSampler
   /** The team's PLAN doc (plan_read / plan_edit / plan_note, the Plan pane). */
   readonly planDoc: SharedPlan
 
@@ -457,6 +461,7 @@ export class Runtime {
     this.totalmem = opts.totalmem ?? osTotalmem
     // one cached process listing for the memory view and the leftover sweep (an OS call each)
     const procs = new ProcessSampler()
+    this.procs = procs
     this.leftovers = new LeftoverManager({
       readDetails: (o) => procs.details(o),
       readPorts: () => readListeningPorts(),
@@ -889,7 +894,7 @@ export class Runtime {
     if (params.adoptWorkspace) info.cwd = this.collab.adopt(rt, params.adoptWorkspace)
     else if (isolation === "worktree") {
       try {
-        info.cwd = await this.collab.prepare(rt, "worktree")
+        info.cwd = await this.collab.prepare(rt, "worktree", params.seedFrom)
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e)
         rt.closing = true

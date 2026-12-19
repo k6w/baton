@@ -12,6 +12,7 @@ import { useUi } from "../context.ts"
 import { enableTreeSitter, highlightVersion } from "../highlight.ts"
 import { checkpointSegs, contextGauge, FeedRenderer, identityLines, type Line, type Seg, statusLine } from "../lines.ts"
 import { contextPct } from "../models.ts"
+import { setPsFilter } from "../processes.ts"
 import { Frame, innerSize } from "../ui/Frame.tsx"
 import { maskText } from "../ui/mask.ts"
 import { segs, toStyled } from "../ui/styled.ts"
@@ -224,6 +225,12 @@ export function ZoomView(props: { agentId: string; width: number; height: number
           break
         }
         ui.toast(`copied the last message via ${copyText(cliRenderer, text)}`)
+        break
+      }
+      case "zoom.processes": {
+        const name = ui.run.agents.get(props.agentId)?.name
+        setPsFilter(name)
+        ui.setOverlay("ps")
         break
       }
       case "zoom.copyAll":

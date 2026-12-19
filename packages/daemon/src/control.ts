@@ -27,11 +27,13 @@ import {
 import { ensureA2A, stopA2A } from "./a2a-server.ts"
 import { askBtw, closeBtw } from "./btw.ts"
 import { coalesceDeltas, eventLine } from "./event-batch.ts"
+import { forkAgent, reviveAgent } from "./fork-cmd.ts"
 import { exportRun, listRunSummaries, resumeRun, setRunMeta } from "./history.ts"
 import { handleInput } from "./input.ts"
 import { ignoreProjectWarning, moveSession, projectWarning } from "./move.ts"
 import { formatPoll, pollTeam } from "./poll.ts"
 import { agentPreview, autonomyPreview, forkPreview, mergePreview } from "./preview.ts"
+import { listProcesses } from "./processes.ts"
 import { listRecipes } from "./recipes.ts"
 import { ensureRemote, qrLines, remoteDevices, remotePairing, remoteShare, renameDevice, revokeRemote, stopRemote } from "./remote.ts"
 import { sleepNow } from "./resources.ts"
@@ -201,6 +203,15 @@ export function startControlServer(
       return { ok: true }
     },
     "agent.sleep": (p) => sleepNow(rt, p.agentId),
+    "agent.fork": async (p) => {
+      const f = await forkAgent(rt, { source: p.source, task: p.task, name: p.name })
+      return { agentId: f.info.agentId, name: f.info.name, from: f.from, mode: "native" as const }
+    },
+    "agent.revive": async (p) => {
+      const r = await reviveAgent(rt, p.agent)
+      return { agentId: r.info.agentId, name: r.info.name, state: r.state }
+    },
+    "processes.list": (p) => listProcesses(rt, p ?? {}),
     "btw.ask": (p, conn) => {
       const { done: _done, ...r } = askBtw(rt, { question: p.question, target: p.target, threadId: p.threadId, ...(conn.user ? { who: conn.user } : {}) })
       return r

@@ -227,6 +227,7 @@ export type Overlay =
   | "takeover"
   | "digest"
   | "mem"
+  | "ps"
   | "learned"
   | "planmd"
   | "btw"

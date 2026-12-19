@@ -632,6 +632,12 @@ export interface ControlMethods {
     result: { btwId: string; threadId: string; agentId: string; agent: string; path: "fork" | "digest" }
   }
   "btw.close": { params: { threadId: string }; result: { ok: boolean } }
+  /** What each agent has running (its process tree without its own CLI): pid, command, memory, cpu, age, port. Same sampler as resources.snapshot. */
+  "processes.list": { params: { agent?: string; watch?: boolean } | undefined; result: ProcessesSnapshot }
+  /** `/fork`: a new agent whose session is a fork of `source`'s, in a worktree seeded from the source's current files. */
+  "agent.fork": { params: { source: string; task?: string; name?: string }; result: { agentId: string; name: string; from: string; mode: "native" } }
+  /** `/revive`: bring an exited or sleeping agent of this run back with its session and worktree. */
+  "agent.revive": { params: { agent: string }; result: { agentId: string; name: string; state: "woke" | "revived" } }
   /** End one helper process (and its children) in an agent's tree; never the agent's own CLI (use agent.kill). */
   "process.kill": { params: { agentId: string; pid: number }; result: { ok: true; name: string } }
   /**
@@ -701,6 +707,40 @@ export interface ProcInfo {
   rss: number
   /** The agent's own CLI (a root of its tree). */
   root?: boolean
+}
+
+/** One process an agent has running (never the agent's own CLI, never Baton's). */
+export interface ProcessInfo {
+  pid: number
+  ppid: number
+  name: string
+  /** Full command line, where the OS gives it. */
+  cmd?: string
+  /** Resident memory, bytes. */
+  rss: number
+  /** CPU share since it started, percent (macOS / Linux; unknown on Windows). */
+  cpu?: number
+  /** Start time, ms since the epoch. */
+  started?: number
+  /** TCP ports it listens on. */
+  ports?: number[]
+}
+
+export interface AgentProcesses {
+  agentId: string
+  name: string
+  status: AgentStatus
+  /** Memory of the agent's own CLI (not listed). */
+  cliRss: number
+  /** Everything it has running below its CLI, biggest first. */
+  procs: ProcessInfo[]
+}
+
+export interface ProcessesSnapshot {
+  /** When the process table was read. */
+  at: number
+  agents: AgentProcesses[]
+  error?: string
 }
 
 export interface AgentMemory {

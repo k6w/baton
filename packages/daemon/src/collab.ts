@@ -100,8 +100,8 @@ export class Collaboration {
    * worktree (or setup command) fails the spawn — silently letting the agent edit the project
    * directly would bypass review and merge.
    */
-  async prepare(agent: AgentRuntime, isolation: "worktree" | "shared"): Promise<string> {
-    const ws = await this.workspaces.create(agent.info.agentId, agent.info.name, isolation)
+  async prepare(agent: AgentRuntime, isolation: "worktree" | "shared", seedFrom?: string): Promise<string> {
+    const ws = await this.workspaces.create(agent.info.agentId, agent.info.name, isolation, seedFrom)
     this.rt.emit({ type: "workspace.created", data: { path: ws.path, branch: ws.branch, base: ws.base, mode: ws.mode, ports: ws.ports } }, agent.info.agentId)
     return ws.path
   }

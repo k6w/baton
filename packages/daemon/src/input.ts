@@ -15,6 +15,7 @@ import { askBtw, btwLimits, closeBtw, parseBtw } from "./btw.ts"
 import { CONTEXT_COMMANDS, runContextCommand } from "./context-cmd.ts"
 import { forgetRawConfig } from "./extra-config.ts"
 import { inlineFileMentions, mentionedPaths } from "./file-mentions.ts"
+import { FORK_COMMANDS, runForkCommand } from "./fork-cmd.ts"
 import { fetchIssue, issueTask, openPr, planPr } from "./github.ts"
 import { describeHooks } from "./hooks.ts"
 import { moveSession, projectWarning } from "./move.ts"
@@ -751,6 +752,9 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
         output: `${real ? `${realEstimate(targets.length)}\n` : ""}checking ${targets.join(", ") || "no agents"} in the background${real ? "" : " (no tokens spent)"}: the table arrives as a note`,
       }
     }
+    case "fork":
+    case "revive":
+      return runForkCommand(rt, cmd, rest)
     case "after": {
       const sched = startScheduler(rt)
       if (args[0]?.toLowerCase() === "cancel") {
@@ -877,3 +881,6 @@ export function autonomySummary(r: { mode: string; live: string[]; pending: stri
   if (r.pending.length) parts.push(`${r.pending.join(", ")} keep${r.pending.length === 1 ? "s" : ""} its start-up mode until restarted (asks are auto-decided)`)
   return parts.join(" — ")
 }
+
+// /fork and /revive (fork-cmd.ts) join the command list
+Object.assign(DAEMON_COMMANDS, FORK_COMMANDS)

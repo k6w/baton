@@ -17,6 +17,7 @@
  *   baton web [--lan]      Baton in your browser, no TUI (also `baton --web`; ctrl+c stops everything) · --no-open · ui.start = "web"
  *   baton web --share      a read-only link to watch the run (--expires 2h, --name "Sam", --max-viewers 5)
  *   baton mcp              Baton as an MCP server (stdio) for other agents and apps
+ *   baton acp              Baton as an ACP agent (stdio) for editors (Zed, …)
  *   baton export <run>     a run as Markdown (--format html for a shareable page, jsonl for raw events; secrets redacted unless --no-redact)
  *   baton daemon           run the daemon in the foreground (normally started automatically)
  */
@@ -1339,6 +1340,7 @@ ${b("Commands")}
                         \`baton --web\` is the same · set ui.start = "web" to make plain \`baton\` start this way · \`baton --tui\` overrides
   baton web --share     a read-only link to watch the run (--expires 2h · --name "Sam" · --max-viewers 5)
   baton mcp             Baton as an MCP server: let Claude Desktop / Cursor / any agent run your team
+  baton acp             Baton as an ACP agent: add it to Zed (or any ACP editor) as an agent
   baton a2a [--stop]    serve this team as an A2A agent (other agents send it tasks)
   baton login [agent]   sign in to an agent with its own login (Claude Code, Codex, OpenCode, …)
   baton selftest [agent…]  which agent integrations still work after a CLI update (free · --real: small paid task · --json)
@@ -1400,6 +1402,7 @@ const COMMANDS = [
   "export",
   "web",
   "mcp",
+  "acp",
   "a2a",
   "login",
   "update",
@@ -1484,6 +1487,8 @@ async function main() {
       return cmdWeb(sub)
     case "mcp":
       return cmdMcp(sub)
+    case "acp": // logic in acp-server.ts
+      return (await import("./acp-server.ts")).cmdAcp(args.flags, selfCommand())
     case "login":
       return cmdLogin(sub)
     case "update":

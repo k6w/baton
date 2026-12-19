@@ -113,9 +113,9 @@ const SHELL_CLIENTS = new Set(["tui", "cli"])
 
 /**
  * Clients (by their `hello` name) that are a person's open session: the terminal UI, and the
- * process behind `baton web`. A daemon started for a session stops when the last one is gone.
+ * process behind `baton web`, an editor through `baton acp`. A daemon started for a session stops when the last one is gone.
  */
-export const INTERACTIVE_CLIENTS = new Set(["tui", "web-host"])
+export const INTERACTIVE_CLIENTS = new Set(["tui", "web-host", "acp"])
 
 type Handler<M extends ControlMethod> = (params: ControlParams<M>, conn: Conn) => Promise<ControlResult<M>> | ControlResult<M>
 

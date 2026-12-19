@@ -212,6 +212,8 @@ export function buildMcpServer(rt: Runtime, caller: AgentRuntime, signal?: Abort
         } finally {
           stop()
         }
+        // cancelled: the client reads no reply, so the user's input stays for the live session
+        if (signal?.aborted) return ok("(cancelled)")
         const user = userLines(rt.takeInputsForWait(me), "read_inbox")
         if (user) return ok([user, formatMessages(msgs)].filter(Boolean).join("\n\n---\n\n"))
         if (msgs.length === 0) {
@@ -1058,6 +1060,7 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
           } finally {
             stop()
           }
+          if (signal?.aborted) return ok("(cancelled)")
           const elapsed = performance.now() - started
           const pending = [...wanted].filter((w) => !msgs.some((m) => m.kind === "result" && m.fromName.toLowerCase() === w))
           // the user wrote while this waited: their message comes first, and this returns now
@@ -1264,12 +1267,22 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
   return server
 }
 
+type RpcMsg = { method?: unknown; id?: unknown; params?: { requestId?: unknown; _meta?: { progressToken?: unknown } } } | null | undefined
+const rpcMsgs = (body: unknown): RpcMsg[] => (Array.isArray(body) ? body : [body]) as RpcMsg[]
+
+/**
+ * Tool calls still being answered, per agent token and JSON-RPC id. The server is stateless (one
+ * McpServer per POST), so a client's `notifications/cancelled` (the MCP SDK client sends it when a
+ * call is aborted or times out) arrives on a different POST than the call it cancels, and the client
+ * keeps the call's HTTP stream open. Without this the cancelled wait_for_results stayed
+ * registered and swallowed the user's next message (see mcp.test.ts).
+ */
+const inflight = new Map<string, AbortController>()
+const callKey = (token: string, id: unknown) => `${token}\0${typeof id}:${String(id)}`
+
 function wantsProgress(body: unknown): boolean {
-  const msgs = Array.isArray(body) ? body : [body]
-  return msgs.some((m) => {
-    const msg = m as { method?: unknown; params?: { _meta?: { progressToken?: unknown } } } | null | undefined
-    return msg?.method === "tools/call" && msg.params?._meta?.progressToken !== undefined
-  })
+  const msgs = rpcMsgs(body)
+  return msgs.some((m) => m?.method === "tools/call" && m.params?._meta?.progressToken !== undefined)
 }
 
 export interface McpHttpServer {
@@ -1296,15 +1309,31 @@ export function startMcpServer(rt: Runtime, port = 0): McpHttpServer {
       if (req.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } })
       // A request carrying a progressToken gets an SSE response so progress notifications (the
       // keep-alive for long waits) reach the client; everything else stays a plain JSON reply.
-      const stream = wantsProgress(
-        await req
-          .clone()
-          .json()
-          .catch(() => undefined),
-      )
-      const mcp = buildMcpServer(rt, caller, req.signal)
+      const body: unknown = await req
+        .clone()
+        .json()
+        .catch(() => undefined)
+      const stream = wantsProgress(body)
+      const msgs = rpcMsgs(body)
+      for (const m of msgs)
+        if (m?.method === "notifications/cancelled" && m.params?.requestId !== undefined) inflight.get(callKey(caller.token, m.params.requestId))?.abort()
+      // aborted when the client goes away or cancels the call (whichever comes first)
+      const ac = new AbortController()
+      const abort = () => ac.abort()
+      if (req.signal.aborted) abort()
+      else req.signal.addEventListener("abort", abort, { once: true })
+      const calls = msgs.filter((m) => m?.method === "tools/call" && m.id !== undefined).map((m) => callKey(caller.token, m?.id))
+      for (const k of calls) inflight.set(k, ac)
+      const done = () => {
+        req.signal.removeEventListener("abort", abort)
+        for (const k of calls) if (inflight.get(k) === ac) inflight.delete(k)
+      }
+      const mcp = buildMcpServer(rt, caller, ac.signal)
       const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: !stream })
-      const close = () => queueMicrotask(() => void mcp.close().catch(() => {}))
+      const close = () => {
+        done()
+        queueMicrotask(() => void mcp.close().catch(() => {}))
+      }
       if (stream) {
         // the response streams after handleRequest returns: tear down once the final reply is sent
         const send = transport.send.bind(transport)

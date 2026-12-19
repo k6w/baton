@@ -563,6 +563,8 @@ export interface ControlMethods {
   }
   /** Worktrees (paths, branches) the daemon's agents are using, adopted ones included: `baton gc` keeps off them. */
   "workspaces.inUse": { params: Record<string, never> | undefined; result: { paths: string[]; branches: string[] } }
+  /** `/clean`: free disk (left-over worktrees, merged branches, old artifacts and history); `summary` is one line, `lines` the details. */
+  "storage.clean": { params: { dryRun?: boolean } | undefined; result: { summary: string; lines: string[] } }
   "plan.decide": { params: { approved: boolean; notes?: string }; result: { ok: boolean } }
   /** Spec-first: approve the proposed spec and its tests, or request changes (`notes` go back to the lead). */
   "spec.decide": { params: { approved: boolean; notes?: string }; result: { ok: boolean } }

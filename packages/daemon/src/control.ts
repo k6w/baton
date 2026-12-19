@@ -353,6 +353,7 @@ export function startControlServer(
     "run.resume": async (p) => ({ agents: await resumeRun(rt, p.runId) }),
     "run.fork": (p) => forkRun(rt, p),
     "workspaces.inUse": () => rt.collab.workspaces.inUse(),
+    "storage.clean": async (p) => (await import("./gc.ts")).cleanNow(rt, { dryRun: !!p?.dryRun }),
     "recipes.list": () => ({
       recipes: listRecipes(rt.projectRoot).map(({ template, ...r }) => ({
         ...r,

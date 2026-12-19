@@ -345,6 +345,34 @@ export class EventStore {
     this.db.query("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(k, v)
   }
 
+  /**
+   * Forget runs whose last event is older than `before` (ms): their events and run rows. Runs in
+   * `keep` stay. Returns the runs removed. The file keeps its size (SQLite reuses the pages); pass
+   * `vacuum` to shrink it — only with no other process using the log.
+   */
+  pruneRuns(before: number, keep: string[] = [], opts: { vacuum?: boolean; dryRun?: boolean } = {}): string[] {
+    this.flush() // events still buffered count (and go) too
+    const rows = this.db
+      .query(
+        `SELECT r.run_id AS runId, COALESCE((SELECT MAX(ts) FROM events e WHERE e.run_id = r.run_id), r.started_at) AS last
+           FROM runs r`,
+      )
+      .all() as { runId: string; last: number }[]
+    const keepSet = new Set(keep)
+    const gone = rows.filter((r) => r.last < before && !keepSet.has(r.runId)).map((r) => r.runId)
+    if (!gone.length || opts.dryRun) return gone
+    const del = this.db.query("DELETE FROM events WHERE run_id = ?")
+    const delRun = this.db.query("DELETE FROM runs WHERE run_id = ?")
+    this.db.transaction(() => {
+      for (const id of gone) {
+        del.run(id)
+        delRun.run(id)
+      }
+    })()
+    if (opts.vacuum && this.path !== ":memory:") this.db.exec("VACUUM")
+    return gone
+  }
+
   /** Bytes the database takes (pages × page size). */
   sizeBytes(): number {
     this.flush()

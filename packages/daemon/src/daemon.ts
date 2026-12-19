@@ -11,7 +11,7 @@ import { BATON_VERSION, ipcPath, killTreeBelow } from "@batonsh/protocol"
 import { ensureA2A, stopA2A } from "./a2a-server.ts"
 import { type ControlServer, startControlServer } from "./control.ts"
 import { attachDemoDirector } from "./demo.ts"
-import { gcWorktrees } from "./gc.ts"
+import { attachSweeper } from "./gc.ts"
 import { resumableAgents, resumeRun } from "./history.ts"
 import { startScheduler } from "./input.ts"
 import { type McpHttpServer, startMcpServer } from "./mcp.ts"
@@ -24,7 +24,6 @@ import { stopScheduler } from "./schedule.ts"
 import { armHardStop, heldReasons } from "./stop-guard.ts"
 import { TelemetryExporter } from "./telemetry.ts"
 import { drainAgents, registerDaemon, takeResumeMarker, unregisterDaemon, writeResumeMarker } from "./update-restart.ts"
-import { worktreeRoot } from "./workspace.ts"
 
 /** How long after startup the worktree sweep runs (agents first). */
 const GC_DELAY_MS = 20_000
@@ -220,32 +219,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     first.unref?.()
     daily.unref?.()
   }
-  // worktree hygiene: once startup has settled, clear out worktrees of ended runs that hold nothing unmerged
-  if (!opts.ephemeral) {
-    const sweep = setTimeout(() => {
-      if (stopping) return
-      const ws = runtime.config.workspace
-      if (ws.cleanup === "never") return
-      const log = (message: string) => runtime.emit({ type: "log", data: { level: "debug", message: `gc: ${message}` } })
-      void gcWorktrees(opts.projectRoot, {
-        activeRuns: [runtime.runId],
-        inUse: () => runtime.collab.workspaces.inUse(),
-        worktreeDir: worktreeRoot(opts.projectRoot, ws),
-        exclude: [...ws.link, ...ws.copy],
-        log,
-      })
-        .then((items) => {
-          const n = items.filter((i) => i.action === "remove").length
-          if (n)
-            runtime.emit({
-              type: "log",
-              data: { level: "info", message: `gc: removed ${n} leftover worktree${n === 1 ? "" : "s"} / pin${n === 1 ? "" : "s"}` },
-            })
-        })
-        .catch((e) => log(`skipped: ${e instanceof Error ? e.message : e}`))
-    }, GC_DELAY_MS)
-    sweep.unref?.()
-  }
+  // disk hygiene (gc.ts): worktrees, branches, artifacts, old history — after startup settles, then periodically
+  const sweeper = opts.ephemeral ? undefined : attachSweeper(runtime, opts.projectRoot, { delayMs: GC_DELAY_MS })
   const telemetry = config.telemetry.otlp_endpoint ? new TelemetryExporter(runtime, config.telemetry.otlp_endpoint) : undefined
 
   const mcp = startMcpServer(runtime, config.daemon.mcp_port)
@@ -289,7 +264,9 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       stopA2A(runtime)
       stopScheduler(runtime)
       daemon.control.stop(closing)
+      await sweeper?.halt()
       await runtime.close()
+      await sweeper?.retire()
       await telemetry?.stop()
       mcp.stop()
       if (!opts.ephemeral) {

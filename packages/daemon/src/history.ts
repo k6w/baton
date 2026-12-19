@@ -6,6 +6,7 @@
 import { existsSync } from "node:fs"
 import { type FeedItem, formatCost, formatDuration, RunState, titleFromTask } from "@batonsh/kernel"
 import type { AgentInfo, BatonEvent } from "@batonsh/protocol"
+import { reviveWorktree } from "./gc.ts"
 import { renderRunReport } from "./report-html.ts"
 import { type AgentRuntime, DAEMON_RESTARTED, type Runtime } from "./runtime.ts"
 import type { UndoEntry } from "./workspace.ts"
@@ -387,6 +388,11 @@ async function doResume(rt: Runtime, runId: string): Promise<string[]> {
     }
     if (live().has(info.name.toLowerCase())) continue
     const ws = agent.workspace
+    // a worktree folder deleted when the run ended comes back from its branch (its saved work included)
+    if (ws?.mode === "worktree" && !existsSync(ws.path) && ws.branch)
+      await reviveWorktree(rt.projectRoot, ws.path, ws.branch, rt.config.workspace).catch((e) =>
+        rt.emit({ type: "log", data: { level: "warn", message: `resume ${info.name}: ${e instanceof Error ? e.message : e}` } }),
+      )
     const adopt = ws?.mode === "worktree" && existsSync(ws.path) ? ws : undefined
     try {
       const a = await rt.spawn({

@@ -23,7 +23,7 @@
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir, totalmem } from "node:os"
 import { basename, join, resolve } from "node:path"
-import { gcWorktrees, listDaemons, runDaemonProcess, socketPathFor, startDaemon, worktreeRoot } from "@batonsh/daemon"
+import { formatBytes, gcWorktrees, listDaemons, runDaemonProcess, socketPathFor, startDaemon, worktreeRoot } from "@batonsh/daemon"
 import {
   addNote,
   attentionItems,
@@ -52,6 +52,7 @@ import {
 import { availableMemory, BATON_VERSION, CONTROL_PROTOCOL_VERSION, ControlErrorCode, REQUIRED_PARAMS } from "@batonsh/protocol"
 import { BatonClient, connect, daemonListening, discoverSocket, stopDaemon, waitForDaemonGone } from "@batonsh/sdk"
 import { listThemes, loadTheme } from "@batonsh/themes"
+import { cmdClean, diskLines } from "./clean.ts"
 import { lastRun, runLabel, runToContinue } from "./continue.ts"
 import { sessionDaemonArgv } from "./daemon-command.ts"
 import { memoryCheck, strayHomeBaton } from "./doctor.ts"
@@ -633,6 +634,9 @@ async function cmdDoctor() {
   if (stray) show(stray)
   console.log(c.bold("\nMemory"))
   show(memoryCheck(availableMemory(), totalmem(), loaded.config.resources.min_free_gib))
+  console.log(c.bold("\nDisk"))
+  const disk = await diskLines(root).catch(() => undefined)
+  if (disk) (disk.total > 5 * 1024 ** 3 ? warn : ok)(`Baton uses ${formatBytes(disk.total)} for this project — \`baton clean\` shows what can go`)
   console.log(c.bold("\nDaemon"))
   const sock = discoverSocket(root)
   if (daemonListening(sock, root)) {
@@ -1371,6 +1375,7 @@ ${b("Commands")}
   baton ps | stop       daemon status / stop everything    baton trust           allow project commands
   baton move [dir]      move this session to another folder (wrong project?) · --merge / --stop its workers
   baton gc [--dry-run]  remove worktrees of ended runs that hold nothing unmerged
+  baton clean           free disk: what Baton keeps (per project, per kind) and what can go · --dry-run · --all · --yes
   baton web [--lan]     Baton in your browser, no TUI: opens it, ctrl+c stops everything (--no-open · --lan for a phone · --devices · --revoke <id|all> · --stop)
                         \`baton --web\` is the same · set ui.start = "web" to make plain \`baton\` start this way · \`baton --tui\` overrides
   baton web --share     a read-only link to watch the run (--expires 2h · --name "Sam" · --max-viewers 5)
@@ -1432,6 +1437,7 @@ const COMMANDS = [
   "resume",
   "compact",
   "gc",
+  "clean",
   "export",
   "web",
   "mcp",
@@ -1512,6 +1518,8 @@ async function main() {
       return cmdStart({ _: sub._.slice(1), flags: { ...sub.flags, resume: sub._[0] ?? "last" } })
     case "gc":
       return cmdGc(sub)
+    case "clean":
+      return cmdClean(findProjectRoot(process.cwd()), { dryRun: !!sub.flags["dry-run"], all: !!sub.flags.all, yes: !!sub.flags.yes })
     case "compact":
       return compactLog(findProjectRoot(process.cwd()), { force: true })
     case "web":

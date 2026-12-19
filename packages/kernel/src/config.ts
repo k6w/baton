@@ -478,7 +478,11 @@ export const BatonConfig = z.object({
       reviewer: z.string().optional(),
       /** Model for reviews by the configured reviewer agent (empty = the agent's default). */
       reviewer_model: z.string().optional(),
-      /** What happens to a worktree when its agent is removed. */
+      /**
+       * What happens to a worktree when its agent is removed (killed, exited, merged, run ended).
+       * merged/always: the folder is deleted; work that isn't merged is first committed to the agent's
+       * branch (`baton wip: …`), and resuming the run checks it out again. never: folders stay.
+       */
       cleanup: z.enum(["merged", "always", "never"]).default("merged"),
       /** Stop a worker once its work is merged (it leaves the swarm and its worktree is cleaned up per `cleanup`); false keeps merged workers. */
       kill_merged: z.boolean().default(true),
@@ -575,6 +579,25 @@ export const BatonConfig = z.object({
       questions_as_input: z.boolean().default(true),
     })
     .default({ autostart: false, host: "127.0.0.1", port: 0, token: true, idle_ms: 2000, allow_private_push: false, questions_as_input: true }),
+  /** Disk hygiene: what Baton keeps on disk and for how long (`baton clean`, the daemon's periodic sweep). */
+  storage: z
+    .object({
+      /** Days a past run's history (events in .baton/state.db) is kept; 0 = forever. A run that still has a `baton/<run>/…` branch (unmerged work) keeps its history, so it can be resumed. */
+      run_days: z.number().int().min(0).default(30),
+      /** Days run artifacts (.baton/full, reports, screens, shots, attachments, exports) are kept; 0 = forever. */
+      artifact_days: z.number().int().min(0).default(14),
+      /** Size cap (MB) for those artifacts per project: the oldest go first beyond it; 0 = no cap. */
+      artifact_max_mb: z.number().int().min(0).default(500),
+      /**
+       * Days (counted from the newest file inside) before a worktree folder git no longer lists is deleted:
+       * one whose repository is gone, or this repository's whose registration was pruned (its files are
+       * saved under refs/baton/stray/ first). Another repository's worktrees are never touched.
+       */
+      stray_days: z.number().int().min(0).default(7),
+      /** Minutes between the daemon's clean-up sweeps (also at start and shutdown); 0 = only at start and shutdown. */
+      sweep_every_min: z.number().int().min(0).default(60),
+    })
+    .default({ run_days: 30, artifact_days: 14, artifact_max_mb: 500, stray_days: 7, sweep_every_min: 60 }),
   remote: z
     .object({
       /** Start the web view with the daemon (otherwise: `baton web` / `/web`). */

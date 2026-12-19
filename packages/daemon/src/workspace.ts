@@ -10,11 +10,13 @@
  */
 
 import { createHash } from "node:crypto"
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, rmdirSync, rmSync, symlinkSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, rmdirSync, rmSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 import type { BatonConfig } from "@batonsh/kernel"
 import { stateDir } from "@batonsh/kernel"
 import { hunkPatch, runCapture, shellCommand, splitPatch } from "@batonsh/protocol"
+import { provisionDeps } from "./deps.ts"
+import { branchVerdict, presentExcludes, retireWorktree } from "./gc.ts"
 import {
   addedPaths,
   applyPatch,
@@ -116,6 +118,9 @@ function mergeRanges(ranges: [number, number][]): [number, number][] {
   }
   return out
 }
+
+/** Adopted workspaces: their full exclude list (nested dependency folders) is being worked out. */
+const excludesReady = new WeakMap<Workspace, Promise<void>>()
 
 /** The base each workspace's current `snapshot` commit was made on (its parent). */
 const snapshotBase = new WeakMap<Workspace, string>()
@@ -239,12 +244,8 @@ export class WorkspaceManager {
     const { prefix } = await this.location()
     const path = prefix ? join(wtRoot, prefix.replace(/\/+$/, "")) : wtRoot
     mkdirSync(path, { recursive: true })
-    for (const l of exclude) {
-      const target = join(path, l)
-      if (existsSync(target)) continue
-      if (this.cfg.clone.includes(l) && (await cloneDir(join(this.projectRoot, l), target, { cwd: path, rel: l, projectRoot: this.projectRoot }))) continue
-      symlinkSync(join(this.projectRoot, l), target, lstatSync(join(this.projectRoot, l)).isDirectory() ? "dir" : "file")
-    }
+    // dependency folders (nested ones in workspaces too): copy-on-write clone, else install, else a link
+    for (const l of await provisionDeps(this.projectRoot, path, this.cfg)) if (!exclude.includes(l)) exclude.push(l)
     for (const f of this.cfg.copy) {
       const src = join(this.projectRoot, f)
       if (existsSync(src) && !existsSync(join(path, f))) {
@@ -297,6 +298,15 @@ export class WorkspaceManager {
     const root = loc?.cdup ? resolve(path, loc.cdup) : path
     const ws: Workspace = { agentId, agentName, mode: "worktree", path, root, branch, base, exclude, files: [], merged: false, ports: this.allocatePorts() }
     this.byAgent.set(agentId, ws)
+    // nested dependency folders (workspace packages) are linked/cloned too: find them before the first snapshot
+    excludesReady.set(
+      ws,
+      presentExcludes(path, [...this.cfg.link, ...this.cfg.copy])
+        .then((x) => {
+          for (const e of x) if (!ws.exclude.includes(e)) ws.exclude.push(e)
+        })
+        .catch(() => {}),
+    )
     return ws
   }
 
@@ -307,6 +317,7 @@ export class WorkspaceManager {
   async refresh(agentId: string, opts: { exact?: boolean } = {}): Promise<Workspace | undefined> {
     const ws = this.byAgent.get(agentId)
     if (ws?.mode !== "worktree" || !ws.base || !existsSync(ws.path)) return ws
+    await excludesReady.get(ws)
     const tree = await snapshotTree(ws.path, ws.exclude, { seed: !opts.exact })
     // nothing changed since the last refresh (same tree, same base): its stats and commit still hold
     if (ws.snapshot && ws.tree === tree && snapshotBase.get(ws) === ws.base) return ws
@@ -750,7 +761,8 @@ export class WorkspaceManager {
     let hasChanges = false
     if (this.cfg.cleanup === "never") return { kept: true, reason: "cleanup = never" }
     try {
-      if (this.cfg.cleanup === "merged" && existsSync(ws.path) && ws.base) {
+      if (existsSync(ws.path) && ws.base) {
+        await excludesReady.get(ws)
         const tree = await snapshotTree(ws.path, ws.exclude, { seed: false }) // deciding whether work may be thrown away
         hasChanges = (await diffStat(ws.path, ws.base, tree)).length > 0
       }
@@ -761,9 +773,21 @@ export class WorkspaceManager {
       const why = msg.trim().split("\n").filter(Boolean).at(-1) ?? msg
       return { kept: true, reason: `couldn't check ${ws.path} for unmerged work, so it was kept (branch ${ws.branch}): ${why}` }
     }
-    if (this.cfg.cleanup === "merged" && hasChanges) return { kept: true, reason: `unmerged changes kept in ${ws.path} (branch ${ws.branch})` }
+    // the folder goes either way; unmerged work is first committed to the branch (resume restores it)
     const wtRoot = ws.root ?? ws.path
-    await git(this.projectRoot, ["worktree", "remove", "--force", wtRoot], { allowFail: true })
+    // the folder is gone already (deleted by hand): nothing to check it with, so the branch decides
+    const missing = !existsSync(wtRoot)
+    const r = await retireWorktree(this.projectRoot, wtRoot, { dir: ws.path, exclude: ws.exclude, name: ws.agentName })
+    if (!r.removed) return { kept: true, reason: `${ws.agentName}'s worktree ${wtRoot}: ${r.reason}` }
+    // what was saved is exactly what the branch holds now: it stays unless it is nothing but the base
+    // (the uncommitted files the agent started with); judged on the saved commit, so a late write is never lost
+    if (r.saved && !hasChanges && ws.base) hasChanges = await savedWorkStays(this.projectRoot, ws.base, r.saved)
+    if (hasChanges || (r.saved && !ws.base))
+      return { kept: false, reason: `unmerged work saved on branch ${ws.branch} (worktree folder deleted; resuming the run restores it)` }
+    if (ws.branch && missing) {
+      const v = await branchVerdict(this.projectRoot, ws.branch, ws.base)
+      if (!v.merged) return { kept: false, reason: `branch ${ws.branch} kept: ${v.reason}` }
+    }
     if (ws.branch) {
       await git(this.projectRoot, ["branch", "-D", ws.branch], { allowFail: true })
       await git(this.projectRoot, ["update-ref", "-d", pinRef(ws.branch)], { allowFail: true })
@@ -773,6 +797,16 @@ export class WorkspaceManager {
     } catch {}
     return { kept: false }
   }
+}
+
+/**
+ * After a worktree was saved (`baton wip:` commit `saved`): must its branch stay? Yes unless the
+ * saved tree is exactly the agent's base (only the uncommitted files it started with). Judged on
+ * the commit itself, so work written after any earlier check is never deleted; unknown → stays.
+ */
+export async function savedWorkStays(cwd: string, base: string, saved: string): Promise<boolean> {
+  const own = await diffStat(cwd, base, saved).catch(() => undefined)
+  return own === undefined || own.length > 0
 }
 
 export function runShell(cmd: string, cwd: string, timeoutMs: number): Promise<{ code: number; output: string }> {
@@ -804,52 +838,4 @@ async function run(argv: string[], cwd: string, timeoutMs: number): Promise<{ co
   return { code: r.timedOut ? -1 : (r.code ?? -1), output: `${r.stdout}${r.stderr}${note}` }
 }
 
-type Runner = (argv: string[], cwd: string, timeoutMs: number) => Promise<{ code: number }>
-
-/**
- * A real per-worktree copy of a dependency folder (bundlers like Turbopack reject a node_modules
- * symlink that points outside the worktree, and `bun add` in a worker must not touch your
- * checkout): copy-on-write clone first, then the project's package manager, then (windows) a plain copy;
- * false → symlink it.
- * `rel` is the folder's path inside the worktree directory `cwd`.
- */
-export async function cloneDir(
-  src: string,
-  dst: string,
-  o: { cwd: string; rel: string; projectRoot: string; platform?: NodeJS.Platform; runner?: Runner },
-): Promise<boolean> {
-  if (!lstatSync(src).isDirectory()) return false
-  const exec: Runner = (argv, cwd, ms) => (o.runner ?? run)(argv, cwd, ms).catch(() => ({ code: -1 })) // missing binary → just a failure
-  const platform = o.platform ?? process.platform
-  const cp = platform === "darwin" ? ["cp", "-c", "-R", src, dst] : platform === "linux" ? ["cp", "--reflink=auto", "-R", src, dst] : undefined
-  if (cp && (await exec(cp, o.cwd, 600_000)).code === 0) return true
-  rmSync(dst, { recursive: true, force: true }) // a half-done copy
-  if (basename(o.rel) !== "node_modules") return false
-  const pkgDir = join(o.cwd, dirname(o.rel))
-  const install = installCommand(o.projectRoot, pkgDir)
-  if (install && (await exec(install, pkgDir, 600_000)).code === 0 && existsSync(dst)) return true
-  rmSync(dst, { recursive: true, force: true })
-  // windows has no copy-on-write cp, and a symlink there needs admin rights: a plain copy instead
-  if (platform === "win32" && !o.runner) {
-    try {
-      cpSync(src, dst, { recursive: true, verbatimSymlinks: true })
-      return true
-    } catch {
-      rmSync(dst, { recursive: true, force: true })
-    }
-  }
-  return false
-}
-
-/** Install command for the package in `pkgDir`, picked by the lockfile found there or at the project root. */
-export function installCommand(projectRoot: string, pkgDir: string): string[] | undefined {
-  if (!existsSync(join(pkgDir, "package.json"))) return undefined
-  for (const dir of [pkgDir, projectRoot]) {
-    const has = (f: string) => existsSync(join(dir, f))
-    if (has("bun.lock") || has("bun.lockb")) return ["bun", "install"]
-    if (has("pnpm-lock.yaml")) return ["pnpm", "install"]
-    if (has("yarn.lock")) return ["yarn", "install"]
-    if (has("package-lock.json") || has("npm-shrinkwrap.json")) return ["npm", "install"]
-  }
-  return undefined
-}
+export { cloneDir, installCommand } from "./deps.ts"

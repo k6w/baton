@@ -40,6 +40,7 @@ export const LOCAL_COMMANDS: Record<string, string> = {
   history: "/history — past runs: resume (with their conversations), export",
   resume: "/resume — pick a past run to continue (same as /history)",
   costs: "/costs — spend per agent, tier and vendor",
+  clean: "/clean [dry] — free disk: left-over worktrees, merged branches, old artifacts",
   budget: "/budget [usd] — spent and left; with an amount, set (or raise) the run budget for this run",
   timeline: "/timeline — the team on a timeline: turns, tools, approvals, messages, merges (alt+l)",
   talk: "/talk [agent] — conversations between agents, unanswered requests first (alt+c)",

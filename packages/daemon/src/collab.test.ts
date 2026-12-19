@@ -215,18 +215,35 @@ describe("collaboration", () => {
     await client.kill(w.agentId)
   })
 
-  test("killing an agent removes clean worktrees and keeps unmerged ones", async () => {
+  test("killing an agent removes its worktree folder; unmerged work is saved on its branch first", async () => {
     const w3 = await client.spawn({ adapter: "mock", name: "w3", options: { speed: 0 } })
-    const p3 = d.runtime.state.workspaces.get(w3.agentId)!.path
+    const ws3 = d.runtime.state.workspaces.get(w3.agentId)!
     await client.kill(w3.agentId)
     // the reply doesn't wait for git: the worktree goes right after
     await d.runtime.agents.get(w3.agentId)?.cleanedUp
-    expect(existsSync(p3)).toBe(false)
+    expect(existsSync(ws3.path)).toBe(false)
+    expect((await git(root, ["branch", "--list", ws3.branch!])).stdout.trim()).toBe("") // nothing of its own: branch gone too
     const w2 = d.runtime.findAgent("w2")!
-    const p2 = d.runtime.state.workspaces.get(w2.info.agentId)!.path
+    const ws2 = d.runtime.state.workspaces.get(w2.info.agentId)!
     await client.kill(w2.info.agentId)
     await w2.cleanedUp
-    expect(existsSync(p2)).toBe(true) // unmerged (conflicted) work is never thrown away
+    // unmerged (conflicted) work is never thrown away: it is on the branch, the folder is gone
+    expect(existsSync(ws2.path)).toBe(false)
+    expect((await git(root, ["log", "-1", "--format=%s", ws2.branch!])).stdout.trim()).toBe("baton wip: w2")
+  })
+})
+
+describe("storage.clean (/clean)", () => {
+  test("reports what Baton keeps on disk and what would go; a dry run removes nothing", async () => {
+    const wsBefore = [...d.runtime.state.workspaces.values()].map((w) => w.path).filter((p) => existsSync(p))
+    const r = await client.call("storage.clean", { dryRun: true })
+    expect(r.summary).toMatch(/Baton uses \d/)
+    expect(Array.isArray(r.lines)).toBe(true)
+    // live agents' worktrees are never touched
+    for (const p of wsBefore) expect(existsSync(p)).toBe(true)
+    const real = await client.call("storage.clean", {})
+    expect(real.summary).toMatch(/Baton uses \d/)
+    for (const p of wsBefore) expect(existsSync(p)).toBe(true)
   })
 })
 

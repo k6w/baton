@@ -817,6 +817,11 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       case "costs":
         ui.setOverlay("costs")
         break
+      case "clean": {
+        const dryRun = /^(dry|--dry-run|-n)$/.test(arg)
+        void call(ui.client?.call("storage.clean", { dryRun }), (r) => ui.toast(r.summary))
+        break
+      }
       case "budget": {
         if (!arg) {
           ui.toast(formatBudget(budgetView(ui.run.budgetUsd ?? ui.config.budget.run_usd, ui.run.totals.costUsd)))

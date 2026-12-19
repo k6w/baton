@@ -51,6 +51,8 @@ import { ZoomView } from "./components/ZoomView.tsx"
 import { useUi } from "./context.ts"
 import type { DigestJump } from "./digest.ts"
 import { clippedMessages, latestResult, resultsByAgent } from "./full-result.ts"
+import { editMemory, loginInApp } from "./inapp.ts"
+import { composerConfig } from "./input-history.ts"
 import { CHORD_PENDING, type KeyContext } from "./keymap.ts"
 import { applyLayoutPreset, currentPreset, cycleLayoutPreset, deleteLayoutPreset, presetNames, saveLayoutPreset } from "./layout-presets.ts"
 import { MemoryPoller, memoryInUse } from "./memory.ts"
@@ -794,8 +796,25 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         break
       case "style":
         if (!arg) ui.setOverlay("style")
-        else applyStyle(arg)
+        else if (STYLES.some((x) => x.name === arg.split(/\s+/)[0])) applyStyle(arg)
+        else return false // an output style (/style concise, /style off …): the daemon's
         break
+      case "memory": {
+        // only `edit` needs the terminal; the rest is the daemon's
+        if (!/^(edit|open)$/i.test(arg)) return false
+        void editMemory(ui.run.projectRoot || process.cwd(), { renderer, editor: { configured: composerConfig(ui.config.ui).editor || undefined } })
+          .then((m) => ui.toast(m))
+          .catch((e: unknown) => ui.toast(e instanceof Error ? e.message : String(e), "warn"))
+        break
+      }
+      case "login": {
+        const client = ui.client
+        if (!arg || !client) return false // the list (or no daemon connection): the daemon answers
+        void loginInApp(client, arg.split(/\s+/)[0] as string, { renderer })
+          .then((r) => ui.toast(r.message, r.level))
+          .catch((e: unknown) => ui.toast(e instanceof Error ? e.message : String(e), "error"))
+        break
+      }
       case "background":
         if (arg === "theme" || arg === "terminal") setPref("background", arg)
         else run("toggle.background")

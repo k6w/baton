@@ -21,10 +21,10 @@
  *   baton export <run>     a run as Markdown (--format html for a shareable page, jsonl for raw events; secrets redacted unless --no-redact)
  *   baton daemon           run the daemon in the foreground (normally started automatically)
  */
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
-import { homedir, tmpdir, totalmem } from "node:os"
-import { basename, join, resolve } from "node:path"
-import { formatBytes, listDaemons, runDaemonProcess, socketPathFor, startDaemon } from "@batonsh/daemon"
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import { type DoctorItem, doctorReport, listDaemons, runDaemonProcess, socketPathFor, startDaemon } from "@batonsh/daemon"
 import {
   addNote,
   attentionItems,
@@ -42,6 +42,7 @@ import {
   knownUpdate,
   loadConfig,
   loadRoles,
+  loginCommand,
   notesPath,
   projectPaths,
   readNotes,
@@ -50,13 +51,12 @@ import {
   trustEntries,
   updateCommand,
 } from "@batonsh/kernel"
-import { availableMemory, BATON_VERSION, CONTROL_PROTOCOL_VERSION, ControlErrorCode, REQUIRED_PARAMS } from "@batonsh/protocol"
+import { BATON_VERSION, CONTROL_PROTOCOL_VERSION, ControlErrorCode, REQUIRED_PARAMS } from "@batonsh/protocol"
 import { BatonClient, connect, daemonListening, discoverSocket, stopDaemon, waitForDaemonGone } from "@batonsh/sdk"
 import { listThemes, loadTheme } from "@batonsh/themes"
-import { cmdClean, diskLines } from "./clean.ts"
+import { cmdClean } from "./clean.ts"
 import { lastRun, runLabel, runToContinue } from "./continue.ts"
 import { sessionDaemonArgv } from "./daemon-command.ts"
-import { memoryCheck, strayHomeBaton } from "./doctor.ts"
 import { runHeadless } from "./headless.ts"
 import { ask, detectAgents, initProject, isInitialized } from "./init.ts"
 import { askWorkers, defaultMoveTarget, requestMove, type WorkerChoice, waitDaemonGone } from "./move.ts"
@@ -514,34 +514,6 @@ async function cmdGithub(args: Args) {
   throw new Error("usage: baton github init [--force] [--secret anthropic|openai|both] [--follow-reviews] [--ref owner/repo@ref]  ·  baton github action")
 }
 
-/** A Nerd Font file in the usual font folders (or fc-list), by name. */
-function nerdFontInstalled(): string | undefined {
-  const dirs = [
-    join(homedir(), "Library", "Fonts"),
-    "/Library/Fonts",
-    join(homedir(), ".local", "share", "fonts"),
-    join(homedir(), ".fonts"),
-    "/usr/share/fonts",
-  ]
-  for (const dir of dirs) {
-    try {
-      const hit = readdirSync(dir, { recursive: true })
-        .map(String)
-        .find((f) => /nerd ?font|NerdFont|\bNF\b|-NF[-.]/i.test(f))
-      if (hit) return basename(hit).replace(/\.(ttf|otf|ttc)$/i, "")
-    } catch {}
-  }
-  if (Bun.which("fc-list")) {
-    const r = Bun.spawnSync(["fc-list", ":", "family"], { windowsHide: true, stdout: "pipe", stderr: "ignore" })
-    const hit = r.stdout
-      .toString()
-      .split("\n")
-      .find((l) => /nerd font/i.test(l))
-    if (hit) return hit.split(",")[0]
-  }
-  return undefined
-}
-
 /** `baton protocol`: the control protocol as data (methods, required params, error codes) for SDK authors. */
 function cmdProtocol() {
   console.log(
@@ -561,99 +533,31 @@ function cmdProtocol() {
   )
 }
 
-/** tmux options Baton relies on: [ok?, message]. */
-function tmuxChecks(): [boolean, string][] {
-  const opt = (name: string) => {
-    const p = Bun.spawnSync(["tmux", "show-options", "-gv", name], { windowsHide: true, stdout: "pipe", stderr: "ignore" })
-    return p.exitCode === 0 ? p.stdout.toString().trim() : undefined
-  }
-  const out: [boolean, string][] = []
-  const ext = opt("extended-keys")
-  out.push(
-    ext === "on" || ext === "always"
-      ? [true, "tmux: extended-keys on (shift+tab, ctrl+ combinations reach Baton)"]
-      : [false, "tmux: `set -g extended-keys on` and `set -as terminal-features 'xterm*:extkeys'` so shift+tab and ctrl+keys work"],
-  )
-  const pass = opt("allow-passthrough")
-  out.push(
-    pass === "on" || pass === "all"
-      ? [true, "tmux: allow-passthrough on (notifications, logos)"]
-      : [false, "tmux: `set -g allow-passthrough on` for desktop notifications and logos"],
-  )
-  const clip = opt("set-clipboard")
-  if (clip === "off") out.push([false, "tmux: `set -g set-clipboard on` so copying from Baton reaches your clipboard"])
-  const focus = opt("focus-events")
-  if (focus === "off") out.push([false, "tmux: `set -g focus-events on` so Baton knows when to notify you"])
-  return out
-}
-
 async function cmdDoctor() {
   const root = findProjectRoot(process.cwd())
-  const ok = (s: string) => console.log(`  ${c.green("✓")} ${s}`)
-  const warn = (s: string) => console.log(`  ${c.yellow("!")} ${s}`)
-  const bad = (s: string) => console.log(`  ${c.red("✗")} ${s}`)
-  console.log(c.bold(`baton ${VERSION} doctor`))
-  console.log(c.dim(`  project ${root}`))
-  console.log(c.bold("\nRuntime"))
-  ok(`bun ${Bun.version} · ${process.platform}/${process.arch}`)
-  console.log(c.bold("\nTerminal"))
-  const term = process.env.TERM_PROGRAM ?? process.env.TERM ?? "unknown"
-  ok(`${term}${process.env.TERM_PROGRAM_VERSION ? ` ${process.env.TERM_PROGRAM_VERSION}` : ""} · TERM=${process.env.TERM ?? "?"}`)
-  if (process.env.COLORTERM === "truecolor" || process.env.COLORTERM === "24bit") ok("truecolor")
-  else warn("COLORTERM is not truecolor — colors may be approximated (export COLORTERM=truecolor)")
-  if (process.env.TMUX) for (const [good, msg] of tmuxChecks()) (good ? ok : warn)(msg)
-  if (process.env.WT_SESSION) ok("Windows Terminal (truecolor, good key support)")
-  if (process.platform === "win32" && !Bun.which("git"))
-    bad("git is not on PATH — install Git for Windows (https://git-scm.com/download/win); Baton needs it for worktrees")
-  else if (process.platform === "win32" && !Bun.which("bash"))
-    warn("no bash found — the Baton agent's commands will run in PowerShell (Git for Windows adds bash)")
-  if (process.env.TERM_PROGRAM === "Apple_Terminal") warn("Terminal.app has no truecolor or inline images — iTerm2, Ghostty, WezTerm or Kitty look much better")
-  if (/kitty|ghostty|wezterm|iterm|konsole|warp/i.test(term)) ok("likely supports inline images (logos)")
-  else warn("terminal may not support Kitty/Sixel images — logos fall back to glyphs (ui.icons)")
-  const nerd = nerdFontInstalled()
-  if (nerd) ok(`Nerd Font installed (${nerd}) — if your terminal uses it, try ui.icons = "nerd" and status_style = "powerline"`)
-  else warn("no Nerd Font found — the powerline status bar and nerd icons need one (https://www.nerdfonts.com)")
-  console.log(c.bold("\nAgents"))
-  for (const a of await detectAgents()) {
-    if (!a.installed) {
-      console.log(`  ${c.dim(`○ ${a.id}`)}`)
-      continue
-    }
-    const auth =
-      a.auth === "ok"
-        ? c.green(`logged in${a.authMethod ? ` · ${a.authMethod}` : ""}`)
-        : a.auth === "missing"
-          ? c.yellow(`not logged in${a.authHint ? ` — ${a.authHint}` : ""}`)
-          : c.yellow("auth unknown")
-    console.log(`  ${c.green("●")} ${a.id.padEnd(14)} ${c.dim(`v${a.version ?? "?"} · ${a.protocols.join(", ")}`)}  ${auth}`)
-  }
-  console.log(c.bold("\nConfig"))
-  const loaded = loadConfig({ projectRoot: root })
-  for (const l of loaded.layers) ok(`${l.name}${l.path ? ` ${c.dim(l.path)}` : ""}`)
-  if (!isInitialized(root)) warn("project not set up yet — run `baton` or `baton init`")
-  for (const e of loaded.errors) bad(e)
-  if (loaded.untrusted.length)
-    warn(`${loaded.untrusted.length} project setting(s) held back until trusted: ${loaded.untrusted.map((e) => e.path).join(", ")} — run \`baton trust\``)
-  const show = (x: { level: "ok" | "warn" | "bad"; text: string }) => (x.level === "ok" ? ok : x.level === "warn" ? warn : bad)(x.text)
-  const stray = strayHomeBaton({ cwd: process.cwd(), home: homedir(), configDir: configDir() })
-  if (stray) show(stray)
-  console.log(c.bold("\nMemory"))
-  show(memoryCheck(availableMemory(), totalmem(), loaded.config.resources.min_free_gib))
-  console.log(c.bold("\nDisk"))
-  const disk = await diskLines(root).catch(() => undefined)
-  if (disk) (disk.total > 5 * 1024 ** 3 ? warn : ok)(`Baton uses ${formatBytes(disk.total)} for this project — \`baton clean\` shows what can go`)
-  console.log(c.bold("\nDaemon"))
+  // the daemon line is this machine's socket: the app's own /doctor says "this session" instead
+  let daemon: DoctorItem
   const sock = discoverSocket(root)
   if (daemonListening(sock, root)) {
     try {
       const cl = await BatonClient.open(sock, "doctor")
       const snap = await cl.call("state.snapshot", {})
-      ok(`running · pid ${cl.daemonPid} · ${snap.agents.filter((a) => a.status !== "exited").length} agents`)
+      daemon = { level: "ok", text: `running · pid ${cl.daemonPid} · ${snap.agents.filter((a) => a.status !== "exited").length} agents` }
       cl.close()
     } catch {
-      warn(`stale socket at ${sock}`)
+      daemon = { level: "warn", text: `stale socket at ${sock}` }
     }
-  } else ok("not running (starts automatically)")
+  } else daemon = { level: "ok", text: "not running (starts automatically)" }
+  const report = await doctorReport({ root, cwd: process.cwd(), version: VERSION, daemon })
+  const mark = (i: DoctorItem) =>
+    i.level === "ok" ? c.green(i.mark ?? "✓") : i.level === "warn" ? c.yellow(i.mark ?? "!") : i.level === "bad" ? c.red(i.mark ?? "✗") : c.dim(i.mark ?? "○")
+  console.log(c.bold(report.title))
+  console.log(c.dim(`  project ${report.project}`))
+  for (const s of report.sections) {
+    if (!s.items.length) continue
+    console.log(c.bold(`\n${s.title}`))
+    for (const i of s.items) console.log(`  ${mark(i)} ${i.level === "dim" ? c.dim(i.text) : i.text}`)
+  }
 }
 
 async function cmdAgents() {
@@ -664,14 +568,6 @@ async function cmdAgents() {
       : c.dim("not installed")
     console.log(`${status} ${a.id.padEnd(14)} ${a.displayName.padEnd(18)} ${detail}`)
   }
-}
-
-/** The agent's own sign-in command: from detect, else the command named in its hint ("run `cursor-agent login`"). */
-function loginCommand(a: { login?: string[]; authHint?: string; path?: string }): string[] | undefined {
-  if (a.login?.length) return a.login
-  const m = /`([^`]+)`/.exec(a.authHint ?? "")
-  if (!m || /^baton\b/.test(m[1]!)) return undefined
-  return m[1]!.split(/\s+/)
 }
 
 /**

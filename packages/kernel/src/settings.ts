@@ -490,6 +490,13 @@ export const SETTINGS: SettingDef[] = [
     help: "Before any code the lead writes SPEC.md and failing acceptance tests; you approve them in one card, then they are the workers' acceptance.",
     type: { kind: "bool" },
   },
+  {
+    key: "orchestrator.style",
+    section: "Orchestrator",
+    label: "Lead output style",
+    help: "A named instruction preset for the lead's answers: concise, explanatory, review-only or your own [styles.<name>] (empty = none). /style <name> changes it live; applies from its next turn.",
+    type: { kind: "string", optional: true, placeholder: "none" },
+  },
   // ── Agents
   { key: "defaults.worker", section: "Agents", label: "Default worker", help: "Adapter used by /spawn without arguments.", type: { kind: "adapter" } },
   {
@@ -505,6 +512,13 @@ export const SETTINGS: SettingDef[] = [
     label: "Worker effort",
     help: "Reasoning effort for workers on the default worker agent (empty = the agent's default; the lead can still pick per task). ←→ picks from the levels the agent supports.",
     type: { kind: "effort", adapterKey: "defaults.worker", modelKey: "defaults.model" },
+  },
+  {
+    key: "defaults.style",
+    section: "Agents",
+    label: "Worker output style",
+    help: "A named instruction preset for workers' answers: concise, explanatory, review-only or your own [styles.<name>] (empty = none). /style <name> <agent> changes one live.",
+    type: { kind: "string", optional: true, placeholder: "none" },
   },
   // ── Team features
   {

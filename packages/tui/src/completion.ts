@@ -1,10 +1,11 @@
 /** Input completion: @mentions, /commands and their arguments. */
-import { type BatonConfig, BUILTIN_LAYOUT_PRESETS, FEATURES, layoutPresetNames, loadRoles, type RunState } from "@batonsh/kernel"
+import { type BatonConfig, BUILTIN_LAYOUT_PRESETS, FEATURES, layoutPresetNames, listStyles, loadRoles, type RunState } from "@batonsh/kernel"
 import type { BatonClient } from "@batonsh/sdk"
 import { FRAME_STYLES, listThemes, STYLES } from "@batonsh/themes"
 import { detectedAgents } from "./agents.ts"
 import { fileIndexFor, formatBytes } from "./file-index.ts"
 import { fuzzyFilter } from "./fuzzy.ts"
+import { customCommandOptions } from "./inapp.ts"
 import { effortLevelsFor, modelDetailFor, modelsFor } from "./models.ts"
 
 export interface Completion {
@@ -23,7 +24,10 @@ function ranked<T extends { v: string }>(options: T[], q: string, offset = 0): (
 
 export const LOCAL_COMMANDS: Record<string, string> = {
   theme: "/theme <name> — switch theme (ctrl+t for the picker)",
-  style: "/style <classic|modern|minimal|accent|tabs|neon|retro|zen|paper|glass|brutalist> — the look (shapes, not colors)",
+  style:
+    "/style <classic|modern|…> — the look (shapes, not colors) · /style <concise|explanatory|review-only|yours> [agent] — how an agent answers · /style off",
+  memory: "/memory [add <text> | edit | show [file]] — the instruction files agents read (AGENTS.md, CLAUDE.md, GEMINI.md); edit opens AGENTS.md in $EDITOR",
+  login: "/login [agent] — sign in to an agent with its own login (the app steps aside for it)",
   background: "/background <theme|terminal> — paint the theme background or keep your terminal's",
   frame: "/frame <line|tab|bar|minimal|accent> — how panes are framed",
   layout: "/layout <preset|grid|list|swarm|wide> · /layout save <name> · /layout delete <name>",
@@ -77,6 +81,9 @@ export const REMOTE_COMMANDS: Record<string, string> = {
   notes: "/notes [add <text>] — what the team learned about this project",
   team: "/team <name> [task] — start a saved team ([teams] in the config)",
   features: "/features [name on|off] — switch roles, skills, acceptance checks, team notes",
+  doctor: "/doctor — check terminal, agents, sign-ins and config",
+  init: "/init — set this project up (AGENTS.md, .baton/config.toml); never overwrites",
+  commands: "/commands — your custom slash commands (.baton/commands/*.md, ~/.config/baton/commands, .claude/commands)",
   new: "/new [force] — end this chat, start an empty one (the old one stays in /history)",
   hooks: "/hooks — list the active user hooks with source and last result",
   kill: "/kill <name|all>",
@@ -190,13 +197,16 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
       .map((l) => ({ replace: `/effort ${who} ${l}`, label: l, detail: l === current ? "current" : (adapter ?? ""), hits: [] }))
   }
   // /command
-  const cmd = /^\/(\w*)$/.exec(input)
+  const cmd = /^\/([\w-]*)$/.exec(input)
   if (cmd) {
     const q = (cmd[1] ?? "").toLowerCase()
-    const all = Object.entries({ ...REMOTE_COMMANDS, ...LOCAL_COMMANDS }).map(([v, d]) => ({ v, d }))
+    const builtin = { ...REMOTE_COMMANDS, ...LOCAL_COMMANDS }
+    // custom commands (markdown files) never shadow a built-in
+    const custom = customCommandOptions(run.projectRoot).filter((o) => !(o.v in builtin))
+    const all = [...Object.entries(builtin).map(([v, d]) => ({ v, d })), ...custom]
     return ranked(all, q, 1).map((o) => ({ replace: `/${o.v} `, label: `/${o.v}`, detail: o.d.replace(/^\/\S+\s*/, ""), hits: o.hits }))
   }
-  const arg = /^\/(\w+)\s+(\S*)$/.exec(input)
+  const arg = /^\/([\w-]+)\s+(\S*)$/.exec(input)
   if (arg) {
     const [, c, q = ""] = arg
     let options: { v: string; d: string }[] = []
@@ -303,7 +313,12 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
         options = ["native", "unified"].map((v) => ({ v, d: "" }))
         break
       case "style":
-        options = STYLES.map((s) => ({ v: s.name, d: s.description }))
+        options = [
+          ...STYLES.map((s) => ({ v: s.name, d: `look · ${s.description}` })),
+          ...listStyles(config.styles).map((s) => ({ v: s.name, d: `answers · ${s.description}` })),
+          { v: "off", d: "no output style for the lead (/style off <agent> for one agent)" },
+          { v: "list", d: "output styles and who uses which" },
+        ]
         break
       case "background":
         options = [

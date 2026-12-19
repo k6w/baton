@@ -83,6 +83,7 @@ import { rewindBeforeTurn } from "./rewind.ts"
 import { houseRulesBlock, type Rules, rulesActive, staticRulesActive, staticViolations, withProtected } from "./rules.ts"
 import { ScreenManager } from "./screen/manager.ts"
 import { SPEC_FIRST_BLOCK, SpecFlow, specWorkerBlock } from "./spec.ts"
+import { prepareStyle } from "./styles.ts"
 import { noticeStaleHolds } from "./takeover.ts"
 
 /** A worker whose model Baton chose (cost-aware routing): enough to retry it one tier up. */
@@ -1450,10 +1451,15 @@ export class Runtime {
       const brief = await this.checkpoints.brief(rt, from).catch(() => undefined)
       if (brief) text = `${brief}\n\n---\n\n${text}`
     }
+    const styled = prepareStyle(this, rt, text)
+    text = styled.text
     const input = { text, from: fromAgent?.info.name ?? opts.from }
     if (!fromAgent && opts.from !== "baton") this.hooks.fire({ event: "user_prompt", agent: this.hookAgent(rt), prompt: text })
     const delivery = opts.delivery ?? "queue"
-    if (!rt.session || rt.closing) throw new Error(`agent ${agentId} is not running`)
+    if (!rt.session || rt.closing) {
+      styled.rollback()
+      throw new Error(`agent ${agentId} is not running`)
+    }
     const session = rt.session
     rt.prompting = (rt.prompting ?? 0) + 1
     try {
@@ -1466,6 +1472,10 @@ export class Runtime {
       } else {
         await session.prompt(withPics(input))
       }
+    } catch (e) {
+      // not delivered: the next prompt must carry the style note again
+      styled.rollback()
+      throw e
     } finally {
       rt.prompting = Math.max(0, (rt.prompting ?? 1) - 1)
     }

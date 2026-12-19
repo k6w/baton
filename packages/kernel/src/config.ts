@@ -14,6 +14,7 @@ import { shellCommand } from "@batonsh/protocol"
 import { parse as parseToml } from "smol-toml"
 import { z } from "zod"
 import { roleFileSurface } from "./catalog.ts"
+import { customCommandSurface } from "./custom-commands.ts"
 import { LayoutPreset } from "./layout-presets.ts"
 import { installedSkillSurface } from "./skill-lock.ts"
 import { PROJECT_LAYERS, stripUntrusted, type TrustEntry, trustedIds, trustSurface } from "./trust.ts"
@@ -252,6 +253,8 @@ export const BatonConfig = z.object({
        * (propose_spec); you approve both in one card; the tests become the workers' acceptance.
        */
       spec_first: z.boolean().default(false),
+      /** Output style for the lead (a built-in or a [styles.<name>]; /style changes it live). */
+      style: z.string().optional(),
     })
     .default({ enabled: true, agent: "claude", approval: "auto-edit", mode: "orchestrator", plan_approval: false, spec_first: false }),
   defaults: z
@@ -262,8 +265,12 @@ export const BatonConfig = z.object({
       model: z.string().optional(),
       /** Reasoning effort for workers on the default worker agent (empty = the agent's own default). */
       effort: z.string().optional(),
+      /** Output style for workers (a built-in or a [styles.<name>]). */
+      style: z.string().optional(),
     })
     .default({ approval: "ask", worker: "codex" }),
+  /** Output styles: `[styles.<name>] instructions = "…"` adds instructions to an agent's turns (/style). */
+  styles: z.record(z.string(), z.object({ instructions: z.string().optional(), description: z.string().optional() })).default({}),
   agents: z.record(z.string(), AgentConfig).default({}),
   providers: z.record(z.string(), ProviderConfig).default({}),
   /**
@@ -815,6 +822,8 @@ export function loadConfig(
   }
   // role files are applied by loadRoles; they only need listing here so `baton trust` covers them
   if (trusted && opts.projectRoot) untrusted.push(...roleFileSurface(opts.projectRoot).filter((e) => !trusted.has(e.id)))
+  // so are the project's custom slash commands (prompts a repository wrote for your agents)
+  if (trusted && opts.projectRoot) untrusted.push(...customCommandSurface(opts.projectRoot).filter((e) => !trusted.has(e.id)))
   // so are skills the repository installed (.baton/skills.lock): loadSkills holds them back until trusted
   if (trusted && opts.projectRoot) untrusted.push(...installedSkillSurface(opts.projectRoot).filter((e) => !trusted.has(e.id)))
 

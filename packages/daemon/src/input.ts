@@ -13,11 +13,14 @@ import { resolveEffort, runCapture, shellCommand } from "@batonsh/protocol"
 import { collectImages } from "./attachments.ts"
 import { askBtw, btwLimits, closeBtw, parseBtw } from "./btw.ts"
 import { CONTEXT_COMMANDS, runContextCommand } from "./context-cmd.ts"
+import { commandsListing, runCustomCommand, warnCustomCommands } from "./custom-commands.ts"
 import { forgetRawConfig } from "./extra-config.ts"
 import { inlineFileMentions, mentionedPaths } from "./file-mentions.ts"
 import { FORK_COMMANDS, runForkCommand } from "./fork-cmd.ts"
 import { fetchIssue, issueTask, openPr, planPr } from "./github.ts"
 import { describeHooks } from "./hooks.ts"
+import { runDoctor, runInit, runLogin } from "./inapp-cli.ts"
+import { runMemoryCommand } from "./memory-cmd.ts"
 import { moveSession, projectWarning } from "./move.ts"
 import { isStartingNewChat, startNewChat } from "./newchat.ts"
 import { formatPoll, startPoll } from "./poll.ts"
@@ -30,6 +33,7 @@ import { formatSelftest, realEstimate, runSelftest, type SelftestOptions, type S
 import { cancelShells, parseShellPass, shellPassRefusal, trackShell } from "./shell-pass.ts"
 import { cancelSkillAdd, confirmSkillAdd, previewSkillAdd, removeSkill, skillsGallery } from "./skills-gallery.ts"
 import { specFirstTask } from "./spec.ts"
+import { runStyleCommand, styleListing } from "./styles.ts"
 import { handBack } from "./takeover.ts"
 import { describeMembers, noteRecipe, readTeams, recipeUsed, removeTeam, saveTeam, teamLines } from "./teams.ts"
 import { parsePrList, startTrain, trainFor } from "./train.ts"
@@ -140,6 +144,12 @@ export const DAEMON_COMMANDS: Record<string, string> = {
   hooks: "/hooks — list the active user hooks ([[hooks]] in config) with source and last result",
   btw: "/btw [@agent] <question> — ask the lead's (or an agent's) context on the side: it keeps working and never sees it",
   "ask-all": "/ask-all [--fresh n] [--agents a,b] [--adapters x,y] <question> — ask agents the same read-only question, answers side by side",
+  memory: "/memory — the instruction files agents read here · /memory add <text> appends to AGENTS.md · /memory edit opens it in $EDITOR",
+  doctor: "/doctor — check terminal, agents, sign-ins and config",
+  init: "/init — set this project up (AGENTS.md, .baton/config.toml); never overwrites",
+  login: "/login [agent] — sign in to an agent with its own login (the app steps aside for it)",
+  style: "/style [<name> [agent|all]|off [agent|all]|list] — output style: concise, explanatory, review-only or your own [styles.<name>]",
+  commands: "/commands — your custom slash commands (.baton/commands/*.md, ~/.config/baton/commands, .claude/commands)",
   approve: "/approve [all] — approve the oldest (or all) pending requests",
   deny: "/deny [all] — deny the oldest (or all) pending requests",
 }
@@ -307,7 +317,21 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
     const f = FEATURES.find((x) => x.key === key)
     return { routedTo: [], command: cmd, output: `${f?.label ?? key} are off. /features ${key} on turns them on (or /settings → Team features).` }
   }
+  warnCustomCommands(rt)
   switch (cmd) {
+    case "memory":
+      return { routedTo: [], command: cmd, ...runMemoryCommand(rt, args, rest, opts) }
+    case "doctor":
+      return { routedTo: [], command: cmd, output: await runDoctor(rt) }
+    case "init":
+      return { routedTo: [], command: cmd, output: await runInit(rt) }
+    case "login":
+      return { routedTo: [], command: cmd, output: await runLogin(rt, args) }
+    case "style":
+    case "styles":
+      return { command: cmd, ...(cmd === "styles" ? { routedTo: [], output: styleListing(rt) } : runStyleCommand(rt, args)) }
+    case "commands":
+      return { routedTo: [], command: cmd, output: commandsListing(rt) }
     case "features": {
       // /features · /features notes on · /features roles off
       const [key, val] = [args[0]?.toLowerCase(), args[1]?.toLowerCase()]
@@ -849,8 +873,11 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
           : (r.error ?? "could not move")
       return { routedTo: [], command: cmd, output }
     }
-    default:
+    default: {
+      const custom = await runCustomCommand(rt, cmd, rest, { who: opts.who })
+      if (custom) return custom
       throw new Error(`unknown command /${cmd}`)
+    }
   }
 }
 

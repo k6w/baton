@@ -130,6 +130,8 @@ export interface SessionConfig {
   resumeId?: string
   /** Adapter-specific options from config (`[agents.<name>.options]`). */
   options?: Record<string, unknown>
+  /** Start in plan mode (read-only until the user approves its plan); only for sessions with `setPlanMode`. */
+  plan?: boolean
 }
 
 export interface AdapterContext {
@@ -205,6 +207,11 @@ export interface AgentSession {
    * still decides every permission request they surface.
    */
   setApproval?(mode: ApprovalMode): Promise<void>
+  /**
+   * Native plan mode (read and think only; asks to leave it with its plan). Off goes back to the
+   * session's approval mode. Adapters without it are held read-only by Baton's policy instead.
+   */
+  setPlanMode?(on: boolean): Promise<void>
   /**
    * `/compact`: summarise the conversation so far to free context (optional extra instructions for
    * the summary). Only called while the agent is idle. Adapters without it: "not supported".

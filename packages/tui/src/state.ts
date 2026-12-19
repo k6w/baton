@@ -230,6 +230,7 @@ export type Overlay =
   | "ps"
   | "learned"
   | "planmd"
+  | "permissions"
   | "btw"
 export type Focus = { kind: "input" } | { kind: "agent"; agentId: string }
 

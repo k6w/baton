@@ -173,6 +173,7 @@ export class ClaudeTranslator {
     toolUseId: string | undefined,
     options: PermissionOption[],
     detail?: string,
+    extra: { rule?: { kinds: string[]; match: string }; plan?: boolean } = {},
   ): AgentEvent[] {
     const known = toolUseId ? this.tools.get(toolUseId) : undefined
     const command = typeof input.command === "string" ? input.command : undefined
@@ -187,6 +188,7 @@ export class ClaudeTranslator {
           ...(detail ? { detail } : {}),
           ...(command !== undefined ? { command, cwd: this.opts.cwd } : {}),
           options,
+          ...extra,
         },
       },
       ...this.setStatus("awaiting_approval"),

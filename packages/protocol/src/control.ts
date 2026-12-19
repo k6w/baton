@@ -148,6 +148,10 @@ export interface PendingApproval {
   cwd?: string
   options: PermissionOption[]
   ts: number
+  /** The rule "always allow" would save (the agent's own suggestion). */
+  rule?: { kinds?: string[]; match?: string }
+  /** A plan waiting for approval (`detail` is the plan): approve = carry it out, deny = ask for changes. */
+  plan?: boolean
 }
 
 /** A question an agent is waiting on the user to answer. */
@@ -358,6 +362,8 @@ export interface SpawnParams {
   acceptance?: string
   /** read-only: may not edit files (enforced by Baton's policy, even in yolo). */
   access?: "read-only" | "write"
+  /** plan: starts read-only and asks you to approve its plan before it changes anything. */
+  mode?: "normal" | "plan"
   /**
    * Auto-review loop: its result goes to a reviewer first; changes requested go back to it until
    * approved (or workspace.review_loop.max_rounds). false opts out of a configured loop.

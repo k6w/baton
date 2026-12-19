@@ -635,6 +635,8 @@ export class RunState {
             ...(e.data.cwd !== undefined ? { cwd: e.data.cwd } : {}),
             options: e.data.options,
             ts: e.ts,
+            ...(e.data.rule ? { rule: e.data.rule } : {}),
+            ...(e.data.plan ? { plan: true } : {}),
           })
           this.push(aid, { kind: "permission", id: e.data.requestId, title: e.data.title, ts: e.ts })
         }

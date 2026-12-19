@@ -24,6 +24,8 @@ import { MCP_USAGE, mcpCommand, splitWords } from "./mcp-servers.ts"
 import { runMemoryCommand } from "./memory-cmd.ts"
 import { moveSession, projectWarning } from "./move.ts"
 import { isStartingNewChat, startNewChat } from "./newchat.ts"
+import { PERMISSIONS_USAGE, permissionsCommand } from "./permissions-cmd.ts"
+import { planCommand } from "./planmode.ts"
 import { formatPoll, startPoll } from "./poll.ts"
 import { listRecipes, renderRecipe } from "./recipes.ts"
 import { remoteInputRefusal } from "./remote-allow.ts"
@@ -129,7 +131,8 @@ export const DAEMON_COMMANDS: Record<string, string> = {
   review: "/review <agent> [reviewer] — cross-vendor review of an agent's changes",
   diff: "/diff <agent> — show what an agent changed",
   move: "/move [folder] [--merge|--stop] — move this session to another folder (wrong project?)",
-  plan: "/plan approve|reject [notes] — decide on the orchestrator's proposed plan · /plan show|note <text>|export [--force] — the team's PLAN",
+  plan: "/plan approve|reject [notes] — decide on the orchestrator's proposed plan · /plan show|note <text>|export [--force] — the team's PLAN · /plan <agent> on|off|approve|changes <notes> — an agent's plan mode",
+  permissions: PERMISSIONS_USAGE,
   spec: "/spec <task> — the lead writes SPEC.md + failing acceptance tests first · /spec approve [notes] · /spec changes <notes>",
   recipe: "/recipe <name> <task> — run a proven multi-agent workflow (best-of-3, plan-execute, …)",
   issue: "/issue <n|url> — hand a GitHub issue to the orchestrator",
@@ -357,6 +360,10 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
     case "spawn": {
       // /spawn [role] [adapter] [count] [label…] — any part optional: `/spawn tester`, `/spawn codex 3 hunt`,
       // `/spawn tester codex 2 auth tests`; no adapter → the role's, else the default worker
+      // --plan / mode:plan anywhere: it starts in plan mode
+      const planIdx = args.findIndex((x) => /^(--plan|mode[:=]plan)$/i.test(x))
+      const mode = planIdx >= 0 ? ("plan" as const) : undefined
+      if (planIdx >= 0) args.splice(planIdx, 1)
       const roles = rt.roles()
       const known = (x?: string) => !!x && (!!rt.registry.get(x) || !!rt.config.agents[x])
       let role: string | undefined
@@ -366,8 +373,8 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
       if (args[0] && /^\d+$/.test(args[0])) count = Math.min(16, Number(args.shift()))
       const label = args.join(" ") || role || undefined
       const names: string[] = []
-      for (let i = 0; i < count; i++) names.push((await rt.spawn({ adapter, label, ...(role ? { role } : {}) })).name)
-      return { routedTo: names, command: cmd, output: `spawned ${names.join(", ")}${role ? ` as ${role}` : ""}` }
+      for (let i = 0; i < count; i++) names.push((await rt.spawn({ adapter, label, ...(role ? { role } : {}), ...(mode ? { mode } : {}) })).name)
+      return { routedTo: names, command: cmd, output: `spawned ${names.join(", ")}${role ? ` as ${role}` : ""}${mode ? " in plan mode" : ""}` }
     }
     case "roles": {
       if (!rt.config.features.roles) return off("roles")
@@ -729,10 +736,14 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
         if (!r.ok) throw new Error(r.error ?? "export failed")
         return { routedTo: [], command: cmd, output: `the PLAN is in ${r.path}` }
       }
+      // /plan <agent> on|off|approve|changes: an agent's own plan mode (planmode.ts)
+      if (verdict && verdict !== "approve" && verdict !== "reject") return { routedTo: [], command: cmd, output: await planCommand(rt, args, opts.who) }
       if (verdict !== "approve" && verdict !== "reject") throw new Error(DAEMON_COMMANDS.plan)
       const ok = rt.collab.decidePlan(verdict === "approve", args.slice(1).join(" ") || undefined)
       return { routedTo: [], command: cmd, output: ok ? `plan ${verdict === "approve" ? "approved" : "rejected"}` : "no plan is waiting for approval" }
     }
+    case "permissions":
+      return { routedTo: [], command: cmd, output: await permissionsCommand(rt, rest, opts.who) }
     case "spec": {
       const verdict = args[0]?.toLowerCase()
       const notes = args.slice(1).join(" ").trim() || undefined

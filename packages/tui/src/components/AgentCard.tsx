@@ -184,6 +184,8 @@ export function AgentCard(props: { agentId: string; width: number; height: numbe
               // its role (and r/o for read-only workers) next to the name
               ...(agent()?.role ? [{ text: ` ${agent()?.role}`, fg: ui.theme().textSubtle }] : []),
               ...(agent()?.access === "read-only" ? [{ text: " r/o", fg: ui.theme().info }] : []),
+              // plan mode: read-only until you approve its plan
+              ...(agent()?.mode === "plan" ? [{ text: " PLAN", fg: ui.theme().warning, bold: true }] : []),
             ]
       }
       right={label()}

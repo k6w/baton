@@ -74,6 +74,7 @@ import { Learning } from "./learn.ts"
 import { type LeftoverDeps, LeftoverManager } from "./leftovers.ts"
 import { userMcpServers } from "./mcp-servers.ts"
 import { SharedPlan } from "./plan-doc.ts"
+import { onPermissionAnswered, onPlanEvent, planAtSpawn, planCap, planKind, planPrompt, planResultText, registerPlan, resolveOwnPlan } from "./planmode.ts"
 import { identityBlock, loadPlaybook } from "./playbooks.ts"
 import { type Autonomy, PolicyEngine, pickOption } from "./policy.ts"
 import { AdapterRegistry } from "./registry.ts"
@@ -714,7 +715,9 @@ export class Runtime {
       )
     const access = params.access ?? role?.access ?? "write"
     const baseApproval = params.approval ?? profile?.approval ?? (params.isOrchestrator ? this.config.orchestrator.approval : this.config.defaults.approval)
-    const approval = capApproval(effectiveApproval(baseApproval, this.autonomy), access)
+    // plan mode: refused here when the adapter can't be held read-only
+    const plan = planAtSpawn(this, params, adapter, adapter.capabilities(detected))
+    const approval = plan === "policy" ? "ask" : capApproval(effectiveApproval(baseApproval, this.autonomy), access)
     const tier = params.tier ?? role?.tier
     const tierModel = tier ? this.config.routing[adapterId]?.[tier] : undefined
     // defaults.model belongs to the default worker's agent: other agents keep their own default
@@ -763,6 +766,7 @@ export class Runtime {
       ...(skills.length ? { skills } : {}),
       ...(access === "read-only" ? { access } : {}),
       ...(acceptance ? { acceptance } : {}),
+      ...(plan ? { mode: "plan" as const, ...(plan === "policy" ? { planApproval: baseApproval } : {}) } : {}),
     }
     const rt: AgentRuntime = {
       info,
@@ -795,6 +799,7 @@ export class Runtime {
     this.agents.set(agentId, rt)
     this.reviewLoops.setWanted(agentId, params.review)
     this.policy.setAccess(agentId, access)
+    registerPlan(this, agentId, plan)
     this.emit({ type: "agent.spawned", data: info }, agentId)
     if (params.routed)
       this.emit(
@@ -948,6 +953,7 @@ export class Runtime {
       command: profile?.command,
       args: profile?.args,
       resumeId: params.resumeId,
+      ...(planKind(this, agentId) === "native" ? { plan: true } : {}),
       // the lead's directory also receives merges — don't attribute those to its own commands
       options: {
         ...(params.isOrchestrator ? { shellDiffs: false } : {}),
@@ -1086,7 +1092,7 @@ export class Runtime {
     const agentId = rt.info.agentId
     await rt.sleepClose
     // the run's autonomy may have changed while it slept
-    const approval = capApproval(effectiveApproval(rt.baseApproval, this.autonomy), rt.info.access ?? "write")
+    const approval = planCap(this, agentId, capApproval(effectiveApproval(rt.baseApproval, this.autonomy), rt.info.access ?? "write"))
     if (approval !== rt.info.approval) {
       rt.info.approval = approval
       this.emit({ type: "agent.updated", data: { approval } }, agentId)
@@ -1097,7 +1103,10 @@ export class Runtime {
     let session: AgentSession
     const settled = this.startGate(rt)
     try {
-      session = await rt.adapter.start({ ...cfg, name: rt.info.name, approval, resumeId: s.resumeId }, this.sessionContext(rt, ac.signal))
+      session = await rt.adapter.start(
+        { ...cfg, name: rt.info.name, approval, resumeId: s.resumeId, plan: planKind(this, agentId) === "native" },
+        this.sessionContext(rt, ac.signal),
+      )
     } catch (e) {
       settled()
       rt.startAbort = undefined
@@ -1302,11 +1311,13 @@ export class Runtime {
         rt.closing = true
         this.checkpoints.forget(agentId)
         this.collab.onEvent(rt, stored)
+        onPlanEvent(this, rt, stored)
         void this.onExited(rt, stored.data.reason ?? (stored.data.code ? `exit code ${stored.data.code}` : "exited"))
         return
     }
     this.checkpoints.onEvent(rt, stored)
     this.collab.onEvent(rt, stored)
+    onPlanEvent(this, rt, stored)
   }
 
   /** Store the last output of commands that never reported a result (the turn ended without one). */
@@ -1464,7 +1475,7 @@ export class Runtime {
     }
     const styled = prepareStyle(this, rt, text)
     text = styled.text
-    const input = { text, from: fromAgent?.info.name ?? opts.from }
+    const input = { text: planPrompt(this, agentId, text), from: fromAgent?.info.name ?? opts.from }
     if (!fromAgent && opts.from !== "baton") this.hooks.fire({ event: "user_prompt", agent: this.hookAgent(rt), prompt: text })
     const delivery = opts.delivery ?? "queue"
     if (!rt.session || rt.closing) {
@@ -2142,6 +2153,7 @@ export class Runtime {
     if (rt.provisional && outcome === "ok" && !rt.failReason)
       text = `⚠ PROVISIONAL: ${rt.info.name} ended its turn while ${rt.provisional} — this may not be its final result. Ask it for the outcome (or wait for its next message) before acting on it.\n\n${text}`
     rt.provisional = undefined
+    text = planResultText(this, rt, text, outcome)
     // a review verdict travels with the reviewer's own result: the lead gets it once
     // (a fail reason is never dropped; a summary that only repeats the verdict is)
     if (review) text = rt.failReason || !summary || !review.includes(summary) ? `${review}\n\n${text}` : review
@@ -2735,6 +2747,7 @@ export class Runtime {
     who?: string,
     reason?: string,
   ) {
+    if (resolveOwnPlan(this, agentId, requestId, optionId, by, who, reason)) return
     const why = by === "user" ? reason?.replace(/\s+/g, " ").trim().slice(0, 500) || undefined : undefined
     const ask = this.asks.get(requestId)
     if (ask) {
@@ -2764,6 +2777,7 @@ export class Runtime {
         opt.kind,
       )
     }
+    if (by === "user") onPermissionAnswered(this, rt, pending, opt?.kind)
     this.resolvedRequests.add(requestId)
     if (this.resolvedRequests.size > 5000) this.resolvedRequests.delete(this.resolvedRequests.values().next().value as string)
     const denied = !opt || opt.kind.startsWith("reject")
@@ -2969,7 +2983,7 @@ export class Runtime {
     if (changed) this.emit({ type: "run.autonomy", data: { mode } })
     for (const rt of this.agents.values()) {
       if (rt.closing || !rt.session) continue
-      const next = capApproval(effectiveApproval(rt.baseApproval, mode), rt.info.access ?? "write")
+      const next = planCap(this, rt.info.agentId, capApproval(effectiveApproval(rt.baseApproval, mode), rt.info.access ?? "write"))
       if (next === rt.info.approval) continue
       if (!rt.session.setApproval) {
         pending.push(rt.info.name)

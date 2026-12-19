@@ -267,10 +267,12 @@ export const BatonConfig = z.object({
       model: z.string().optional(),
       /** Reasoning effort for workers on the default worker agent (empty = the agent's own default). */
       effort: z.string().optional(),
+      /** plan: new workers start in plan mode (read-only until you approve their plan; /plan <agent> on|off). */
+      mode: z.enum(["normal", "plan"]).default("normal"),
       /** Output style for workers (a built-in or a [styles.<name>]). */
       style: z.string().optional(),
     })
-    .default({ approval: "ask", worker: "codex" }),
+    .default({ approval: "ask", worker: "codex", mode: "normal" }),
   /** Output styles: `[styles.<name>] instructions = "…"` adds instructions to an agent's turns (/style). */
   styles: z.record(z.string(), z.object({ instructions: z.string().optional(), description: z.string().optional() })).default({}),
   agents: z.record(z.string(), AgentConfig).default({}),
@@ -776,7 +778,8 @@ function mergeInto(target: Record<string, unknown>, src: Record<string, unknown>
       if (!isPlainObject(target[k])) target[k] = {}
       mergeInto(target[k] as Record<string, unknown>, v, layer, prov, key)
     } else {
-      target[k] = v
+      // permission rules add up across files (the user's own first: the first match decides)
+      target[k] = key === "policy.rules" && Array.isArray(v) && Array.isArray(target[k]) ? [...(target[k] as unknown[]), ...v] : v
       prov[key] = layer
     }
   }

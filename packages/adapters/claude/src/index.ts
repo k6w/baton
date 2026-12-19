@@ -30,6 +30,7 @@ import { ForkPoint, forkAnswer } from "./btw.ts"
 import { claudeUserContent } from "./images.ts"
 import { cachedModels, FALLBACK_MODELS, probeModels, readModels } from "./models.ts"
 import { baseOptions, buildEnv, permissionModeFor, resolveBinary } from "./options.ts"
+import { PLAN_CHANGES_MESSAGE, PLAN_OPTIONS, PLAN_TOOL, planText, ruleFromSuggestions } from "./plan.ts"
 import { removePrivateMcpFile } from "./private-mcp.ts"
 import { ASK_TOOL, askUser, cancelQuestions, type QuestionHost } from "./questions.ts"
 import { carrySession, claudeConfigDir, SESSION_NOT_FOUND } from "./session.ts"
@@ -38,6 +39,7 @@ import { ClaudeTranslator } from "./translator.ts"
 
 export { cachedModels, FALLBACK_MODELS, probeModels, readModels, resetModelCache, toDetails } from "./models.ts"
 export { baseOptions, buildEnv, permissionModeFor } from "./options.ts"
+export { PLAN_OPTIONS as CLAUDE_PLAN_OPTIONS, ruleFromSuggestions } from "./plan.ts"
 export { askUser, cleanAnswers, parseQuestions } from "./questions.ts"
 export { ClaudeTranslator } from "./translator.ts"
 
@@ -182,6 +184,9 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
   const onCtxAbort = () => void session.close()
   ctx.signal.addEventListener("abort", onCtxAbort, { once: true })
 
+  /** The approval mode the session runs at when not in plan mode (autonomy changes land here while planning). */
+  let approval = cfg.approval
+  let planning = !!cfg.plan
   const allowAlways = new Set<string>()
   const denyAlways = new Set<string>()
   const pendingPerms = new Map<string, ReturnType<typeof deferred<string | null>>>()
@@ -216,13 +221,25 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
     pendingPerms.set(requestId, d)
     const onAbort = () => d.resolve(null)
     opts.signal.addEventListener("abort", onAbort, { once: true })
+    // leaving plan mode: the plan is the request (approve = carry it out, deny = ask for changes)
+    const isPlan = toolName === PLAN_TOOL
+    const options = isPlan ? PLAN_OPTIONS : DEFAULT_PERMISSION_OPTIONS
+    const rule = isPlan ? undefined : ruleFromSuggestions(opts.suggestions)
     emit(
-      tr.permissionRequested(requestId, toolName, toolInput, opts.toolUseID, DEFAULT_PERMISSION_OPTIONS, opts.title ?? opts.description ?? opts.decisionReason),
+      tr.permissionRequested(
+        requestId,
+        toolName,
+        toolInput,
+        opts.toolUseID,
+        options,
+        isPlan ? planText(toolInput) || undefined : (opts.title ?? opts.description ?? opts.decisionReason),
+        { ...(rule ? { rule } : {}), ...(isPlan ? { plan: true } : {}) },
+      ),
     )
     const optionId = await d.promise
     opts.signal.removeEventListener("abort", onAbort)
     pendingPerms.delete(requestId)
-    const kind: PermissionOptionKind | null = DEFAULT_PERMISSION_OPTIONS.find((o) => o.optionId === optionId)?.kind ?? null
+    const kind: PermissionOptionKind | null = options.find((o) => o.optionId === optionId)?.kind ?? null
     emit([
       {
         type: "permission.resolved",
@@ -230,6 +247,17 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
       },
     ])
     settle()
+    if (isPlan && kind === "allow_once") {
+      // approved: back to the mode it runs at (the CLI would otherwise pick its own)
+      planning = false
+      emit(tr.toolStarted(opts.toolUseID))
+      return {
+        behavior: "allow",
+        updatedInput: toolInput,
+        updatedPermissions: [{ type: "setMode", mode: permissionModeFor(approval), destination: "session" }],
+      }
+    }
+    if (isPlan && kind === "reject_once") return { behavior: "deny", message: PLAN_CHANGES_MESSAGE }
     switch (kind) {
       case "allow_once":
         emit(tr.toolStarted(opts.toolUseID))
@@ -444,7 +472,14 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
     },
     async setApproval(mode) {
       ensureOpen()
-      await q.setPermissionMode(permissionModeFor(mode))
+      approval = mode
+      // in plan mode it stays read-only: the new mode applies once the plan is approved
+      if (!planning) await q.setPermissionMode(permissionModeFor(mode))
+    },
+    async setPlanMode(on) {
+      ensureOpen()
+      planning = on
+      await q.setPermissionMode(on ? "plan" : permissionModeFor(approval))
     },
     resumeId() {
       return tr.sessionId ?? cfg.resumeId

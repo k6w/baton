@@ -13,6 +13,7 @@ import { ConversationView } from "./Conversation.tsx"
 import { DigestCard } from "./Digest.tsx"
 import { LearnedView } from "./Learned.tsx"
 import { MemoryView } from "./Memory.tsx"
+import { PermissionsView } from "./Permissions.tsx"
 import { PlanDocOverlay } from "./PlanDoc.tsx"
 import { RadarView } from "./Radar.tsx"
 import { TakeOverView } from "./TakeOver.tsx"
@@ -121,6 +122,9 @@ export function TeamViews(props: { onJump: (j: DigestJump) => void }) {
       </Match>
       <Match when={ui.overlay() === "learned"}>
         <LearnedView onClose={close} />
+      </Match>
+      <Match when={ui.overlay() === "permissions"}>
+        <PermissionsView onClose={close} />
       </Match>
       <Match when={ui.overlay() === "planmd"}>
         <PlanDocOverlay onClose={close} />

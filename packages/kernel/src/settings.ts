@@ -385,6 +385,13 @@ export const SETTINGS: SettingDef[] = [
     type: e("ask", "auto-edit", "auto", "yolo"),
   },
   {
+    key: "defaults.mode",
+    section: "Autonomy & safety",
+    label: "Workers start in",
+    help: "plan: new workers only read and think until you approve their plan (/plan <agent> on|off).",
+    type: e("normal", "plan"),
+  },
+  {
     key: "policy.timeout_s",
     section: "Autonomy & safety",
     label: "Auto-deny after",

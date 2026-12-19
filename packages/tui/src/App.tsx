@@ -896,6 +896,11 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       case "planmd":
         ui.setOverlay("planmd")
         break
+      case "permissions":
+        // with arguments it's the daemon's (/permissions add …, remove, allow)
+        if (arg) return false
+        ui.setOverlay("permissions")
+        break
       case "away":
         void openDigest(ui, Date.now() - (Number(arg) > 0 ? Number(arg) : 30) * 60_000)
         break

@@ -443,7 +443,10 @@ export async function resumeWorker(rt: Runtime, runId: string, oldId: string, ag
     model: info.model,
     ...(info.effort ? { effort: info.effort } : {}),
     role: info.role,
-    approval: info.approval as never,
+    // a planning agent's approval reads "ask" (Baton holds it there): it goes back to the one it had
+    approval: ((info.mode === "plan" && info.planApproval) || info.approval) as never,
+    // still planning when the run stopped: it comes back read-only until you approve its plan
+    ...(info.mode === "plan" ? { mode: "plan" as const } : {}),
     resumeId: agent.session,
     // a session that can't be resumed starts fresh with its checkpoint, worktree state and task
     restore: { runId, agentId: oldId },

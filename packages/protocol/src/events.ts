@@ -162,6 +162,10 @@ export const AgentInfo = z.object({
   access: z.enum(["read-only", "write"]).optional(),
   /** A command Baton runs before the agent's result counts as done. */
   acceptance: z.string().optional(),
+  /** plan: read-only until the user approves its plan (/plan <agent> on|off). */
+  mode: z.enum(["normal", "plan"]).optional(),
+  /** In plan mode: the approval it goes back to once its plan is approved. */
+  planApproval: z.string().optional(),
 })
 export type AgentInfo = z.infer<typeof AgentInfo>
 
@@ -273,6 +277,10 @@ export const EventSchemas = {
     /** Where the command runs. */
     cwd: z.string().optional(),
     options: z.array(PermissionOption),
+    /** The rule "always allow" would save (the agent's own suggestion, e.g. Claude's `Bash(npm test:*)`). */
+    rule: z.object({ kinds: z.array(z.string()).optional(), match: z.string().optional() }).optional(),
+    /** It asks to leave plan mode: `detail` is the plan (approve = carry it out). */
+    plan: z.boolean().optional(),
   }),
   "permission.resolved": z.object({
     requestId: z.string(),

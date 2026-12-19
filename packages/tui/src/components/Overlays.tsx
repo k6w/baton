@@ -20,6 +20,11 @@ import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
 import { keycap } from "../ui/widgets.ts"
 
+/** What the keys do on an approval (A saves a session rule; p one in the project's config). */
+export const APPROVAL_KEYS = "a allow · A always (rule for this session) · p always, for the project · d deny · r deny, saying why · D never · s stop turn"
+/** …and on a plan waiting for approval. */
+export const PLAN_KEYS = "a approve the plan (it starts) · r ask for changes, saying what · d decline · s stop turn"
+
 export interface PaletteItem {
   id: string
   label: string
@@ -302,6 +307,20 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
       ui.toast(e instanceof Error ? e.message : String(e), "error")
     }
     // only close if the inbox is still what's open (the user may have moved on meanwhile)
+    if (items().length <= 1 && ui.overlay() === "inbox") props.onClose()
+  }
+  /** p: allow it and save a rule in the project's config (.baton/config.toml) so ones like it are allowed. */
+  const allowForProject = async (requestId: string) => {
+    const p = ui.run.approvals.get(requestId)
+    if (!p || !ui.client) return
+    if (p.plan) return ui.toast(PLAN_KEYS, "warn")
+    if (!guardApprove(lastChange, Date.now())) return ui.toast("the list just changed — check the selection and press again", "warn")
+    try {
+      const r = await ui.client.submit(`/permissions allow ${requestId} --project`)
+      if (r.output) ui.toast(r.output)
+    } catch (e) {
+      ui.toast(e instanceof Error ? e.message : String(e), "error")
+    }
     if (items().length <= 1 && ui.overlay() === "inbox") props.onClose()
   }
   /** Stop that agent's turn and deny the request (it stops instead of trying another way). */
@@ -588,6 +607,7 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     else if (it.kind === "approval" && (ks === "d" || ks === "n")) void respond("reject_once")
     else if (it.kind === "approval" && ks === "shift+d") void respond("reject_always")
     else if (it.kind === "approval" && ks === "s") void stopTurn()
+    else if (it.kind === "approval" && ks === "p" && it.requestId) void allowForProject(it.requestId)
     else if (it.kind === "approval" && ks === "r" && it.requestId) setTyping({ id: it.requestId, kind: "reason", text: "" })
     else if (it.kind === "learn" && it.requestId && ks === "n") void learn(it.requestId, "note")
     else if (it.kind === "learn" && it.requestId && ks === "s") void toSkill(it.requestId)
@@ -596,7 +616,7 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     else if (it.kind === "learn" && it.requestId && ks === "x") void dismissOffer(it.requestId)
     else if (k.name === "return" || k.name === "enter") {
       // Enter never approves (too easy to press meaning something else): it only opens / jumps
-      if (it.kind === "approval") ui.toast("a allow · A always · d deny · r deny, saying why · D never · s stop turn")
+      if (it.kind === "approval") ui.toast(ui.run.approvals.get(it.requestId!)?.plan ? PLAN_KEYS : APPROVAL_KEYS)
       else if (it.kind === "learn") ui.toast("n team note · s skill · r house rule · e edit the text · x dismiss")
       else {
         props.onClose()
@@ -653,6 +673,24 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
         ]
     }
     const lines: Seg[][] = [[{ text: it.title, fg: t.text, bold: true }]]
+    const planReq = it.kind === "approval" ? ui.run.approvals.get(it.requestId!) : undefined
+    if (planReq?.plan) {
+      // a plan to approve: all of it (as much as fits), then what the keys do
+      const room = Math.max(8, dims().height - 22)
+      const body = (planReq.detail ?? "(no plan text)").split("\n").flatMap((x) => (x.trim() ? wrap(x, 80) : [""]))
+      for (const l of body.slice(0, room)) lines.push([{ text: `  ${l}`, fg: t.text }])
+      if (body.length > room) lines.push([{ text: `  … ${body.length - room} more lines (zoom the agent to read it all)`, fg: t.textMuted }])
+      if (typing()?.id === it.requestId) {
+        lines.push([{ text: "what should change? (sent to the agent; it stays in plan mode)", fg: t.textMuted }])
+        lines.push([
+          { text: "> ", fg: t.accent, bold: true },
+          { text: typing()!.text, fg: t.text },
+          { text: "▌", fg: t.accent },
+        ])
+        lines.push([{ text: "enter send · esc back", fg: t.textSubtle }])
+      } else lines.push([{ text: PLAN_KEYS, fg: t.textSubtle }])
+      return lines
+    }
     if (it.detail) for (const l of wrap(it.detail, 82).slice(0, 5)) lines.push([{ text: l, fg: t.textMuted }])
     if (it.kind === "approval") {
       const p = ui.run.approvals.get(it.requestId!)
@@ -675,7 +713,7 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     }
     const hint: Partial<Record<AttentionKind, string>> = {
       question: "enter: answer · ctrl+d decline",
-      approval: "a allow · A always · d deny · r deny, saying why · D never · s stop turn",
+      approval: APPROVAL_KEYS,
       spec: SPEC_KEYS,
       plan: "enter: review the plan",
       failed: "enter: open the agent",

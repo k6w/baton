@@ -12,6 +12,7 @@ import { z } from "zod"
 import { formatCheckpoint } from "./checkpoints.ts"
 import { textPart } from "./full-text.ts"
 import { hostAllowed, misdirected } from "./host-guard.ts"
+import { planDelivery } from "./planmode.ts"
 import { formatPoll, getPoll, startPoll } from "./poll.ts"
 import { listReports, readReport, saveReport } from "./reports.ts"
 import { adapterOf, budgetGate, budgetStatus, routeSpawn, taskText } from "./routing.ts"
@@ -186,7 +187,7 @@ export function buildMcpServer(rt: Runtime, caller: AgentRuntime, signal?: Abort
         kind: z.enum(["chat", "request", "reply"]).optional(),
       },
     },
-    (a) => guard(() => ok(`sent (${rt.send({ from: me, to: a.to, body: a.body, delivery: a.delivery, kind: a.kind })})`)),
+    (a) => guard(() => ok(`sent (${rt.send({ from: me, to: a.to, body: a.body, delivery: planDelivery(rt, me, a.delivery), kind: a.kind })})`)),
   )
 
   server.registerTool(
@@ -563,6 +564,7 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
             ? { acceptance: z.string().optional().describe("A command that must pass before its result counts (e.g. 'bun test src/auth'). Baton runs it.") }
             : {}),
           access: z.enum(["read-only", "write"]).optional().describe("read-only: may not edit files (reviews, research, audits)"),
+          mode: z.enum(["normal", "plan"]).optional().describe("plan: it only reads and plans until the user approves its plan, then carries it out"),
           count: z.number().int().min(1).max(10).optional().describe("Spawn several identical agents"),
           task_id: z.string().optional().describe("Plan task this agent works on (from plan_tasks)"),
           tier: z
@@ -630,6 +632,7 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
             files: a.files,
             acceptance: a.acceptance,
             access: a.access,
+            ...(a.mode ? { mode: a.mode } : {}),
             label: a.label,
             role: a.role,
             parentId: me,

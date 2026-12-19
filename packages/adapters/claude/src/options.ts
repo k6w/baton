@@ -116,7 +116,8 @@ export function baseOptions(cfg: SessionConfig, binary: string): Options {
     env: buildEnv(cfg),
     ...(cfg.model ? { model: cfg.model } : {}),
     ...(cfg.effort ? { effort: cfg.effort } : {}),
-    permissionMode: mode,
+    // Baton's plan mode is Claude Code's own: read-only until the plan (ExitPlanMode) is approved
+    permissionMode: cfg.plan ? "plan" : mode,
     // lets Baton's run-wide autonomy switch this session into yolo later (setPermissionMode);
     // the session only bypasses permissions once that mode is actually set
     allowDangerouslySkipPermissions: true,

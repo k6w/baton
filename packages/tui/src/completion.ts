@@ -54,6 +54,8 @@ export const LOCAL_COMMANDS: Record<string, string> = {
   ps: "/ps [agent] — what each agent has running: pid, command, memory, cpu, age, port; k ends one",
   mem: "/mem — memory per agent: RAM, biggest processes, sleep / end / stop (alt+m)",
   planmd: "/planmd — the team's PLAN: the living doc every agent reads and updates (alt+n; e edits it in $EDITOR)",
+  permissions:
+    "/permissions — approval rules with where each comes from (session · user · project): browse, add, delete · /permissions add|remove|allow … from the box",
   learned: "/learned — rules the team learned from your corrections, with where each came from; u undoes one",
   takeover: "/takeover <agent> — drive a worker in its own CLI; ctrl+] hands it back (T on a card)",
   handback: "/handback [agent|all] — give a taken-over worker back to Baton (when its take-over window is gone)",
@@ -75,7 +77,7 @@ export const LOCAL_COMMANDS: Record<string, string> = {
 }
 
 export const REMOTE_COMMANDS: Record<string, string> = {
-  spawn: "/spawn [role] [adapter] [count] [label…] — a tester, a reviewer, 3 codex agents…",
+  spawn: "/spawn [role] [adapter] [count] [label…] [--plan] — a tester, a reviewer, 3 codex agents… (--plan: it plans first, you approve)",
   roles: "/roles — what workers can be: tester, reviewer, debugger, … and yours",
   skills: "/skills [add <git url | owner/repo> · confirm · cancel · remove <name>] — skills workers can load, and where they came from",
   notes: "/notes [add <text>] — what the team learned about this project",
@@ -107,7 +109,7 @@ export const REMOTE_COMMANDS: Record<string, string> = {
   rewind: "/rewind <agent> [turn|undo] [force] — list an agent's turns, or restore its files to before one",
   review: "/review <agent> [reviewer]",
   diff: "/diff <agent>",
-  plan: "/plan approve|reject [notes] · /plan show|note <text>|export [--force] — the team's PLAN",
+  plan: "/plan approve|reject [notes] · /plan show|note <text>|export [--force] — the team's PLAN · /plan <agent> on|off|approve|changes <notes> — plan mode",
   spec: "/spec <task> — spec + failing tests first · /spec approve · /spec changes <notes>",
   recipe: "/recipe <name> <task> — proven workflows",
   approve: "/approve [all]",
@@ -289,6 +291,16 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
           { v: "note", d: "add a line to the team's PLAN log" },
           { v: "show", d: "print the team's PLAN" },
           { v: "export", d: "write the team's PLAN to PLAN.md in the project (--force overwrites yours)" },
+          // /plan <agent> on|off|approve|changes: that agent's plan mode
+          ...agents().map((a) => ({ v: a.v, d: `plan mode: /plan ${a.v} on|off|approve|changes <notes>` })),
+        ]
+        break
+      case "permissions":
+        options = [
+          { v: "list", d: "every rule, in the order they're tried" },
+          { v: "add", d: "allow|deny|ask [kind,…] [@agent] [regex] [--project|--user]" },
+          { v: "remove", d: "<id> (s1, u2, p1 …)" },
+          { v: "allow", d: "<request> [--project] — approve it and keep allowing ones like it" },
         ]
         break
       case "theme":

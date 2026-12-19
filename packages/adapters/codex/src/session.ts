@@ -32,8 +32,9 @@ const CLOSE_INTERRUPT_MS = 2_000
 
 type Proc = Bun.Subprocess<"pipe", "pipe", "pipe">
 
-function textInput(text: string): UserInput[] {
-  return [{ type: "text", text, text_elements: [] }]
+/** Turn input: the text, then each attached image as a `localImage` item (codex reads the file). */
+export function textInput(text: string, images?: PromptInput["images"]): UserInput[] {
+  return [{ type: "text", text, text_elements: [] }, ...(images ?? []).map((i): UserInput => ({ type: "localImage", path: i.path }))]
 }
 
 export interface CodexSessionOptions {
@@ -280,7 +281,7 @@ export class CodexSession implements AgentSession {
     this.translator.notePrompt(input.text)
     const params: TurnStartParams = {
       threadId: this.threadId,
-      input: textInput(text),
+      input: textInput(text, input.images),
       model: this.model ?? null,
       ...(this.effort ? { effort: this.effort } : {}),
     }
@@ -319,7 +320,7 @@ export class CodexSession implements AgentSession {
     this.assertAlive()
     const turnId = this.translator.activeTurnId
     if (!this.threadId || !turnId) return this.prompt(input)
-    const params: TurnSteerParams = { threadId: this.threadId, input: textInput(promptText(input)), expectedTurnId: turnId }
+    const params: TurnSteerParams = { threadId: this.threadId, input: textInput(promptText(input), input.images), expectedTurnId: turnId }
     try {
       await this.peer.request("turn/steer", params, REQUEST_TIMEOUT_MS)
     } catch (e) {

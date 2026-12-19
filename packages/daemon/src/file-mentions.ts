@@ -6,6 +6,7 @@
  */
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs"
 import { isAbsolute, join, relative } from "node:path"
+import { isImagePath } from "@batonsh/protocol"
 
 /** A single file is inlined up to this size; bigger ones are refused with a note. */
 export const MENTION_FILE_MAX = 100 * 1024
@@ -48,8 +49,8 @@ export function inlineFileMentions(text: string, root: string, agentNames: Itera
   const blocks: string[] = []
   let used = 0
   for (const p of paths) {
-    // already inlined by the client (ui.mentions_expand)
-    if (text.includes(`<file path="${attr(p)}">`)) continue
+    // already inlined by the client (ui.mentions_expand); an image is attached instead (attachments.ts)
+    if (text.includes(`<file path="${attr(p)}">`) || isImagePath(p)) continue
     const note = (why: string) => blocks.push(`<file path="${attr(p)}" note="${attr(why)}" />`)
     let real: string
     try {

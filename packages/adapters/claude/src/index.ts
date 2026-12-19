@@ -27,6 +27,7 @@ import {
   runCapture,
 } from "@batonsh/protocol"
 import { ForkPoint, forkAnswer } from "./btw.ts"
+import { claudeUserContent } from "./images.ts"
 import { cachedModels, FALLBACK_MODELS, probeModels, readModels } from "./models.ts"
 import { baseOptions, buildEnv, permissionModeFor, resolveBinary } from "./options.ts"
 import { ASK_TOOL, askUser, cancelQuestions, type QuestionHost } from "./questions.ts"
@@ -354,11 +355,16 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
     }
   })()
 
-  const send = (text: string) => {
+  const send = (text: string, images?: PromptInput["images"]) => {
     const uuid = crypto.randomUUID()
     forkPoint.prompted(text)
     emit(tr.userPrompt(uuid, text))
-    input.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, uuid: uuid as SDKUserMessage["uuid"] & string })
+    input.push({
+      type: "user",
+      message: { role: "user", content: claudeUserContent(text, images) },
+      parent_tool_use_id: null,
+      uuid: uuid as SDKUserMessage["uuid"] & string,
+    })
   }
 
   const ensureOpen = () => {
@@ -375,13 +381,13 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
     },
     async prompt(p) {
       ensureOpen()
-      send(promptText(p))
+      send(promptText(p), p.images)
     },
     // Claude Code drains queued user input at the next opportunity inside a running turn
     // (between tool calls), so steering is the same as sending another message.
     async steer(p) {
       ensureOpen()
-      send(promptText(p))
+      send(promptText(p), p.images)
     },
     async interrupt() {
       if (!tr.busy || dead) return
@@ -541,6 +547,7 @@ export const claudeAdapter: AgentAdapter = defineAdapter({
     mcp: true,
     models: cachedModels()?.map((m) => m.id) ?? [...FALLBACK_MODELS],
     efforts: [...EFFORT_LEVELS],
+    images: true,
   }),
   async listModels(detected?: DetectResult) {
     return (await modelDetails(detected)).map((m) => m.id)

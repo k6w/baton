@@ -3,6 +3,7 @@
  * (Claude Code, Codex, an ACP agent, …) and translates its native protocol into BEP events.
  */
 import type { AgentEvent, Delivery, PermissionOptionKind } from "./events.ts"
+import type { PromptImage } from "./images.ts"
 
 export type AdapterFamily = "claude" | "codex" | "opencode" | "acp" | "stream-json" | "pty" | "mock" | (string & {})
 
@@ -67,6 +68,8 @@ export interface AdapterCapabilities {
    * where the agent reports them, are in `modelDetails`.
    */
   efforts?: EffortLevel[]
+  /** Takes prompt images as images (`PromptInput.images`); others get their paths in the text. */
+  images?: boolean
 }
 
 export interface McpServerSpec {
@@ -119,6 +122,8 @@ export interface PromptInput {
   text: string
   /** Who sent it — rendered as a user message in the agent's thread. */
   from?: string
+  /** Attached images (only given to adapters whose capabilities say `images: true`). */
+  images?: PromptImage[]
 }
 
 /**

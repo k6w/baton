@@ -545,7 +545,14 @@ export const EventSchemas = {
    * `queue`: held by the daemon until the turn ends (cancellable / editable until then).
    * Clients show it as pending until `input.delivered`, then as a plain user message at that point.
    */
-  "input.pending": z.object({ inputId: z.string(), text: z.string(), mode: z.enum(["steer", "queue"]), author: z.string().optional() }),
+  "input.pending": z.object({
+    inputId: z.string(),
+    text: z.string(),
+    mode: z.enum(["steer", "queue"]),
+    author: z.string().optional(),
+    /** Attached images: name, stored path, type and size (never the bytes). */
+    images: z.array(z.object({ path: z.string(), name: z.string(), mediaType: z.string(), size: z.number() })).optional(),
+  }),
   /** A pending input was edited, or switched between steer and queue. */
   "input.updated": z.object({ inputId: z.string(), text: z.string().optional(), mode: z.enum(["steer", "queue"]).optional() }),
   /**

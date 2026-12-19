@@ -41,12 +41,16 @@ import {
   deferred,
   type EffortLevel,
   endProcess,
+  imageFallbackText,
+  imageMeta,
   JobObject,
   killProcessTree,
   newId,
   type PermissionOption,
   ProcessSampler,
   type ProcRow,
+  type PromptImage,
+  type PromptInput,
   readListeningPorts,
   resolveEffort,
   type SessionConfig,
@@ -55,6 +59,7 @@ import {
   type ToolKind,
   terminateProcess,
 } from "@batonsh/protocol"
+import { imagePrompt } from "./attachments.ts"
 import { BackgroundJobs, NUDGE, pendingWork } from "./background.ts"
 import { Checkpoints } from "./checkpoints.ts"
 import { CheckQueue, type CheckResult, type CheckState, inconclusive } from "./checks.ts"
@@ -303,6 +308,8 @@ export interface UserInput {
   author?: string
   /** Appended to what the agent receives (inlined @file mentions), not to what the user sees. */
   attach?: string
+  /** Attached images (attachments.ts). */
+  images?: PromptImage[]
   /** Given to the adapter (a steer, or a prompt in flight): no longer cancellable. */
   handed: boolean
   /** A steer the agent has passed a step boundary since (all tools done): it reads it with its next step. */
@@ -1409,7 +1416,11 @@ export class Runtime {
    * the orchestrator or the agent's parent) makes the agent's next turn result flow back to
    * the sender as a `result` bus message.
    */
-  async promptAgent(agentId: string, text: string, opts: { from?: string; delivery?: Delivery; expectResult?: boolean } = {}): Promise<void> {
+  async promptAgent(
+    agentId: string,
+    text: string,
+    opts: { from?: string; delivery?: Delivery; expectResult?: boolean; images?: PromptImage[] } = {},
+  ): Promise<void> {
     const rt = this.agents.get(agentId)
     const heldError = (a: AgentRuntime) =>
       new Error(`${a.info.name} is taken over by ${a.held?.by ?? "the user"}: hand it back first (messages wait until then)`)
@@ -1423,6 +1434,10 @@ export class Runtime {
     const fromAgent = opts.from ? this.agents.get(opts.from) : undefined
     const dispatcher = !!fromAgent && (fromAgent.info.isOrchestrator || rt.info.parentId === fromAgent.info.agentId)
     if (fromAgent && (opts.expectResult ?? dispatcher)) rt.resultTo.add(fromAgent.info.agentId)
+    // images: as images to an adapter that takes them, else their saved paths in the text
+    const pics = imagePrompt(text, opts.images, rt.caps)
+    text = pics.text
+    const withPics = (i: PromptInput): PromptInput => (pics.images ? { ...i, images: pics.images } : i)
     // a fresh session that should have continued an earlier one: it gets where it was first
     if (rt.restoreBrief) {
       const from = rt.restoreBrief
@@ -1440,11 +1455,11 @@ export class Runtime {
       await rewindBeforeTurn(this, rt, text, delivery)
       if (delivery === "interrupt" && rt.busy) {
         await session.interrupt()
-        await session.prompt(input)
+        await session.prompt(withPics(input))
       } else if (delivery === "steer" && rt.busy && rt.caps.steer && session.steer) {
-        await session.steer(input)
+        await session.steer(withPics(input))
       } else {
-        await session.prompt(input)
+        await session.prompt(withPics(input))
       }
     } finally {
       rt.prompting = Math.max(0, (rt.prompting ?? 1) - 1)
@@ -1910,7 +1925,11 @@ export class Runtime {
    * when the adapter can, else held until the turn ends (cancellable and editable until then).
    * Every step is an `input.*` event, so any client can show what is still pending.
    */
-  async userInput(agentId: string, text: string, opts: { who?: string; mode?: "steer" | "queue"; attach?: string } = {}): Promise<string> {
+  async userInput(
+    agentId: string,
+    text: string,
+    opts: { who?: string; mode?: "steer" | "queue"; attach?: string; images?: PromptImage[] } = {},
+  ): Promise<string> {
     const rt = this.agents.get(agentId)
     if (!rt || !this.reachable(rt) || rt.closing) throw new Error(`agent ${agentId} is not running`)
     // a sleeping agent is idle: its input goes in as a prompt (which wakes it)
@@ -1928,9 +1947,22 @@ export class Runtime {
       handed: false,
       ...(opts.who ? { author: opts.who } : {}),
       ...(opts.attach ? { attach: opts.attach } : {}),
+      ...(opts.images?.length ? { images: opts.images } : {}),
     }
     rt.inputs.push(input)
-    this.emit({ type: "input.pending", data: { inputId: input.inputId, text, mode, ...(opts.who ? { author: opts.who } : {}) } }, agentId)
+    this.emit(
+      {
+        type: "input.pending",
+        data: {
+          inputId: input.inputId,
+          text,
+          mode,
+          ...(opts.who ? { author: opts.who } : {}),
+          ...(input.images ? { images: input.images.map(imageMeta) } : {}),
+        },
+      },
+      agentId,
+    )
     if (waiting) for (const w of [...rt.waiters]) w()
     else if (idle) this.flushInputs(rt)
     else if (mode === "steer" && canSteer) await this.handSteer(rt, input)
@@ -1941,7 +1973,7 @@ export class Runtime {
   private async handSteer(rt: AgentRuntime, input: UserInput) {
     input.handed = true
     try {
-      await this.promptAgent(rt.info.agentId, input.text + (input.attach ?? ""), { from: "user", delivery: "steer" })
+      await this.promptAgent(rt.info.agentId, input.text + (input.attach ?? ""), { from: "user", delivery: "steer", images: input.images })
     } catch {
       if (!rt.inputs.includes(input)) return
       input.handed = false
@@ -1962,7 +1994,11 @@ export class Runtime {
     const held = rt.inputs.filter((i) => !i.handed)
     if (rt.held || !held.length || rt.busy || rt.finishing || rt.closing || !this.reachable(rt) || rt.waiters.size > 0) return false
     for (const i of held) i.handed = true
-    void this.promptAgent(rt.info.agentId, held.map((i) => i.text + (i.attach ?? "")).join("\n\n"), { from: "user" }).then(
+    const images = held.flatMap((i) => i.images ?? [])
+    void this.promptAgent(rt.info.agentId, held.map((i) => i.text + (i.attach ?? "")).join("\n\n"), {
+      from: "user",
+      ...(images.length ? { images } : {}),
+    }).then(
       () => {
         for (const i of held) this.inputDelivered(rt, i, "prompt")
       },
@@ -2010,7 +2046,10 @@ export class Runtime {
     if (!rt) return { messages: [], following: 0 }
     const held = rt.inputs.filter((i) => !i.handed)
     for (const i of held) this.inputDelivered(rt, i, "wait")
-    return { messages: held.map((i) => ({ text: i.text + (i.attach ?? ""), ...(i.author ? { author: i.author } : {}) })), following: rt.inputs.length }
+    return {
+      messages: held.map((i) => ({ text: i.text + (i.attach ?? "") + imageFallbackText(i.images), ...(i.author ? { author: i.author } : {}) })),
+      following: rt.inputs.length,
+    }
   }
 
   /** Withdraw a message the agent has not received yet (only while the daemon still holds it). */

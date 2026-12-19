@@ -34,6 +34,7 @@ export const codexAdapter: AgentAdapter = defineAdapter({
     models: codexModels(),
     // what every Codex model takes; a model that also offers `max` says so in model/list (models.ts)
     efforts: EFFORT_LEVELS.filter((l) => l !== "max"),
+    images: true,
   }),
 
   /** The models codex offers, with the efforts each supports (asked from its app-server). */

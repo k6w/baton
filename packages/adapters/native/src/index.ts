@@ -68,6 +68,7 @@ import { AUTH_HINT, CLAUDE_SUBSCRIPTION_NOTE, credentialToProvider, type Detecte
 import { needsApproval } from "./policy.ts"
 import { contextLimitFor, costUsd, type Price, priceFor, supportsVision } from "./pricing.ts"
 import { systemPrompt } from "./prompt.ts"
+import { nativeUserMessage } from "./prompt-images.ts"
 import { NO_PROVIDER_MESSAGE, type ResolvedModel, resolveModel } from "./providers.ts"
 import { DEFAULT_RETRY, isQuotaError, quotaMessage, type RetryPolicy, retryDelay, sleep, statusOf } from "./retry.ts"
 import { resolveSandbox, type Sandbox, type SandboxSettings, sandboxSettings } from "./sandbox.ts"
@@ -142,6 +143,8 @@ export const nativeAdapter: AgentAdapter = {
       permissions: true,
       mcp: true,
       models,
+      // a model without vision gets the images' paths instead (prompt-images.ts)
+      images: true,
     }
   },
   async start(cfg: SessionConfig, ctx: AdapterContext): Promise<AgentSession> {
@@ -622,7 +625,7 @@ class NativeSession implements AgentSession {
     this.currentTurnId = turnId
     this.emit({ type: "agent.status", data: { status: "busy" } })
     this.emit({ type: "turn.started", data: { turnId, prompt: input.text } })
-    this.messages.push(userMessage(input))
+    this.messages.push(userMessage(input, this.vision))
     let stopReason = "end_turn"
     try {
       let step = 0
@@ -669,7 +672,7 @@ class NativeSession implements AgentSession {
   private injectSteers() {
     while (this.steered.length) {
       const s = this.steered.shift() as PromptInput
-      this.messages.push(userMessage(s))
+      this.messages.push(userMessage(s, this.vision))
     }
   }
 
@@ -1157,9 +1160,8 @@ class StepFailed extends Error {
   }
 }
 
-function userMessage(input: PromptInput): ModelMessage {
-  const from = input.from && input.from !== "user" ? `[message from ${input.from}]\n` : ""
-  return { role: "user", content: from + input.text }
+function userMessage(input: PromptInput, vision = false): ModelMessage {
+  return nativeUserMessage(input, vision)
 }
 
 function toolResult(c: { toolCallId: string; toolName: string }, text: string, isError: boolean): ToolResultPart {

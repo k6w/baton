@@ -10,6 +10,7 @@
 import { resolve } from "node:path"
 import { addNote, FEATURES, type FeatureKey, isFeature, readNotes, setFeature } from "@batonsh/kernel"
 import { resolveEffort, runCapture, shellCommand } from "@batonsh/protocol"
+import { collectImages } from "./attachments.ts"
 import { askBtw, btwLimits, closeBtw, parseBtw } from "./btw.ts"
 import { CONTEXT_COMMANDS, runContextCommand } from "./context-cmd.ts"
 import { forgetRawConfig } from "./extra-config.ts"
@@ -167,8 +168,9 @@ export async function handleInput(
   if (!text) return { routedTo: [] }
   if (opts.plain) {
     const orch = await rt.ensureOrchestrator()
-    const attach = inlineFileMentions(text, rt.projectRoot, agentNames(rt))
-    return { routedTo: [orch.info.name], inputIds: [await rt.userInput(orch.info.agentId, text, { who: opts.who, mode, attach })] }
+    const img = collectImages(text, rt.projectRoot, agentNames(rt))
+    const attach = inlineFileMentions(img.text, rt.projectRoot, agentNames(rt))
+    return { routedTo: [orch.info.name], inputIds: [await rt.userInput(orch.info.agentId, img.text, { who: opts.who, mode, attach, images: img.images })] }
   }
 
   if (text.startsWith("/")) return await handleCommand(rt, text, opts)
@@ -222,7 +224,8 @@ export async function handleInput(
   if (mentions.length) {
     if (!rest.trim()) throw new Error("message is empty")
     const targets = new Map<string, { agentId: string; name: string }>()
-    const attach = inlineFileMentions(rest, rt.projectRoot, agentNames(rt))
+    const img = collectImages(rest, rt.projectRoot, agentNames(rt))
+    const attach = inlineFileMentions(img.text, rt.projectRoot, agentNames(rt))
     for (const mention of mentions) {
       const recipients = rt.resolveRecipients(mention === "all" ? "*" : mention)
       if (recipients.length === 0) throw new Error(`no agent matches @${mention}`)
@@ -230,13 +233,14 @@ export async function handleInput(
     }
     // each agent gets it as the user's own input: pending until it reads it (input.* events)
     const inputIds: string[] = []
-    for (const t of targets.values()) inputIds.push(await rt.userInput(t.agentId, rest, { who: opts.who, mode, attach }))
+    for (const t of targets.values()) inputIds.push(await rt.userInput(t.agentId, img.text, { who: opts.who, mode, attach, images: img.images }))
     return { routedTo: [...targets.values()].map((t) => t.name), inputIds }
   }
 
   const orch = await rt.ensureOrchestrator()
-  const attach = inlineFileMentions(text, rt.projectRoot, agentNames(rt))
-  const inputId = await rt.userInput(orch.info.agentId, text, { who: opts.who, mode, attach })
+  const img = collectImages(text, rt.projectRoot, agentNames(rt))
+  const attach = inlineFileMentions(img.text, rt.projectRoot, agentNames(rt))
+  const inputId = await rt.userInput(orch.info.agentId, img.text, { who: opts.who, mode, attach, images: img.images })
   return { routedTo: [orch.info.name], inputIds: [inputId] }
 }
 

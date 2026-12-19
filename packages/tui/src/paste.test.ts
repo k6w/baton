@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { imagePath, lineCount, MAX_IMAGE_BYTES, PasteStore, shouldCollapse } from "./paste.ts"
 
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13])
 const tmp = () => mkdtempSync(join(tmpdir(), "baton-paste-"))
 const many = (n: number) => Array.from({ length: n }, (_, i) => `line ${i}`).join("\n")
 
@@ -43,22 +44,23 @@ test("backspace target: the chip ending at the cursor", () => {
 test("images: pasted bytes and pasted paths are saved under .baton/attachments", () => {
   const root = tmp()
   const s = new PasteStore(root)
-  const a = s.addImageBytes(new Uint8Array([137, 80, 78, 71]), "image/png")!
-  expect(a.label).toBe("[Image #1]")
+  const a = s.addImageBytes(PNG, "image/png")!
+  expect(a.label).toBe("[image 1: pasted.png 12 B]")
   // absolute (forward slashes): it resolves from a worker's worktree too
-  expect(a.body).toBe(`${join(root, ".baton", "attachments").replace(/\\/g, "/")}/${a.body.split("/").pop()}`)
-  expect(a.body).toMatch(/\/\.baton\/attachments\/paste-\d+-1\.png$/)
+  expect(a.body.startsWith(`${join(root, ".baton", "attachments").replace(/\\/g, "/")}/`)).toBe(true)
+  expect(a.body).toMatch(/\/\.baton\/attachments\/[\w-]+\/pasted\.png$/)
   expect(existsSync(a.body)).toBe(true)
   // git never sees them, whatever .baton/.gitignore says
   expect(readFileSync(join(root, ".baton", "attachments", ".gitignore"), "utf8")).toBe("*\n")
   const src = join(tmp(), "shot.PNG")
-  writeFileSync(src, "png")
+  writeFileSync(src, PNG)
   expect(imagePath(`"${src}"`, root)).toBe(src)
   expect(imagePath("notes.txt", root)).toBeUndefined()
   expect(imagePath("missing.png", root)).toBeUndefined()
   const b = s.addImageFile(src)!
-  expect(b.body).toMatch(/\/\.baton\/attachments\/image-\d+-2\.png$/)
-  expect(s.expand(`look ${b.label}`)).toBe(`look [Image: ${b.body}]`)
+  expect(b.body).toMatch(/\/\.baton\/attachments\/[\w-]+\/shot\.PNG$/)
+  expect(b.label).toBe("[image 2: shot.PNG 12 B]")
+  expect(s.expand(`look ${b.label}`)).toBe(`look [image: ${b.body}]`)
   expect(s.images(`only ${a.label}`)).toEqual([a.body])
 })
 
@@ -76,11 +78,14 @@ test("images over the size cap are refused with a reason", () => {
   const root = tmp()
   const s = new PasteStore(root)
   expect(s.addImageBytes(new Uint8Array(MAX_IMAGE_BYTES + 1), "image/png")).toBeUndefined()
-  expect(s.lastError).toContain("limit is 10 MB")
+  expect(s.lastError).toContain("limit is 5 MB")
   const big = join(tmp(), "huge.png")
   writeFileSync(big, new Uint8Array(MAX_IMAGE_BYTES + 1))
   expect(s.addImageFile(big)).toBeUndefined()
   expect(s.lastError).toContain("MB")
-  expect(s.addImageBytes(new Uint8Array([1, 2, 3]), "image/png")).toBeDefined()
+  expect(s.addImageBytes(PNG, "image/png")).toBeDefined()
   expect(s.lastError).toBeUndefined()
+  // bytes that aren't an image are refused too
+  expect(s.addImageBytes(new Uint8Array([1, 2, 3]), "image/png")).toBeUndefined()
+  expect(s.lastError).toContain("not an image")
 })

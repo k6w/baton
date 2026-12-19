@@ -1,6 +1,7 @@
 export * from "./adapter.ts"
 export * from "./control.ts"
 export * from "./events.ts"
+export * from "./images.ts"
 export * from "./util/diff.ts"
 export * from "./util/ids.ts"
 export * from "./util/jobobject.ts"

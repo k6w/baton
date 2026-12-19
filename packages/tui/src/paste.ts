@@ -1,12 +1,15 @@
 /**
  * Big pastes collapse to a chip in the composer, `[Pasted text #1 · 214 lines]`, and expand
- * back to the full text on submit. Images (a pasted `image/*` payload, or a pasted path to an
- * image file) are saved under `.baton/attachments/` (git-ignored, at most MAX_IMAGE_BYTES) and
- * shown as `[Image #1]`; the agent gets the file's absolute path (a worker's worktree has no
- * .baton/attachments of its own). Backspace right after a chip removes the whole chip.
+ * back to the full text on submit. Images (a pasted `image/*` payload, the clipboard's image via
+ * ctrl+v — image-attach.ts — or a pasted/dragged path to an image file) are saved under
+ * `.baton/attachments/` (git-ignored, at most MAX_IMAGE_BYTES, real image bytes only) and shown as
+ * `[image 1: shot.png 240 KB]`; on submit the chip becomes `[image: /abs/path]`, which the daemon
+ * attaches as an image (daemon/src/attachments.ts) and shows as `[image: shot.png]`.
+ * Backspace right after a chip removes the whole chip.
  */
-import { copyFileSync, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs"
-import { extname, isAbsolute, join, resolve } from "node:path"
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { basename, extname, isAbsolute, join, resolve } from "node:path"
+import { sniffImage } from "@batonsh/protocol"
 
 export const DEFAULT_COLLAPSE_LINES = 10
 export const COLLAPSE_CHARS = 800
@@ -17,13 +20,23 @@ export interface Chip {
   /** text: the pasted text; image: the saved file's absolute path. */
   body: string
   label: string
+  /** image: its file name and size. */
+  name?: string
+  size?: number
 }
 
-const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"])
-const MIME_EXT: Record<string, string> = { "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp", "image/bmp": ".bmp" }
+const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"])
+const MIME_EXT: Record<string, string> = { "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp" }
 
-/** Pasted / copied images bigger than this are refused (they'd bloat the state dir and every agent's context). */
-export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
+/** Pasted / copied images bigger than this are refused (the daemon's cap too: daemon/src/attachments.ts). */
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+/** `240 KB`, `1.4 MB`. */
+export function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
 
 export function lineCount(text: string): number {
   return text.replace(/\n$/, "").split("\n").length
@@ -39,7 +52,15 @@ export function shouldCollapse(text: string, lines = DEFAULT_COLLAPSE_LINES): bo
 export function imagePath(text: string, cwd: string): string | undefined {
   let t = text.trim()
   if (!t || t.includes("\n")) return undefined
-  t = t.replace(/^["']|["']$/g, "").replace(/^file:\/\//, "")
+  // quoted, a file:// URL, or with shell escapes (`My\ Shot.png`) as terminals paste a dragged file
+  t = t.replace(/^["']|["']$/g, "")
+  if (t.startsWith("file://")) {
+    t = t.slice(7)
+    try {
+      t = decodeURI(t)
+    } catch {}
+  }
+  if (!existsSync(t) && /\\./.test(t) && process.platform !== "win32") t = t.replace(/\\(.)/g, "$1")
   if (!IMAGE_EXT.has(extname(t).toLowerCase())) return undefined
   const p = isAbsolute(t) ? t : join(cwd, t)
   try {
@@ -84,16 +105,29 @@ export class PasteStore {
     return true
   }
 
-  /** Save pasted image bytes; undefined when it can't be written or is too big (see lastError). */
-  addImageBytes(bytes: Uint8Array, mime: string): Chip | undefined {
+  private notImage(head: Uint8Array): boolean {
+    if (sniffImage(head)) return false
+    this.lastError = "not an image Baton can attach (PNG, JPEG, GIF or WebP)"
+    return true
+  }
+
+  /** A folder of its own per image, so the file keeps its name (`[image: shot.png]`). */
+  private slot(name: string): string {
+    const sub = join(this.attachmentsDir(), `${Date.now().toString(36)}-${this.next}`)
+    mkdirSync(sub, { recursive: true })
+    return join(sub, name.replace(/[\\/:*?"<>|\s]+/g, "-") || "image.png")
+  }
+
+  /** Save pasted image bytes; undefined when it can't be written, is too big or isn't an image (see lastError). */
+  addImageBytes(bytes: Uint8Array, mime: string, name?: string): Chip | undefined {
     this.lastError = undefined
-    if (this.tooBig(bytes.byteLength)) return undefined
+    if (this.tooBig(bytes.byteLength) || this.notImage(bytes)) return undefined
     try {
-      const n = this.next
-      const file = join(this.attachmentsDir(), `paste-${Date.now()}-${n}${MIME_EXT[mime] ?? ".png"}`)
+      const file = this.slot(name ?? `pasted${MIME_EXT[sniffImage(bytes) ?? mime] ?? ".png"}`)
       writeFileSync(file, bytes)
-      return this.image(file)
+      return this.image(file, bytes.byteLength)
     } catch {
+      this.lastError = "couldn't save the image under .baton/attachments"
       return undefined
     }
   }
@@ -102,21 +136,23 @@ export class PasteStore {
   addImageFile(path: string): Chip | undefined {
     this.lastError = undefined
     try {
-      if (this.tooBig(statSync(path).size)) return undefined
-      const n = this.next
+      const size = statSync(path).size
+      if (this.tooBig(size) || this.notImage(readFileSync(path).subarray(0, 16))) return undefined
       const dir = this.attachmentsDir()
-      const file = path.startsWith(dir) ? path : join(dir, `image-${Date.now()}-${n}${extname(path).toLowerCase()}`)
+      const file = path.startsWith(dir) ? path : this.slot(basename(path))
       if (file !== path) copyFileSync(path, file)
-      return this.image(file)
+      return this.image(file, size)
     } catch {
+      this.lastError = "couldn't copy the image under .baton/attachments"
       return undefined
     }
   }
 
-  private image(file: string): Chip {
+  private image(file: string, size: number): Chip {
     const n = this.next++
+    const name = basename(file)
     // absolute: a worker's worktree has no .baton/attachments, so a project-relative path wouldn't resolve there
-    const chip: Chip = { n, kind: "image", body: resolve(file).replace(/\\/g, "/"), label: `[Image #${n}]` }
+    const chip: Chip = { n, kind: "image", body: resolve(file).replace(/\\/g, "/"), label: `[image ${n}: ${name} ${formatSize(size)}]`, name, size }
     this.chips.push(chip)
     return chip
   }
@@ -127,7 +163,7 @@ export class PasteStore {
     if (!live.length) return text
     // one pass: a pasted text that contains another chip's label stays as pasted
     const re = new RegExp(live.map((c) => c.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g")
-    const byLabel = new Map(live.map((c) => [c.label, c.kind === "text" ? c.body : `[Image: ${c.body}]`]))
+    const byLabel = new Map(live.map((c) => [c.label, c.kind === "text" ? c.body : `[image: ${c.body}]`]))
     return text.replace(re, (m) => byLabel.get(m) ?? m)
   }
 

@@ -90,8 +90,20 @@ An agent that isn't signed in? `baton login claude` (or `codex`, `opencode`, …
 sign-in. Press <kbd>?</kbd> for every key, or type `/guide` for short lessons. The full walkthrough is
 in the [quickstart](docs/quickstart.md).
 
-Baton works on the nearest folder that has a `.baton/` folder or is a git repository, so running it
-in a subfolder or a repository nested under another one picks the right project.
+Baton works on the nearest folder with a `.git`, `.baton/config.toml` or `.baton/state.db`, so running it in a
+subfolder or a repository nested under another one picks the right project. Your home folder is never picked by walking up.
+
+## New in 0.6.0
+
+- **`/new`**, and `/model orchestrator` before the first prompt: a fresh chat without restarting Baton. [Terminal app](docs/tui.md#new-chat)
+- **Reasoning effort** per agent, profile, role and reviewer (`/effort`). [Configuration](docs/configuration.md#reasoning-effort)
+- **`/btw`** asks a side question without interrupting an agent. [Terminal app](docs/tui.md#side-questions)
+- **Plan mode**, **`/permissions`**, **`/rewind`**, **`/ps`** and **`/compact` / `/clear` / `/fork`** for one agent at a time. [Plan mode](docs/orchestration.md#plan-mode) · [Rewind](docs/workspaces.md#rewind)
+- **Your MCP servers** reach every agent. [MCP servers](docs/configuration.md#mcp-servers)
+- **`baton acp`**: drive the team from Zed's agent panel. [ACP server](docs/acp-server.md)
+- **Disk clean-up** with `baton clean` and `[storage]`, and **streamer mode** for shared screens. [Workspaces](docs/workspaces.md#undo-and-clean-up) · [Terminal app](docs/tui.md#output-styles-and-streamer-mode)
+
+Full list: [changelog](CHANGELOG.md).
 
 ## How a run works
 
@@ -151,13 +163,14 @@ The full tour: [how Baton works](docs/concepts.md) and [workspaces & reviews](do
 - **Web and phone:** `baton web --lan` prints a QR code that pairs your phone (one-time code, a key per
   device, sign out any time). Follow the run, approve, answer, steer and send tasks from a browser or
   phone; a phone may only run the slash commands you allow.
-- **Composer:** saved history with <kbd>ctrl</kbd>+<kbd>r</kbd> search, fuzzy `@file` mentions, your
-  `$EDITOR`, paste chips and images, vim keys, `!!command` for a quick shell command.
+- **Composer:** saved history with <kbd>ctrl</kbd>+<kbd>r</kbd> search, fuzzy `@file` mentions (their content goes
+  along), your `$EDITOR`, paste chips and images, vim keys, `$ command` (or `!!command`) for a quick shell command.
 - **Transcripts:** syntax-highlighted code and diffs, tool calls folded to one line, todo lists, a
   context gauge, and a verbose view (<kbd>ctrl</kbd>+<kbd>o</kbd>).
 - **Changes** (<kbd>ctrl</kbd>+<kbd>d</kbd>): every agent's diff, to merge or review by hand, down to
   accepting or rejecting single hunks.
 - **Costs** (<kbd>ctrl</kbd>+<kbd>e</kbd>): spend per agent, against your budget.
+- **Side questions** (`/btw`): ask an agent's context something while it keeps working; the answer stays with you.
 
 ### Quality
 
@@ -175,6 +188,8 @@ The full tour: [how Baton works](docs/concepts.md) and [workspaces & reviews](do
   must show screenshots that exist, and a summary that claims passing tests against a failed check is
   flagged.
 - **Team notes** (opt-in): facts agents learn go into `.baton/notes.md`, and new workers start with them.
+- **Hooks and custom commands:** run your own command on tool calls, and add `/name` commands from Markdown files.
+  Project ones wait for `baton trust`.
 - **Track record:** Baton learns which agent does what well in your project (`/scores`), and the lead
   uses it to pick.
 
@@ -205,14 +220,16 @@ Each feature has its own switch: `baton features notes on`, or `/settings` → T
 - **Budgets:** `budget.run_usd` and `budget.per_agent_usd` stop work at a limit; `max_agents` and
   `max_depth` cap how many agents spawn.
 - **Policy:** `[[policy.rules]]` allow, deny or ask per command, agent or tool. Commands from a new
-  repository need `baton trust` first.
+  repository need `baton trust` first. `/permissions` lists every rule and where it comes from.
+- **Plan mode:** an agent reads and plans, and changes nothing until you approve its plan (`/spawn … --plan`).
+- **Streamer mode** (`/streamer`) masks secrets, emails, IPs and paths on screen, for streams and recordings.
 - **Redaction:** secrets are masked in notifications and exports. `baton export --no-redact` keeps them
   when you need the raw run.
 - **Memory:** idle workers sleep after two minutes (session closed, worktree kept) and wake on the next
   message, and no new worker starts while free RAM is low (`[resources]`).
 - **History:** every run is saved. `baton --continue` (or History, <kbd>ctrl</kbd>+<kbd>r</kbd>) resumes
   it, with search, names and pins. `baton replay` plays it back, `baton export` writes Markdown or HTML,
-  and `baton gc` removes worktrees that ended runs left with nothing unmerged.
+  and `baton clean` shows and frees what Baton keeps on disk (unmerged work is kept on its branch).
 
 ### Beyond the terminal
 
@@ -226,8 +243,9 @@ Each feature has its own switch: `baton features notes on`, or `/settings` → T
 - **Scripts and CI:** `baton run "update the changelog" --approve all --json`.
 - **GitHub:** `baton issue 42` starts from an issue; `baton pr` (or `/pr`) opens a draft pull request
   from what the run merged.
+- **Editors:** `baton acp` adds the team to Zed (or any ACP editor) as an agent.
 - **Other tools:** `baton mcp` lets Claude Desktop, Cursor or any MCP client hand tasks to your team;
-  `baton a2a` serves it to other agents.
+  `baton a2a` serves it to other agents. Your own MCP servers reach every agent.
 
 ## GitHub Action
 

@@ -119,6 +119,28 @@ In 18 min: 2 merged · 1 failed (codex-2: acceptance ✗ `bun test`…) · $0.84
 
 The kernel's `digest(events, since)` is pure, so the TUI and the web view can show the same card.
 
+## Plan mode
+
+An agent in plan mode reads and plans, and changes nothing until you approve its plan. Use it when you want to see
+the approach before any edit happens.
+
+- Start a worker in plan mode with `/spawn <role or agent> --plan`, or let the lead pass `spawn_agent` `mode: "plan"`.
+- `defaults.mode = "plan"` makes every new worker start that way.
+- The plan waits in your inbox. Approve it, or send notes back. In the app, `/plan <agent> approve` and
+  `/plan <agent> changes <notes>` do the same, and `/plan <agent> on|off` switches the mode for a running agent.
+- Claude uses its own plan mode. Other agents are held read-only by Baton's policy. The card shows `PLAN` until you
+  approve, and the mode survives a resume.
+
+## Forks and revive
+
+- **`/fork <agent> [task…]`** starts a new agent from another agent's conversation and its current files. The original
+  keeps working. Claude Code, Codex and the Baton agent can be forked; the others say so. Use it to try a second
+  approach from the same point.
+- **`/revive <agent>`** brings an exited or sleeping worker of this run back with its session and worktree, including
+  work saved on its `baton wip:` branch. The lead comes back with `/resume` instead.
+
+See [the terminal app](tui.md#one-agent-at-a-time) for the other one-agent commands.
+
 ## Scheduled and chained runs
 
 ```

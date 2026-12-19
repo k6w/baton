@@ -51,6 +51,7 @@ const slug = (s: string) =>
     .replace(/<[^>]+>/g, "")
     .replace(/&[a-z]+;/g, "")
     .toLowerCase()
+    .replace(/['’]/g, "") // as GitHub does: "team's" → "teams", so one link works in both places
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "")
 

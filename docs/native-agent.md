@@ -205,7 +205,8 @@ the model when the model accepts images. Support comes from the models.dev catal
 Anthropic and OpenAI models; `vision = true / false` overrides it. Anthropic and OpenAI get the image inside the tool
 result. OpenAI-compatible providers get it as a user message right after the tool results, because their tool
 messages are text only. Images over 5 MB, and any image when the model has no vision, are replaced by a short text
-note. Prompts themselves (`PromptInput`) are text only.
+note. A prompt's pasted or attached images (`PromptInput.images`) go to a model with vision as image parts of the user
+message; any other model gets the saved file paths in the text, where its tools can open them.
 
 ## Skills
 
@@ -317,7 +318,7 @@ the system prompt. The clients are closed when the agent exits.
 ## Known gaps
 
 - No sub-agents of its own. Delegation goes through the bus (`spawn_agent`, `send_message`).
-- Prompts cannot carry images (`PromptInput` is text only). The model sees images only through `read_file`.
+- Images in a prompt reach only models with vision. Others see their file paths; `read_file` is how a model reads an image otherwise.
 - On Linux without `bwrap`, `firejail` or `landrun`, and on Windows, `run_command` is not sandboxed (except with
   `sandbox = "container"`). The sandbox restricts writes and, optionally, network access. It does not restrict reads.
 - Before the first reported usage (for example right after a resume or a compaction), the prompt size is estimated

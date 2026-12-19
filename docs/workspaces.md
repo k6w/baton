@@ -28,6 +28,8 @@ your project (working tree, your index untouched)
    - Baton spawns a reviewer from a **different vendor** (Codex reviews Claude's work, Claude reviews Codex's, …) inside the author's worktree, with the full diff in its prompt.
    - The reviewer answers with `submit_review(approve | changes_requested, notes)`.
    - "Changes requested" goes back to the author as a task; the verdict goes to the orchestrator.
+   - The reviewer's model and effort are `workspace.reviewer_model` and `workspace.reviewer_effort` (empty = the agent's
+     defaults), next to `workspace.reviewer`. See [configuration](configuration.md#reasoning-effort).
 4. **Merge.** `merge` (the orchestrator tool), `/merge <agent|all>` or `m` in the Changes overlay or diff view:
    1. Runs `workspace.verify` in the worktree, if set. If it fails, nothing lands.
    2. Commits the worker's changes on its own branch.
@@ -35,8 +37,10 @@ your project (working tree, your index untouched)
    4. Applies the result to your working tree. Your index and your branch are never touched: you review and commit the result yourself.
 5. **Conflicts.** If the merge conflicts, run `sync <agent>`. It brings the project's current state into the worker's
    worktree, with conflict markers, and asks the worker to resolve them. Then merge again.
-6. **Cleanup.** When an agent is removed, its worktree and branch are deleted. Exception: if it still has unmerged work,
-   it's kept and Baton tells you where it is (`workspace.cleanup = "merged"`).
+6. **Cleanup.** When an agent ends, its worktree folder is deleted (`workspace.cleanup = "merged"`, the default; `"always"`
+   too; `"never"` keeps folders). Unmerged work isn't lost: it is committed to the agent's branch as a `baton wip: …`
+   commit first, and resuming the run checks it out again. Branches with unmerged work stay. Once a worker's work is
+   merged, the worker is stopped on its own (`workspace.kill_merged = true`); `/undo` still works.
 
 ## House rules
 
@@ -288,15 +292,39 @@ its own progress from its worktree. Checkpoints keep "where I am" instead:
 
 `checkpoint_every_s = 0` turns the prompting and the automatic checkpoints off (the tool still works).
 
-## Undo and cleanup
+## Rewind
+
+`/rewind <agent>` restores an agent's files to how they were before one of its turns. Baton takes a snapshot of
+each agent's files before every turn (private git refs, skipped when nothing changed), in a git project.
+
+- `/rewind <agent>` lists its turns.
+- `/rewind <agent> <turn> [force]` restores the files to before that turn.
+- `/rewind <agent> undo` goes back to before the last rewind.
+
+Only files are rewound, not the conversation. The agent still remembers those turns, so tell it what you changed,
+or use `/clear <agent>` for a fresh context. The lead, and any agent in `isolation = "shared"`, first gets a list of
+every file to confirm, and files Baton didn't create are left alone. A prompt queued into a busy agent starts its
+turn with no snapshot.
+
+```toml
+[workspace]
+rewind = true        # false turns snapshots off
+rewind_keep = 50     # snapshots kept per agent
+```
+
+## Undo and clean-up
 
 `/undo` (or `u` in Changes) takes a merge back off the branch while it is still the tip. The undo record is
 kept in the event log and its commits are pinned under `refs/baton/undo/`, so undo still works after a restart
 or a resumed run. The last 20 merges are kept.
 
-Worktrees of ended runs are cleaned up when the daemon starts, and on demand with `baton gc` (`--dry-run` to
-see what would go). Only worktrees whose content equals their recorded base are removed: anything uncommitted
-or unmerged is kept and listed.
+Worktree folders are removed when their agent ends. Work that isn't merged is first committed to the agent's
+branch (`baton wip: …`), and resuming the run checks it out again. Cloned dependency folders are removed with them.
+`workspace.cleanup = "never"` keeps the folders.
+
+To see and free what Baton keeps on disk, run `baton clean` (`--dry-run` to only look, `--all` for every project,
+`--yes` to skip the question), or `/clean` in the app. The daemon sweeps on its own too. How long each kind is kept is in
+[`[storage]`](configuration.md#storage-and-clean-up). Anything with unmerged work is kept and listed.
 
 ## Opting out
 

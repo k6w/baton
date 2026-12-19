@@ -22,6 +22,7 @@ Options for `baton` and `baton demo`:
 | `-c`, `--continue` | Bring back the agents that were running when the last run ended. |
 | `--new` | Start a fresh conversation. Without it, plain `baton` (no task) continues the last run if its lead was still up when you left: the lead comes back with its own session, so typing "continue" continues. |
 | `--resume [run]` | The same for a given run (an id, or its end, from `baton history`); alone, it opens the list to pick from. |
+| `--web` · `--tui` | Open the web view as the interface (no terminal app), or the terminal app even when `ui.start = "web"` is set. See `baton web`. |
 | `-y`, `--yes` | Accept setup defaults without asking. |
 
 ## Running without the screen
@@ -84,8 +85,12 @@ In the app: `/features [name on|off]`, `/roles`, `/skills [add <source> · confi
 
 | Command | What it does |
 |---|---|
-| `baton web` | Follow, approve and send tasks from a browser. `--lan` lets your phone on the same Wi-Fi connect (it prints a QR code), `--https` adds encryption with a certificate Baton makes for you, `--tailscale` publishes it on your tailnet, `--rotate` makes a new legacy access link, `--devices` lists paired devices, `--revoke <id\|legacy\|all>` signs one out, `--stop` turns it off ([pairing](remote.md#pairing-and-devices)). |
+| `baton web` | Baton in your browser, with no terminal app: it opens the page and stops the team on ctrl+c. `--no-open` skips the browser, `--lan` lets your phone on the same Wi-Fi connect (it prints a QR code), `--https` adds encryption with a certificate Baton makes for you, `--tailscale` publishes it on your tailnet, `--rotate` makes a new legacy access link. If a terminal app is already open on the team, it prints the link instead and leaves the team running. `baton --web` is the same. |
+| `baton web --share` | A read-only link to watch the run: `--expires 2h`, `--name "Sam"`, `--max-viewers 5`, and `--lan`, `--https` or `--tailscale` to reach it from another device. |
+| `baton web --devices` · `--revoke <id\|legacy\|all>` · `--stop` | Lists paired devices, signs one out (or everyone), or turns the running web view off ([pairing](remote.md#pairing-and-devices)). |
 | `baton mcp` | Run Baton as an MCP server, so Claude Desktop, Cursor or any MCP client can hand tasks to your team ([remote](remote.md)). It only sets Baton up automatically inside a git repository; elsewhere pass `--root <project>`, or `--init` to set the folder up anyway. |
+| `baton mcp add <name> [--project] [--env K=V] [--header 'K: V'] <command…\|url>` · `list` · `remove <name>` · `enable` / `disable <name>` · `auth <name>` | Your own MCP servers, handed to every agent ([configuration](configuration.md#mcp-servers)). `list` shows status without tokens; add `--no-probe` to skip starting them. |
+| `baton acp` | Baton as an [ACP](https://agentclientprotocol.com) agent on stdio: add it to Zed (or another ACP editor) and drive the team from its agent panel ([ACP server](acp-server.md)). `--root <dir>`, `--init`. |
 | `baton a2a` | Serve your team as an A2A agent. `--port`, `--host`, `--public-url`, `--rotate`, `--stop` ([A2A](a2a.md)). |
 | `baton issue <number\|url>` | Start with a GitHub issue as the task. |
 | `baton pr [-y] [--title …]` | Open a draft pull request from what this run merged. Without `-y`, it shows the plan first ([integrations](integrations.md)). |
@@ -98,7 +103,7 @@ In the app: `/features [name on|off]`, `/roles`, `/skills [add <source> · confi
 | `baton ps [--json] [--root dir]` | Is Baton running in this project? Which agents? `--json` adds what needs a decision (approvals, questions, plans), for editor integrations like the Zed extension. |
 | `baton stop` | Stop Baton and every agent in this project. |
 | `baton move [dir] [--merge\|--stop]` | Move the running session to another folder (it started in the wrong one — see [troubleshooting](troubleshooting.md#daemon)). Workers are merged (`--merge`) or stopped (`--stop`) first; without either it asks. The lead, its queued messages and the plan go along. Without `dir` it moves to the repo Baton suggests. |
-| `baton gc [--dry-run]` | Remove the worktrees (and base pins) of ended runs that hold nothing unmerged. Anything with uncommitted or unmerged work, or that can't be checked, is kept and listed. `--dry-run` only reports. The daemon does the same sweep when it starts. |
+| `baton clean [--dry-run] [--all] [--yes]` | Show what Baton keeps on disk for this project, per kind (worktrees, history, artifacts), ask, and remove what can go. `--all` covers every project and the state folder's leftovers; `--dry-run` only shows; `--yes` skips the question. Unmerged work is committed to its branch first (`baton wip: …`). `baton gc` is the same command. The daemon sweeps on its own too ([storage](configuration.md#storage-and-clean-up)). |
 | `baton trust [--revoke]` | Allow (or take back) commands and safety changes that come from this project's `.baton/config.toml`. A cloned repo can't run anything until you do. |
 | `baton config path` | Where the config files are. |
 | `baton config get [key]` | The effective value of a setting (all of them without a key). |
@@ -152,6 +157,19 @@ Type `/` in the message box for the full list, with completion. A few that have 
 | `/theme export [name]` | Write the current theme, every colour spelled out, to `.baton/themes/` to edit. |
 | `/web` | The phone and web link with its QR code, and your paired devices. |
 | `/move [folder] [--merge\|--stop]` · `/move ignore` | Move this session to another folder, like `baton move`; the screen reconnects there by itself. `/move ignore` stops the wrong-project banner for this folder. |
+| `/new [force]` | End this chat and start an empty one; the old run stays in `/history` ([the terminal app](tui.md#new-chat)). |
+| `/effort <agent\|orchestrator> <level>` · `/model orchestrator <model>` | Reasoning effort and model for one agent (the lead can be set before its first prompt). |
+| `/compact <agent> [instructions]` · `/clear <agent>` | Free an agent's context, or start it fresh with the same agent, worktree and task. |
+| `/fork <agent> [task…]` · `/revive <agent>` | Branch a new agent from another's conversation and files, or bring an exited or sleeping one back. |
+| `/btw [@agent] <question>` | A side question to the lead's (or an agent's) context, answered in a panel without the agent seeing it. |
+| `/ps [agent]` (`/processes`) | What each agent has running: pid, command, memory, CPU, age and port. |
+| `/permissions …` · `/plan <agent> on\|off\|approve\|changes <notes>` | Approval rules with where each comes from; plan mode for one agent ([permissions and plan mode](tui.md#permissions-and-plan-mode)). |
+| `/rewind <agent> [turn\|undo] [force]` | List an agent's turns, or restore its files to before one ([workspaces](workspaces.md#rewind)). |
+| `/mcp [add \| remove \| enable \| disable \| check]` · `/hooks` · `/commands` · `/memory` | Your MCP servers, the hooks that run, your custom commands, and the instruction files agents read. |
+| `/style <name> [agent\|all]` · `/style off` · `/style list` | Output style: how the agents answer ([output styles](tui.md#output-styles-and-streamer-mode)). |
+| `/streamer [on\|off]` | Mask secrets and personal details on screen, for a shared screen. |
+| `/clean [dry]` · `/costs` | What Baton keeps on disk (the same as `baton clean`), and spend with each vendor's rate limits. |
+| `/login [agent]` | Sign in to an agent with its own login; the app steps aside for it. |
 
 In the message box, `!!command` runs a shell command in the project root and shows its output in the
 orchestrator pane, and `#text` adds a team note. Every key is in [keybindings](keybindings.md).

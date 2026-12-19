@@ -98,6 +98,10 @@ All adapters emit the same events:
 - token usage and cost where the agent reports it
 - permission requests
 
+Your own MCP servers (`[mcp.servers.*]`) reach every agent that can take them: Claude Code (stdio, http, SSE), Codex
+(stdio and http), opencode, the Baton agent, ACP agents, amp and qwen. An agent that can't is told so ("MCP servers
+not supported by <agent>"). Pi has no MCP support. See [MCP servers](configuration.md#mcp-servers).
+
 Codex sometimes edits files with shell commands (`sed -i`) instead of patches. The Codex adapter snapshots the
 workspace with a private git index after such commands, so those edits still show up as diffs.
 

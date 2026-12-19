@@ -105,8 +105,13 @@ Run it inside a Baton checkout, pass `--source <dir>`, or set `update.source` in
 Building needs `bun` on PATH.
 
 **Baton is running in the wrong folder**
-Baton works on the project it was started in: the nearest folder with `.git` or `.baton/config.toml`,
-walking up from where you are. Started in your home folder, or in a folder that holds several repos,
+Baton works on the project it was started in: the nearest folder with a `.git` (folder or file),
+`.baton/config.toml` or `.baton/state.db`, walking up from where you are. Your home folder and the filesystem
+root are never picked when walking up (starting in home still works).
+
+With no such folder, the folder you are in is the project.
+
+Started in your home folder, or in a folder that holds several repos,
 it can't give workers worktrees of the repo you meant. Baton notices when the project is your home
 folder, a folder that isn't a git repo while the one you launched in (or its only sub-folder repo) is,
 or a folder with several repos, and the lead pane says
@@ -126,8 +131,8 @@ A stray `~/.baton/config.toml` used to make the home folder the project even ins
 **Where is everything stored?**
 - `.baton/config.toml`: project settings (commit it).
 - `.baton/state.db`: the event log of every run, used by history, replay and export (ignored by git).
-- Worktrees: `~/.local/state/baton/worktrees/`. `baton gc` removes the ones ended runs left behind
-  with nothing unmerged in them.
+- Worktrees: `~/.local/state/baton/worktrees/`. `baton clean` shows what Baton keeps per project and removes what can go
+  (unmerged work is committed to its branch first).
 - `.baton/reports/`: long reports workers handed back; `.baton/attachments/`: images you pasted.
 - Global settings: `~/.config/baton/config.toml`.
 
@@ -176,6 +181,10 @@ unless you configure an OTLP endpoint, and nothing is sent to the Baton project.
 **How much does it cost?**
 Baton is free (MIT). Agents cost what they cost you anyway. `ctrl+e` shows spend per agent,
 and `budget.run_usd` / `budget.per_agent_usd` stop work at a limit.
+
+**Does closing Baton stop my agents?**
+Yes. Closing it (ctrl+c twice, `/quit`, or closing the window) stops the team and every agent it started. `/detach`
+leaves them working until you reattach, and `daemon.background = true` does that on every close.
 
 **Can I use it in CI?**
 Yes: `baton run "<task>" --approve all --json` streams events as JSON lines and exits non-zero

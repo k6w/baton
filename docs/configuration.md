@@ -44,6 +44,97 @@ start-up sandbox until restarted while Baton's policy auto-decides what they ask
 inbox are re-decided under the new level. The current level shows in the status bar and on the lead's pane (red in
 YOLO).
 
+## Permission rules
+
+`[[policy.rules]]` decide what an agent may do without asking: `allow`, `deny` or `ask`, matched against the
+request's kind and title. Rules from every config file add up: yours (global) first, then the project's
+`config.toml`, then `config.local.toml`. A `deny` from a config file beats any "always allow" from the session.
+
+Approvals create rules too. `A` in the inbox allows like it for this session, `p` saves the rule to the project's
+config. `/permissions` lists every rule with where it comes from, adds and removes them, and edits the files in place
+(comments kept). See [the terminal app](tui.md#permissions-and-plan-mode).
+
+## Reasoning effort
+
+`effort` sets how hard an agent thinks, for the agents that have that setting. The levels are `low`, `medium`,
+`high`, `xhigh` and `max`, and each agent accepts the ones it supports (Claude Code all five, Codex `low` to `xhigh`,
+and `max` on models that list it). Other agents have no effort setting and say so.
+
+```toml
+[orchestrator]
+effort = "high"            # the lead
+
+[defaults]
+effort = "medium"          # workers on the default worker agent
+
+[workspace]
+reviewer_effort = "high"   # reviews by the reviewer agent
+
+[agents.reviewer]
+adapter = "claude"
+effort = "max"             # a profile: /spawn reviewer
+
+[roles.security]
+effort = "high"            # a role (or `effort:` in its .md file)
+```
+
+The lead can also pass `effort` to `spawn_agent` for one task. `/effort` changes a running agent, and the card shows
+the level. See [the terminal app](tui.md#one-agent-at-a-time).
+
+## Output styles
+
+A style is an instruction the agent gets with every turn. Three are built in (`concise`, `explanatory`,
+`review-only`). Add your own:
+
+```toml
+[styles.terse-sql]
+description = "SQL only, no prose"
+instructions = "Answer with SQL and one line of explanation. Never restate the question."
+
+[defaults]
+style = "concise"          # workers start with this style (/style changes it live)
+
+[orchestrator]
+style = "explanatory"      # the lead's style
+```
+
+## MCP servers
+
+Your own MCP servers reach every agent next to Baton's bus. Add them under `[mcp.servers.<name>]`, with a
+`command` (stdio) or a `url` (http or sse):
+
+```toml
+[mcp.servers.github]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-github"]
+env = { GITHUB_TOKEN = "env:GH_TOKEN" }
+agents = ["claude-*", "orchestrator"]   # optional: only these agents (names, adapters, roles, `*` globs)
+
+[mcp.servers.docs]
+url = "https://example.com/mcp"
+headers = { Authorization = "env:DOCS_TOKEN" }
+enabled = true
+
+[mcp]
+import = true              # also pick up .mcp.json and ~/.claude.json (default: true)
+```
+
+- **Imports.** Servers in the project's `.mcp.json` and in `~/.claude.json` are used automatically. An entry with only
+  `enabled = false` switches an imported one off.
+- **Trust.** A repository's servers wait for `baton trust`, which lists every command a server would run. A repository
+  can't use `cmd:` or `keychain:` references for them.
+- **Secrets.** `env:VAR`, `keychain:<service>`, `cmd:<command>` and `${VAR}` are resolved when a session starts.
+  Tokens never appear on an agent's command line, in `/mcp`, in `baton mcp list` or in `baton trust`.
+- **Agents.** stdio, http and SSE servers work with Claude Code, opencode, the Baton agent, ACP agents, amp and qwen;
+  Codex takes stdio and http. An agent that can't take a server says "MCP servers not supported by <agent>" rather than
+  dropping it. Add, list and remove them with `/mcp` or [`baton mcp`](cli.md#your-agents).
+
+## Storage and clean-up
+
+Baton keeps history, run files and worktrees on disk. `[storage]` sets how long each kind is kept. The daemon removes
+what is out of date every `sweep_every_min` minutes and at start and shutdown, and `baton clean` (or `/clean`) shows what
+Baton keeps per project and removes it. Worktrees are covered in [workspaces](workspaces.md#undo-and-clean-up).
+
 ## Trusting a project
 
 Cloning a repository must never be enough to run its commands. Project config (`.baton/config.toml` and
@@ -61,6 +152,8 @@ Those are held back until you run `baton trust` in the project:
 | `github.api_url`, `github.token` | a repo-chosen endpoint would receive your GitHub token |
 | `providers.<name>.base_url` / `api_key` / `headers` | `cmd:` secrets run commands; a repo endpoint could receive your key |
 | `approval = "auto"` / `"yolo"`, `policy.preset = "yolo"`, `policy.autonomy = "auto"` / `"yolo"`, `[[policy.rules]]` with `action = "allow"` | widen permissions |
+| `[[hooks]]` (commands run on tool calls and events) | runs commands |
+| `[mcp.servers.<name>]` `command`, `args`, `env`, `url`, `headers` | starts a program or sends requests to a URL. Your own config may use `cmd:` and `keychain:` references in a server's `env` and `headers`; a project's may not |
 
 `baton trust` lists exactly what it would allow and asks first (`-y` to skip the question). Trust is pinned to the
 values: when one of them changes (or a plugin file is edited), that entry is held back again. `baton doctor`
@@ -120,10 +213,15 @@ mode = "orchestrator"             # playbook: .baton/playbooks/<mode>.md overrid
 instructions = "Prefer Codex for reviews."   # appended to the playbook
 plan_approval = false             # true: the orchestrator's plan_tasks waits for /plan approve|reject
 spec_first = false                # true: the lead proposes SPEC.md + failing acceptance tests (propose_spec) before any code
+# effort = "high"                 # reasoning effort (low | medium | high | xhigh | max), agents that support it
+# style = "concise"               # output style for the lead (see Output styles)
 
 [defaults]
 worker = "codex"                  # default adapter for /spawn suggestions
 # model = "gpt-5"                 # model for workers on that agent (/settings → Worker model lists what it offers)
+# effort = "medium"               # reasoning effort for workers on that agent
+mode = "normal"                   # plan: new workers start read-only until you approve their plan
+# style = "concise"               # output style for workers
 approval = "ask"                  # approval mode for workers without a profile
 
 [agents.reviewer]                 # a *profile*: /spawn reviewer, or spawn_agent(adapter: "reviewer")
@@ -200,6 +298,12 @@ action = "allow"                  # allow | deny | ask
 
 [workspace]
 isolation = "worktree"            # worktree: each worker gets its own git worktree · shared: everyone edits the project
+reviewer_model = ""               # model for reviews by the reviewer agent (empty = its default)
+reviewer_effort = ""              # reasoning effort for reviews (see Reasoning effort)
+cleanup = "merged"                # merged (delete folders; unmerged work is committed to its branch) | always | never
+kill_merged = true                # stop a worker once its work is merged (/undo still works)
+rewind = true                     # snapshot each agent's files before every turn, for /rewind
+rewind_keep = 50                  # snapshots kept per agent
 # dir = "~/worktrees"             # default ~/.local/state/baton/worktrees/<project> (outside the repo, so test runners never see it)
 link = ["node_modules", ".venv", "vendor"]   # symlinked into each worktree when present
 copy = [".env", ".env.local"]     # copied into each worktree when present
@@ -207,7 +311,6 @@ setup = "bun install"             # run once in each new worktree (optional)
 verify = "bun test"               # must pass in the worktree before a merge lands (optional)
 review = "suggested"              # off | suggested | required (merge refuses without an approving review)
 reviewer = "codex"                # adapter for reviews (default: a different vendor than the author)
-cleanup = "merged"                # merged (keep worktrees with unmerged work) | always | never
 conflict_check = true             # predict conflicts between workers while they edit
 ports = 2                         # BATON_PORT_0..1 and PORT per worktree (blocks of 10 from port_base)
 port_base = 4100
@@ -235,6 +338,18 @@ warm_per_gib = 8                  # at most one warm idle worker per 8 GiB of RA
 warm_min = 2                      # …but always allow this many
 min_free_gib = 1.5                # refuse new workers while free RAM is below this (0 = off)
 leftovers = "ask"                 # programs an agent leaves running once it stops: ask (one inbox item) · end · keep
+max_checks = 1                    # acceptance, house-rule and merge checks that run at once (the rest queue)
+
+[storage]                         # how long Baton keeps what it writes to disk (baton clean)
+run_days = 30                     # past runs' history (0 = forever); runs with unmerged branches keep theirs
+artifact_days = 14                # reports, screenshots, attachments, exports (0 = forever)
+artifact_max_mb = 500             # size cap for those, per project; the oldest go first (0 = no cap)
+stray_days = 7                    # worktree folders git no longer lists are deleted after this
+sweep_every_min = 60              # how often the daemon sweeps (0 = only at start and shutdown)
+
+[mcp]                             # your MCP servers for every agent (see MCP servers)
+import = true                     # also use .mcp.json and ~/.claude.json
+# [mcp.servers.<name>]            # command = "…" (stdio) or url = "…" (http / sse) · enabled · agents
 
 [resources.leftover_rules]        # per program, without asking ("remember for …" in the inbox adds these)
 # blender = "keep"
@@ -315,6 +430,8 @@ layout_preset = "default"         # startup layout preset: default | review | wa
 hints = "auto"                    # key-hint bar: auto (a hint retires after you've used its key 3 times) | always | never
 remember = "global"               # where runtime tweaks (ctrl+t, ctrl+l, …) are saved: global | project (.baton/ui.json)
 leader = ""                       # leader key for chords, e.g. "ctrl+x" → [keys] "costs.open" = "<leader> c"
+start = "tui"                     # tui | web: plain `baton` opens the terminal app or the web view (--tui / --web override)
+streamer = false                  # mask secrets, emails, IPs and paths on screen (/streamer)
 verbose = false                   # verbose transcripts: thoughts, longer tool output (ctrl+o)
 syntax = true                     # syntax highlighting in code blocks and diffs
 vim = false                       # vim normal / insert modes in the message box (/vim)
@@ -360,6 +477,7 @@ name_pattern = "claude-{n}"       # how new agents of this adapter are named
 
 [daemon]
 persist = true
+background = false                # true: closing Baton leaves the team working (/detach does it once)
 mcp_port = 0                      # 0 = random free port on 127.0.0.1
 ```
 

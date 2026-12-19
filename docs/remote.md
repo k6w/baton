@@ -3,9 +3,13 @@
 ## The web view
 
 ```
-baton web          # this machine only
+baton web          # Baton in your browser, this machine only; ctrl+c stops the team
 baton web --lan    # reachable from your phone on the same network — scan the QR code
 ```
+
+`baton web` runs Baton with the web view as its interface and no terminal app: it opens the page, and ctrl+c stops
+everything it started. If a terminal app is already open on the team, it prints the link and leaves the team running.
+`ui.start = "web"` makes plain `baton` start this way.
 
 Or `/web` inside the TUI (press `l` there to allow your network, `c` to copy the link). Scan the QR code with
 your phone to pair it (see [Pairing and devices](#pairing-and-devices)). You get one page that works on a phone
@@ -85,8 +89,9 @@ Slash commands typed there are limited to `[remote] commands`. The default list:
 
 ```toml
 [remote]
-commands = ["agents", "approve", "deny", "plan", "interrupt", "kill", "merge", "diff", "review", "sync",
-            "undo", "label", "rename", "roles", "skills", "spawn", "autonomy"]
+commands = ["agents", "approve", "deny", "plan", "spec", "interrupt", "kill", "merge", "diff", "review", "sync",
+            "undo", "label", "rename", "roles", "skills", "spawn", "autonomy", "btw"]
+# add "shell" to allow `$ command` from the phone, "yolo" to allow /yolo
 ```
 
 - `/spawn` from a phone starts your own roles and `[agents.x]` profiles only, not a raw adapter

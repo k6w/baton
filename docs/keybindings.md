@@ -48,7 +48,7 @@ The `?` overlay lists your current bindings and flags any conflicts.
 |---|---|---|
 | `app.palette` | `ctrl+p`, `ctrl+k` | global |
 | `app.help` | `?`, `f1` | grid |
-| `app.quit` (stops all agents; `/quit` leaves them running) | `ctrl+c` ×2 | global |
+| `app.quit` (stops the team and every agent; `/quit` and closing the window do the same; `/detach` leaves them running) | `ctrl+c` ×2 | global |
 | `app.shutdown` (stop daemon + agents) | `ctrl+q` | global |
 | `inbox.open` (everything that needs you) / `approvals.allow` | `ctrl+a` / `ctrl+y` | global |
 | `attention.next` (jump to the next ⚑) | `ctrl+n` | global |
@@ -98,8 +98,14 @@ The `?` overlay lists your current bindings and flags any conflicts.
 | `result.open` (a worker's full result: the focused one's, else the newest) | `alt+o` (`/result [agent]`) | global |
 | `pane.takeover` (take the wheel of the focused worker) | `shift+t` (`/takeover <agent>`) | grid |
 | `digest.open` (while you were away, last 30 min) | (unbound; `/away [minutes]`) | global |
+| `btw.open` (reopen the last `/btw` side answer) | `alt+b` | global |
+| `ps.open` (processes: what each agent runs, end one) | (unbound; `/ps [agent]`, `/processes`) | global |
+| `zoom.processes` (this agent's processes) | `p` | zoom |
+| `toggle.streamer` (mask secrets and personal details on screen) | (unbound; `/streamer [on\|off]`) | global |
+| `input.pasteImage` (paste the clipboard's image as an `[image]` chip) | `ctrl+v` | input |
 
-In the approvals inbox: `a` allow once · `A` always allow · `d` deny · `D` always deny · `s` stop that agent's turn (and deny).
+In the approvals inbox: `a` allow once · `A` always allow (this session) · `p` always allow (saved to the project) · `d` deny · `r` deny and say why · `D` always deny · `s` stop that agent's turn (and deny).
+In `/ps`: ↑/↓ move, `k` end the selected process (asks first), `r` refresh, Esc close.
 In Changes: Enter/`v` diff · `m` merge · `u` undo merge · `s` sync · `r` review.
 In the inbox: `a`/`A`/`d`/`D` answer approvals, Enter jumps to anything else. In a peek: `a`/`d` answer, `r` reply, `z` zoom, `v` diff, `x` stop. In the diff view: `j`/`k` move, `shift+↑`/`shift+↓` (or `J`/`K`) select a range, `[`/`]` previous/next hunk, `a` accept the hunk, `x` reject it (reverted in the worker's worktree; the worker is told), `c` comment on the line or range, `C` send the pending comments (with an optional overall note) to the worker as one steering message, `r` resolve the comments on a line, `m` merge, Esc clears a selection, then goes back.
 In the task plan: `a` approve / `x` reject a proposed plan.

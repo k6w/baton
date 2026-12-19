@@ -4,6 +4,9 @@ Baton separates **colors** (the theme) from **shapes** (the style). Any style wo
 
 ## Styles
 
+These are looks. (Output styles, which change how the agents answer, such as `/style concise`, are covered in
+[the terminal app](tui.md#output-styles-and-streamer-mode).)
+
 `/style` (or settings → Looks → Style) opens a gallery: moving through it previews each style on the whole app and
 in a miniature, Enter keeps it, Escape puts back exactly what you had.
 

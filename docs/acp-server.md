@@ -54,7 +54,8 @@ Closing Baton stops everything. When the editor closes the connection (stdin end
 
 ## Not supported (yet)
 
-- Images and audio in prompts. Embedded files and file links are passed to the lead as text and `@path`.
+- Audio in prompts. Images in a prompt are passed on as image attachments (the lead, and any agent that takes images,
+  gets the picture; others get the saved file's path). Embedded files and file links are passed to the lead as text and `@path`.
 - MCP servers sent with `session/new`: agents use the project's own MCP configuration.
 - Editor-side file system and terminals: Baton's agents work in their own worktrees and run their own commands.
   Command output reaches the editor as text.

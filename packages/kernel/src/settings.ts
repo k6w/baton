@@ -595,6 +595,13 @@ export const SETTINGS: SettingDef[] = [
     type: e("merged", "always", "never"),
   },
   {
+    key: "workspace.kill_merged",
+    section: "Workspaces",
+    label: "Stop merged workers",
+    help: "A worker is stopped (and leaves the swarm) once its work is merged; off keeps it running.",
+    type: { kind: "bool" },
+  },
+  {
     key: "workspace.conflict_check",
     section: "Workspaces",
     label: "Predict conflicts",

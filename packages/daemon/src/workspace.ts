@@ -16,6 +16,7 @@ import type { BatonConfig } from "@batonsh/kernel"
 import { stateDir } from "@batonsh/kernel"
 import { hunkPatch, runCapture, shellCommand, splitPatch } from "@batonsh/protocol"
 import {
+  addedPaths,
   applyPatch,
   branchExists,
   checkoutPaths,
@@ -315,6 +316,21 @@ export class WorkspaceManager {
     return ws
   }
 
+  /** Which of the agent's changed files don't exist in its base (new files). */
+  async addedFiles(agentId: string): Promise<Set<string>> {
+    const ws = this.byAgent.get(agentId)
+    if (ws?.mode !== "worktree" || !ws.base || !ws.tree) return new Set()
+    return addedPaths(ws.path, ws.base, ws.tree).catch(() => new Set<string>())
+  }
+
+  /** Directory of the nearest package.json at or above `dir` (relative to the project, never the project itself); "" when none. */
+  packageRootOf(agentId: string, dir: string): string {
+    const ws = this.byAgent.get(agentId)
+    if (!ws) return ""
+    for (let d = dir; d && d !== "."; d = dirname(d)) if (existsSync(join(ws.path, d, "package.json"))) return d
+    return ""
+  }
+
   /** Conflicts between this agent's changes and every other worktree's (predicted with merge-tree). */
   async conflictsFor(agentId: string): Promise<{ with: string; files: string[] }[]> {
     const me = this.byAgent.get(agentId)
@@ -559,7 +575,7 @@ export class WorkspaceManager {
    * Undo the most recent merge (optionally: the most recent of one agent). Three-way, so edits
    * made after the merge are kept. The agent's changes become unmerged again in its worktree.
    */
-  undoMerge(agentId?: string): Promise<{ ok: boolean; agentName?: string; files: string[]; detail?: string; after?: string }> {
+  undoMerge(agentId?: string): Promise<{ ok: boolean; agentId?: string; agentName?: string; files: string[]; detail?: string; after?: string }> {
     const run = async () => {
       const idx = agentId ? this.history.map((h) => h.agentId).lastIndexOf(agentId) : this.history.length - 1
       const h = this.history[idx]
@@ -591,7 +607,15 @@ export class WorkspaceManager {
         ws.merged = false
         await this.pin(ws)
       }
-      return { ok: true, agentName: h.agentName, files: h.files.map((f) => f.path), after: h.after }
+      return {
+        ok: true,
+        agentId: h.agentId,
+        agentName: h.agentName,
+        files: h.files.map((f) => f.path),
+        after: h.after,
+        // the worker was stopped (and its worktree cleaned up) after the merge: the project is back, there is no worktree to hand the change back to
+        ...(ws ? {} : { detail: `${h.agentName} is no longer running, so its changes are gone from the project and not kept in a worktree` }),
+      }
     }
     const p = this.queue.then(run, run)
     this.queue = p.catch(() => {})

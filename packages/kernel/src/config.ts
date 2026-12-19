@@ -471,6 +471,8 @@ export const BatonConfig = z.object({
       reviewer_model: z.string().optional(),
       /** What happens to a worktree when its agent is removed. */
       cleanup: z.enum(["merged", "always", "never"]).default("merged"),
+      /** Stop a worker once its work is merged (it leaves the swarm and its worktree is cleaned up per `cleanup`); false keeps merged workers. */
+      kill_merged: z.boolean().default(true),
       /** Ports reserved per worktree: BATON_PORT_0..N-1 (and PORT = the first) so dev servers don't collide. */
       ports: z.number().int().min(0).max(20).default(2),
       /** First port handed out; each worker gets a block of 10. */
@@ -504,6 +506,7 @@ export const BatonConfig = z.object({
       copy: [".env", ".env.local", ".env.development.local"],
       review: "suggested",
       cleanup: "merged",
+      kill_merged: true,
       ports: 2,
       port_base: 4100,
       conflict_check: true,

@@ -127,12 +127,13 @@ describe("conflict prevention", () => {
     await d.runtime.kill(b.id)
   })
 
-  test("adjacent lines (a merge conflict, but no shared line): predicted only, not paused", async () => {
+  test("adjacent lines (a merge conflict, but no shared line): predicted in state only — not paused, the lead isn't alarmed", async () => {
     const a = await busyWorker("j1")
     const b = await busyWorker("j2")
     await collide("three.ts", a, b, { 4: "export const v4 = 'j1'" }, { 5: "export const v5 = 'j2'" })
     await until(() => (d.runtime.state.workspaces.get(b.id)?.conflicts.length ?? 0) > 0)
-    await until(() => toLead("j2 and j1 both changed three.ts") || toLead("j1 and j2 both changed three.ts"))
+    await Bun.sleep(200)
+    expect(toLead("j2 and j1 both changed three.ts") || toLead("j1 and j2 both changed three.ts")).toBe(false)
     expect(waitingOn(b.id)).toBeUndefined()
     expect(steersTo(b.id)).toHaveLength(0)
     await d.runtime.kill(a.id)

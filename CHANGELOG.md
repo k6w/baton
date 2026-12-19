@@ -5,6 +5,9 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+- A worker is stopped once its work is merged (`workspace.kill_merged`, on by default); `/undo` still works.
+- Fewer false alarms: scope warnings skip tests/benches of claimed files, new files beside a claim, lockfiles and files the brief names, and arrive once per turn; "Conflict ahead" is said once per pair.
+
 ## 0.5.3 — 2026-11-29
 
 ## 0.5.2 — 2026-11-29

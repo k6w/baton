@@ -285,6 +285,15 @@ export async function diffStat(cwd: string, from: string, to: string): Promise<F
   return out
 }
 
+/** Paths that exist in `to` but not in `from` (relative to `cwd`, like diffStat). */
+export async function addedPaths(cwd: string, from: string, to: string): Promise<Set<string>> {
+  const r = await git(cwd, ["diff-tree", "-r", "-z", "--name-status", "--no-renames", "--diff-filter=A", "--relative", from, to], { env: NO_INDEX })
+  const parts = r.stdout.split("\0").filter(Boolean)
+  const out = new Set<string>()
+  for (let i = 0; i + 1 < parts.length; i += 2) out.add(parts[i + 1] as string)
+  return out
+}
+
 /**
  * Patch between two tree-ish objects. Paths in the patch are relative to the repository top
  * level (what `git apply` expects); with `relative`, limited to and relative to `cwd` (for display).

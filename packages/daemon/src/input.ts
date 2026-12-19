@@ -513,8 +513,10 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
       return { routedTo: targets.map((t) => t.info.name), command: cmd, output: lines.join("\n") || "no worktrees" }
     }
     case "undo": {
-      const t = args[0] ? byName(args[0]) : undefined
-      const r = await rt.collab.undoMerge(t?.info.agentId)
+      // a worker stopped after its merge can still be named
+      const undoId = args[0] ? (rt.findAgent(args[0])?.info.agentId ?? rt.state.findAgent(args[0])?.agentId) : undefined
+      if (args[0] && !undoId) throw new Error(`no agent "${args[0]}"`)
+      const r = await rt.collab.undoMerge(undoId)
       if (!r.ok) throw new Error(`undo failed: ${r.detail ?? ""}`)
       return {
         routedTo: r.agentName ? [r.agentName] : [],

@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -18,6 +19,7 @@ import {
   template,
   trustEntries,
 } from "./index.ts"
+import { WRITE_BATCH_MS } from "./store.ts"
 
 describe("EventStore", () => {
   test("append validates, assigns seq and replays in order", () => {
@@ -54,6 +56,87 @@ describe("EventStore", () => {
     s.subscribe((e) => seen.push(e.type))
     s.append(run, { type: "log", data: { level: "info", message: "hi" } })
     expect(seen).toEqual(["log"])
+  })
+})
+
+describe("EventStore batched writes", () => {
+  const log = (message: string) => ({ type: "log" as const, data: { level: "info" as const, message } })
+  const tmpStore = () => join(mkdtempSync(join(tmpdir(), "baton-batch-")), "state.db")
+  /** Rows another connection (another process) sees on disk. */
+  const onDisk = (path: string) => {
+    const db = new Database(path, { readonly: true })
+    try {
+      return (db.query("SELECT seq FROM events ORDER BY seq").all() as { seq: number }[]).map((r) => r.seq)
+    } finally {
+      db.close()
+    }
+  }
+
+  test("seqs are assigned at append; the batch lands on disk within a tick; reads see unwritten rows", async () => {
+    const path = tmpStore()
+    const s = new EventStore(path)
+    const run = s.createRun("/tmp")
+    const seqs = [1, 2, 3].map((i) => s.append(run, log(String(i))).seq)
+    expect(seqs).toEqual([seqs[0]!, seqs[0]! + 1, seqs[0]! + 2])
+    // written together later, not one commit per event
+    expect(onDisk(path)).toEqual([])
+    await Bun.sleep(WRITE_BATCH_MS * 4)
+    expect(onDisk(path)).toEqual(seqs)
+    // a read right after an append sees it (it writes what's waiting first)
+    const d = s.append(run, log("4"))
+    expect(s.query({ runId: run, fromSeq: seqs[2] }).map((e) => e.seq)).toEqual([d.seq])
+    expect(s.lastSeq()).toBe(d.seq)
+    s.close()
+  })
+
+  test("close writes what's waiting; a reopened log continues past deleted seqs", () => {
+    const path = tmpStore()
+    let s = new EventStore(path)
+    const run = s.createRun("/tmp")
+    for (let i = 0; i < 5; i++) s.append(run, log(String(i)))
+    s.close()
+    expect(onDisk(path)).toEqual([1, 2, 3, 4, 5])
+    const db = new Database(path)
+    db.exec("DELETE FROM events WHERE seq >= 4")
+    db.close()
+    s = new EventStore(path)
+    // seqs are never reused (clients remember them)
+    expect(s.append(run, log("after")).seq).toBe(6)
+    s.close()
+  })
+
+  test("a process that exits without closing the store still writes its events", async () => {
+    const path = tmpStore()
+    const script = `import { EventStore } from ${JSON.stringify(join(import.meta.dir, "store.ts"))}
+      const s = new EventStore(${JSON.stringify(path)}); const run = s.createRun("/tmp")
+      for (let i = 0; i < 3; i++) s.append(run, { type: "log", data: { level: "info", message: String(i) } })
+      process.exit(0)`
+    const p = Bun.spawn([process.execPath, "-e", script], { stdout: "ignore", stderr: "pipe" })
+    expect(await p.exited).toBe(0)
+    expect(onDisk(path)).toEqual([1, 2, 3])
+  })
+
+  test("a row that can't be written is dropped without losing the rest of its batch", () => {
+    const path = tmpStore()
+    const s = new EventStore(path)
+    const run = s.createRun("/tmp")
+    const a = s.append(run, log("a"))
+    // another writer took a's seq: a's insert fails, the batch is retried row by row
+    const db = new Database(path)
+    db.query("INSERT INTO events (seq, id, ts, run_id, type, data) VALUES (?, 'x', 0, ?, 'log', '{}')").run(a.seq, run)
+    db.close()
+    const b = s.append(run, log("b"))
+    const err = console.error
+    console.error = () => {}
+    try {
+      expect(s.query({ runId: run }).map((e) => [e.seq, e.id])).toEqual([
+        [a.seq, "x"],
+        [b.seq, b.id],
+      ])
+    } finally {
+      console.error = err
+    }
+    s.close()
   })
 })
 

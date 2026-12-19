@@ -106,7 +106,7 @@ export const WINDOWS_PROC_SCRIPT =
   'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,WorkingSetSize,Name | ForEach-Object { "$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.WorkingSetSize)`t$($_.Name)" }'
 
 /** The process table of this machine right now (one OS call; empty when it can't be read). */
-export async function readProcessTable(platform: NodeJS.Platform = process.platform): Promise<ProcRow[]> {
+export async function readProcessTable(platform: NodeJS.Platform = process.platform, run?: (cmd: string[]) => Promise<string>): Promise<ProcRow[]> {
   if (platform === "linux") {
     const rows: ProcRow[] = []
     for (const d of readdirSync("/proc")) {
@@ -123,11 +123,15 @@ export async function readProcessTable(platform: NodeJS.Platform = process.platf
       ? ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_PROC_SCRIPT]
       : ["ps", "-axo", "pid=,ppid=,rss=,comm="]
   try {
-    const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true })
-    const timer = setTimeout(() => p.kill(), 15_000)
-    const text = await new Response(p.stdout).text()
-    await p.exited
-    clearTimeout(timer)
+    let text: string
+    if (run) text = await run(cmd)
+    else {
+      const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true })
+      const timer = setTimeout(() => p.kill(), 15_000)
+      text = await new Response(p.stdout).text()
+      await p.exited
+      clearTimeout(timer)
+    }
     return platform === "win32" ? parseWindowsProcs(text) : parsePs(text)
   } catch {
     return []

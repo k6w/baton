@@ -268,7 +268,20 @@ export const WINDOWS_DETAIL_SCRIPT =
   '$c = "$($_.CommandLine)" -replace "[`t`r`n]", " "; ' +
   '"$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.WorkingSetSize)`t$s`t$($_.Name)`t$($_.ExecutablePath)`t$c" }'
 
-async function run(cmd: string[], timeoutMs = 15_000): Promise<string> {
+/**
+ * The same without executable path and command line: those make CIM open every process, the
+ * slow part. Enough when nothing is matched against a worktree.
+ */
+export const WINDOWS_DETAIL_SCRIPT_LITE =
+  "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,WorkingSetSize,Name,CreationDate | ForEach-Object { " +
+  "$s = 0; if ($_.CreationDate) { $s = ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }; " +
+  '"$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.WorkingSetSize)`t$s`t$($_.Name)" }'
+
+/** Runs a command and returns its stdout ("" when it fails). Tests pass a fake. */
+export type CommandRunner = (cmd: string[], timeoutMs?: number) => Promise<string>
+
+/** Spawns asynchronously (never blocks the event loop); killed after `timeoutMs`. */
+export const runCommand: CommandRunner = async (cmd, timeoutMs = 15_000) => {
   try {
     const p = Bun.spawn(cmd, { stdout: "pipe", stderr: "ignore", stdin: "ignore", windowsHide: true })
     const timer = setTimeout(() => p.kill(), timeoutMs)
@@ -283,7 +296,7 @@ async function run(cmd: string[], timeoutMs = 15_000): Promise<string> {
 
 let linuxBoot: { btimeMs: number; hz: number } | undefined
 
-function readLinux(): ProcDetail[] {
+function readLinux(paths: boolean): ProcDetail[] {
   if (!linuxBoot) {
     let btime = 0
     try {
@@ -306,12 +319,14 @@ function readLinux(): ProcDetail[] {
         .split(/\s+/)
       const ticks = Number(f[19])
       if (boot.btimeMs && Number.isFinite(ticks)) r.started = boot.btimeMs + (ticks / boot.hz) * 1000
-      try {
-        r.cwd = readlinkSync(`/proc/${d}/cwd`)
-      } catch {}
-      try {
-        r.cmd = readFileSync(`/proc/${d}/cmdline`, "utf8").split("\0").join(" ").trim()
-      } catch {}
+      if (paths) {
+        try {
+          r.cwd = readlinkSync(`/proc/${d}/cwd`)
+        } catch {}
+        try {
+          r.cmd = readFileSync(`/proc/${d}/cmdline`, "utf8").split("\0").join(" ").trim()
+        } catch {}
+      }
       try {
         const env = readFileSync(`/proc/${d}/environ`, "utf8")
         const m = /(?:^|\0)BATON_AGENT_ID=([^\0]*)/.exec(env)
@@ -323,23 +338,39 @@ function readLinux(): ProcDetail[] {
   return rows
 }
 
+export interface ReadDetailsOptions {
+  /**
+   * Also each process's cwd, executable path and command line (default true): only matching
+   * against a worktree needs them, and they are the costly part (Windows: CIM opens every process;
+   * macOS: a second `ps` and an `lsof` over every process).
+   */
+  paths?: boolean
+  run?: CommandRunner
+}
+
 /** This machine's processes with the details the sweep uses (empty when they can't be read). */
-export async function readProcessDetails(platform: NodeJS.Platform = process.platform): Promise<ProcDetail[]> {
-  if (platform === "linux") return readLinux()
+export async function readProcessDetails(platform: NodeJS.Platform = process.platform, opts: ReadDetailsOptions = {}): Promise<ProcDetail[]> {
+  const paths = opts.paths ?? true
+  const run = opts.run ?? runCommand
+  if (platform === "linux") return readLinux(paths)
   if (platform === "win32")
-    return parseWindowsDetail(await run(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_DETAIL_SCRIPT]))
-  const [table, commands, cwds] = await Promise.all([
-    run(["ps", "-axww", "-o", "pid=,ppid=,rss=,lstart=,comm="]),
-    run(["ps", "-axww", "-o", "pid=,command="]),
-    run(["lsof", "-w", "-d", "cwd", "-Fpn"]),
-  ])
+    return parseWindowsDetail(
+      await run(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", paths ? WINDOWS_DETAIL_SCRIPT : WINDOWS_DETAIL_SCRIPT_LITE]),
+    )
+  const table = run(["ps", "-axww", "-o", "pid=,ppid=,rss=,lstart=,comm="])
+  if (!paths) return parsePsDetail(await table)
+  const [commands, cwds] = await Promise.all([run(["ps", "-axww", "-o", "pid=,command="]), run(["lsof", "-w", "-d", "cwd", "-Fpn"])])
   const cmd = parsePsCommands(commands)
   const cwd = parseLsofCwd(cwds)
-  return parsePsDetail(table).map((r) => ({ ...r, ...(cmd.has(r.pid) ? { cmd: cmd.get(r.pid) } : {}), ...(cwd.has(r.pid) ? { cwd: cwd.get(r.pid) } : {}) }))
+  return parsePsDetail(await table).map((r) => ({
+    ...r,
+    ...(cmd.has(r.pid) ? { cmd: cmd.get(r.pid) } : {}),
+    ...(cwd.has(r.pid) ? { cwd: cwd.get(r.pid) } : {}),
+  }))
 }
 
 /** pid → TCP ports it listens on (empty when they can't be read). */
-export async function readListeningPorts(platform: NodeJS.Platform = process.platform): Promise<Map<number, number[]>> {
+export async function readListeningPorts(platform: NodeJS.Platform = process.platform, run: CommandRunner = runCommand): Promise<Map<number, number[]>> {
   if (platform === "win32") return parseNetstat(await run(["netstat", "-ano", "-p", "TCP"]))
   if (platform === "linux") {
     const text = await run(["ss", "-ltnpH"])

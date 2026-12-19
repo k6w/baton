@@ -22,8 +22,8 @@ import {
   itemsAt,
   layoutTimeline,
   shortMs,
-  TIMELINE_TYPES,
   type Timeline,
+  timelinePoller,
   tsOf,
   viewWindow,
   ZOOMS,
@@ -98,11 +98,15 @@ export function TimelineView(props: TimelineViewProps) {
   const [zoom, setZoom] = createSignal(0)
   const [error, setError] = createSignal<string>()
 
+  // only what's new since the last poll (the whole run once)
+  const poll = timelinePoller(
+    (p) => ui.client!.call("events.query", p),
+    (evs) => setFetched(evs),
+  )
   const load = async () => {
     if (props.events || !ui.client) return
     try {
-      const r = await ui.client.call("events.query", { types: TIMELINE_TYPES })
-      setFetched(r.events)
+      await poll()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     }

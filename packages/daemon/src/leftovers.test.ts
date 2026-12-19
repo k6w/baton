@@ -248,6 +248,50 @@ describe("leftovers after an agent stops", () => {
     expect(s.rt.state.leftovers.get(leftoverItems(s.rt)[0]?.batchId as string)?.procs.map((p) => p.pid)).toEqual([600])
   })
 
+  test("command lines are asked for only to match a worktree; a slow-dying CLI is looked at less and less often", async () => {
+    const asked: { paths?: boolean; maxAgeMs?: number; at: number }[] = []
+    let dying = true
+    const rowsOf = (base: ProcDetail[]) => (dying ? [...base, { pid: CLI, ppid: 1, rss: MB, name: "codex" }] : base)
+    const s = setup(
+      {},
+      {
+        settleMs: 40,
+        rootWaitMs: 5000,
+        readDetails: async (o) => {
+          asked.push({ ...o, at: Date.now() })
+          return rowsOf(table(Date.now() - 60_000, "/nowhere", "/proj").filter((r) => r.pid === 600))
+        },
+      },
+    )
+    const w = await s.rt.spawn({ adapter: "pidful", name: "w", approval: "yolo", options: { speed: 0 } })
+    await until(() => s.assigned.includes(CLI))
+    await s.rt.kill(w.agentId)
+    await until(() => asked.length >= 3, 5000)
+    dying = false
+    await until(() => leftoverItems(s.rt).length === 1)
+    // no worktree: nothing to match command lines against
+    expect(asked.every((a) => a.paths === false)).toBe(true)
+    // waits double: 250, then 500 ms… (not a look every 250 ms until the CLI is gone); sleeps never
+    // end early, so these lower bounds hold however loaded the machine is
+    const gaps = asked.slice(1, 3).map((a, i) => a.at - asked[i]!.at)
+    expect(gaps[0]!).toBeGreaterThanOrEqual(240)
+    expect(gaps[1]!).toBeGreaterThanOrEqual(490)
+
+    const t = setup(
+      {},
+      {
+        readDetails: async (o) => {
+          asked.push({ ...o, at: 0 })
+          return []
+        },
+      },
+    )
+    asked.length = 0
+    await stoppedWorker(t)
+    await until(() => asked.length > 0)
+    expect(asked[0]!.paths).toBe(true)
+  })
+
   test("an agent without its own worktree: only its job counts (the project root is the user's)", async () => {
     const s = setup()
     const w = await s.rt.spawn({ adapter: "pidful", name: "w", approval: "yolo", options: { speed: 0 } })

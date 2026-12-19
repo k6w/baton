@@ -11,7 +11,7 @@ import { useUi } from "../context.ts"
 import { clip, type Line } from "../lines.ts"
 import { planDocLines } from "../plan-doc.ts"
 import { radarFiles, radarSummary } from "../radar.ts"
-import { buildTimeline, layoutTimeline, TIMELINE_TYPES, viewWindow } from "../timeline.ts"
+import { buildTimeline, layoutTimeline, timelinePoller, viewWindow } from "../timeline.ts"
 import { Frame, innerSize } from "../ui/Frame.tsx"
 import { toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
@@ -35,11 +35,10 @@ export function DockPane(props: { kind: DockKind; width: number; height: number 
   // the timeline needs the run's events: a replay has them, a live run is asked every few seconds
   onMount(() => {
     if (props.kind !== "timeline" || ui.replay || !ui.client) return
-    const load = () =>
-      ui.client
-        ?.call("events.query", { types: TIMELINE_TYPES })
-        .then((r) => setEvents(r.events))
-        .catch(() => {})
+    const client = ui.client
+    // only what's new since the last poll (the whole run once)
+    const poll = timelinePoller((p) => client.call("events.query", p), setEvents)
+    const load = () => poll().catch(() => {})
     void load()
     const timer = setInterval(() => void load(), 3000)
     onCleanup(() => clearInterval(timer))

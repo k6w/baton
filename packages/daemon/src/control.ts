@@ -8,6 +8,7 @@ import net from "node:net"
 import { digest, digestText, redactSecrets } from "@batonsh/kernel"
 import {
   BATON_VERSION,
+  type BatonEvent,
   CONTROL_PROTOCOL_VERSION,
   ControlErrorCode,
   type ControlErrorKind,
@@ -24,6 +25,7 @@ import {
   REQUIRED_PARAMS,
 } from "@batonsh/protocol"
 import { ensureA2A, stopA2A } from "./a2a-server.ts"
+import { coalesceDeltas, eventLine } from "./event-batch.ts"
 import { exportRun, listRunSummaries, resumeRun, setRunMeta } from "./history.ts"
 import { handleInput } from "./input.ts"
 import { ignoreProjectWarning, moveSession, projectWarning } from "./move.ts"
@@ -75,6 +77,9 @@ interface Conn {
   socket: ConnSocket
   /** Retry timer for a short write (see flush). */
   retry?: ReturnType<typeof setTimeout>
+  /** Live events for this client's subscriptions, sent together each EVENT_TICK_MS (see sendOutbox). */
+  outbox: { sub: string; event: BatonEvent }[]
+  tick?: ReturnType<typeof setTimeout>
   closed?: boolean
   id: string
   /** From hello: who is behind this connection. */
@@ -89,6 +94,8 @@ export interface ControlLimits {
   replayPage?: number
   /** Windows: bytes node:net may hold before writes wait for drain. */
   socketHighBytes?: number
+  /** How long live events wait to be sent together (ms). */
+  eventTickMs?: number
   /** Tests: wrap each connection's socket (e.g. to simulate a client that reads slowly). */
   wrapSocket?: (s: ConnSocket) => ConnSocket
 }
@@ -414,28 +421,89 @@ export function startControlServer(
   /** Behind by this much: live output is skipped for the client. */
   const LAGGING_BYTES = 1024 * 1024
   const backlog = (conn: Conn) => conn.pendingBytes + (conn.socket.queued?.() ?? 0)
+  const EVENT_TICK_MS = limits.eventTickMs ?? 16
   const TRACE = process.env.BATON_TRACE_IPC === "1"
   // socket.write returns *bytes* written; keep the queue as bytes so partial writes of
   // multi-byte UTF-8 never corrupt the stream.
   // A short write waits for `drain`, and a timer retries too: Windows named pipes don't always
   // report drain, and a stalled queue would freeze the client.
+  /** At most this much is copied into one combined write (a stalled client's queue isn't copied again on every retry). */
+  const COMBINE_BYTES = 256 * 1024
+  // Queued messages go out combined (one syscall per ~256 KB, not one per message).
   const flush = (conn: Conn) => {
     while (conn.pending.length) {
-      const chunk = conn.pending[0] as Uint8Array
-      const written = conn.socket.write(chunk)
-      conn.pendingBytes -= Math.max(0, Math.min(written, chunk.byteLength))
-      if (written >= chunk.byteLength) {
-        conn.pending.shift()
-        conn.meta.shift()
-      } else {
-        conn.pending[0] = chunk.subarray(Math.max(0, written))
-        if (!conn.retry)
-          conn.retry = setTimeout(() => {
-            conn.retry = undefined
-            if (!conn.closed) flush(conn)
-          }, 10)
-        return
+      let n = 1
+      let size = (conn.pending[0] as Uint8Array).byteLength
+      while (n < conn.pending.length && size + (conn.pending[n] as Uint8Array).byteLength <= COMBINE_BYTES) size += (conn.pending[n++] as Uint8Array).byteLength
+      let out = conn.pending[0] as Uint8Array
+      if (n > 1) {
+        out = new Uint8Array(size)
+        let at = 0
+        for (let i = 0; i < n; i++) {
+          out.set(conn.pending[i] as Uint8Array, at)
+          at += (conn.pending[i] as Uint8Array).byteLength
+        }
       }
+      let written = Math.max(0, Math.min(conn.socket.write(out), out.byteLength))
+      conn.pendingBytes -= written
+      const whole = written === out.byteLength
+      // drop the messages written whole; a partly written one stays first, cut to what's left
+      while (conn.pending.length && written > 0 && written >= (conn.pending[0] as Uint8Array).byteLength) {
+        written -= (conn.pending.shift() as Uint8Array).byteLength
+        conn.meta.shift()
+      }
+      if (whole) continue
+      if (written > 0) conn.pending[0] = (conn.pending[0] as Uint8Array).subarray(written)
+      if (!conn.retry)
+        conn.retry = setTimeout(() => {
+          conn.retry = undefined
+          if (!conn.closed) flush(conn)
+        }, 10)
+      return
+    }
+  }
+
+  /**
+   * Queue one message's bytes. A client that fell behind gets its events again later, paced,
+   * instead of everything piling up here. False: the client stopped reading and was dropped.
+   */
+  const enqueue = (conn: Conn, bytes: Uint8Array, meta: Meta): boolean => {
+    conn.pending.push(bytes)
+    conn.meta.push(meta)
+    conn.pendingBytes += bytes.byteLength
+    if (backlog(conn) > MAX_PENDING_BYTES) {
+      resync(conn)
+      // still too much (responses alone): a client that stopped reading is dropped (it reconnects)
+      if (backlog(conn) > MAX_PENDING_BYTES) {
+        conn.pending = []
+        conn.meta = []
+        conn.pendingBytes = 0
+        conn.outbox = []
+        conn.socket.end()
+        return false
+      }
+    }
+    return true
+  }
+
+  /**
+   * Queue the live events gathered since the last tick: token deltas merged, each event's JSON
+   * made once for all clients. Runs before any other message is queued, so order is kept.
+   */
+  const sendOutbox = (conn: Conn) => {
+    if (conn.tick) {
+      clearTimeout(conn.tick)
+      conn.tick = undefined
+    }
+    if (!conn.outbox.length) return
+    const items = conn.outbox
+    conn.outbox = []
+    for (const o of coalesceDeltas(items)) {
+      // unsubscribed, or fell behind meanwhile: the replay reaches this event in the store
+      if (conn.subs.get(o.sub)?.replaying !== false) continue
+      const line = eventLine(o.sub, o.event)
+      if (TRACE) console.error(`[ipc ${Date.now() % 100000}] -> ${line.slice(0, 160)}`)
+      if (!enqueue(conn, encoder.encode(line), { sub: o.sub, seq: o.firstSeq, live: !!o.event.live })) return
     }
   }
 
@@ -514,30 +582,20 @@ export function startControlServer(
       pending: [],
       meta: [],
       pendingBytes: 0,
+      outbox: [],
       socket,
       unsubscribe: () => {},
       peer: new JsonRpcPeer((msg) => {
         if (TRACE && !(msg as { method?: string }).method?.startsWith("event"))
           console.error(`[ipc ${Date.now() % 100000}] -> ${JSON.stringify(msg).slice(0, 160)}`)
         if (conn.closed) return
+        // live events gathered so far go first: a response never overtakes an event before it
+        sendOutbox(conn)
+        if (conn.closed) return
         const bytes = encoder.encode(`${JSON.stringify(msg)}\n`)
         const n = msg as { method?: string; params?: { subscriptionId: string; event: { seq: number; live?: boolean } } }
-        conn.pending.push(bytes)
-        conn.meta.push(n.method === "event" && n.params ? { sub: n.params.subscriptionId, seq: n.params.event.seq, live: !!n.params.event.live } : undefined)
-        conn.pendingBytes += bytes.byteLength
-        // a client that fell behind gets its events again later, paced, instead of everything piling up here
-        if (backlog(conn) > MAX_PENDING_BYTES) {
-          resync(conn)
-          // still too much (responses alone): a client that stopped reading is dropped (it reconnects)
-          if (backlog(conn) > MAX_PENDING_BYTES) {
-            conn.pending = []
-            conn.meta = []
-            conn.pendingBytes = 0
-            conn.socket.end()
-            return
-          }
-        }
-        flush(conn)
+        const meta = n.method === "event" && n.params ? { sub: n.params.subscriptionId, seq: n.params.event.seq, live: !!n.params.event.live } : undefined
+        if (enqueue(conn, bytes, meta)) flush(conn)
       }),
     }
     for (const [method, h] of Object.entries(handlers)) {
@@ -573,7 +631,15 @@ export function startControlServer(
         if (f.replaying) continue
         if (f.agentId && event.agentId !== f.agentId) continue
         if (!matchesType(event.type, f.types)) continue
-        conn.peer.notify("event", { subscriptionId, event })
+        // sent with the rest of this tick's events (one write; token deltas merged)
+        conn.outbox.push({ sub: subscriptionId, event })
+        if (!conn.tick)
+          conn.tick = setTimeout(() => {
+            conn.tick = undefined
+            if (conn.closed) return
+            sendOutbox(conn)
+            flush(conn)
+          }, EVENT_TICK_MS)
       }
     })
     conns.add(conn)
@@ -600,6 +666,8 @@ export function startControlServer(
     conn.closed = true
     if (conn.retry) clearTimeout(conn.retry)
     if (conn.pump) clearTimeout(conn.pump)
+    if (conn.tick) clearTimeout(conn.tick)
+    conn.outbox = []
     conn.unsubscribe()
     conn.peer.close()
     conns.delete(conn)

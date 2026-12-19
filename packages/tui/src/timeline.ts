@@ -382,6 +382,41 @@ export const TIMELINE_TYPES = [
   "bus.message",
 ]
 
+/** Events per `events.query` page when the timeline polls a live run. */
+export const TIMELINE_PAGE = 2000
+/** Pages per poll at most (the rest comes with the next poll). */
+const TIMELINE_PAGES = 5
+
+type TimelineQuery = (p: { types: string[]; fromSeq?: number; limit: number }) => Promise<{ events: BatonEvent[] }>
+
+/**
+ * Polls a live run's timeline events incrementally: each call asks only for what's newer than
+ * the last event it has, in pages, instead of the whole run again. Calls while one is in flight
+ * are skipped. A different run (after /new or a resume) starts the list over.
+ */
+export function timelinePoller(query: TimelineQuery, onEvents: (events: BatonEvent[]) => void): () => Promise<void> {
+  let all: BatonEvent[] = []
+  let last: number | undefined
+  let busy = false
+  return async () => {
+    if (busy) return
+    busy = true
+    try {
+      for (let page = 0; page < TIMELINE_PAGES; page++) {
+        const r = await query({ types: TIMELINE_TYPES, limit: TIMELINE_PAGE, ...(last !== undefined ? { fromSeq: last } : {}) })
+        if (!r.events.length) break
+        const runId = r.events[0]!.runId
+        all = all.length && all[0]!.runId !== runId ? r.events : all.concat(r.events)
+        last = r.events.at(-1)!.seq
+        onEvents(all)
+        if (r.events.length < TIMELINE_PAGE) break
+      }
+    } finally {
+      busy = false
+    }
+  }
+}
+
 export const ZOOMS = [1, 2, 4, 8, 16, 32]
 
 /** The visible window at `zoom` (1 = whole run), centred on `focusTs` and kept inside the run. */

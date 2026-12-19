@@ -1,6 +1,20 @@
-import { expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
+import type { BatonEvent } from "@batonsh/protocol"
 import { T0, teamRun } from "./team-fixture.ts"
-import { axis, buildTimeline, colOf, eventIndexAt, itemsAt, layoutLane, layoutTimeline, shortMs, tsOf, waitMs } from "./timeline.ts"
+import {
+  axis,
+  buildTimeline,
+  colOf,
+  eventIndexAt,
+  itemsAt,
+  layoutLane,
+  layoutTimeline,
+  shortMs,
+  TIMELINE_PAGE,
+  timelinePoller,
+  tsOf,
+  waitMs,
+} from "./timeline.ts"
 
 const events = teamRun()
 const tl = buildTimeline(events)
@@ -81,4 +95,34 @@ test("axis and short durations", () => {
   expect(shortMs(59_000)).toBe("59s")
   expect(shortMs(125_000)).toBe("2m05")
   expect(shortMs(3_720_000)).toBe("1h02")
+})
+
+describe("timelinePoller", () => {
+  const evt = (seq: number, runId = "r1") => ({ id: `e${seq}`, seq, ts: seq, runId, type: "tool.call", data: {} }) as unknown as BatonEvent
+  test("asks only for events after the last one it has, in pages, and starts over for a new run", async () => {
+    let store = Array.from({ length: TIMELINE_PAGE + 5 }, (_, i) => evt(i + 1))
+    const asked: { fromSeq?: number; limit: number }[] = []
+    let shown: BatonEvent[] = []
+    const poll = timelinePoller(
+      async (p) => {
+        asked.push({ fromSeq: p.fromSeq, limit: p.limit })
+        return { events: store.filter((e) => e.seq > (p.fromSeq ?? 0)).slice(0, p.limit) }
+      },
+      (evs) => (shown = evs),
+    )
+    await poll()
+    expect(asked).toEqual([
+      { fromSeq: undefined, limit: TIMELINE_PAGE },
+      { fromSeq: TIMELINE_PAGE, limit: TIMELINE_PAGE },
+    ])
+    expect(shown.length).toBe(TIMELINE_PAGE + 5)
+    asked.length = 0
+    await poll()
+    expect(asked).toEqual([{ fromSeq: TIMELINE_PAGE + 5, limit: TIMELINE_PAGE }])
+    expect(shown.length).toBe(TIMELINE_PAGE + 5)
+    // /new: the next events belong to another run
+    store = [...store, evt(TIMELINE_PAGE + 6, "r2")]
+    await poll()
+    expect(shown.map((e) => e.seq)).toEqual([TIMELINE_PAGE + 6])
+  })
 })

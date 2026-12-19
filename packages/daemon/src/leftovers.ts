@@ -21,8 +21,11 @@ export interface JobLike {
 }
 
 export interface LeftoverDeps {
-  /** The process table with start times, command lines, cwd where the OS gives them. */
-  readDetails(): Promise<ProcDetail[]>
+  /**
+   * The process table with start times; with `paths`, also command lines and cwd where the OS
+   * gives them. `maxAgeMs`: a cached listing at most this old will do.
+   */
+  readDetails(o?: { paths?: boolean; maxAgeMs?: number }): Promise<ProcDetail[]>
   /** pid → TCP ports it listens on. */
   readPorts(): Promise<Map<number, number[]>>
   /** End one process (not its tree). */
@@ -126,13 +129,19 @@ export class LeftoverManager {
     const settle = this.deps.settleMs ?? 1500
     await Bun.sleep(settle)
     let found: Leftover[] = []
+    // command lines and cwds only matter for matching a worktree (the costly part of a listing);
+    // agents stopping together share a listing taken after the settle
+    const read = (wait: number) => this.deps.readDetails({ paths: !!info.worktree, maxAgeMs: Math.min(wait, 500) })
     try {
-      let rows = await this.deps.readDetails()
-      // the tree kill may still be running (taskkill is asynchronous): give the CLI time to go first
+      let rows = await read(settle)
+      // the tree kill may still be running (taskkill is asynchronous): give the CLI time to go
+      // first, looking again less and less often
       const waitUntil = Date.now() + (this.deps.rootWaitMs ?? 10_000)
+      let wait = Math.max(settle, 250)
       while (rows.some((r) => t.roots.has(r.pid)) && Date.now() < waitUntil) {
-        await Bun.sleep(Math.max(settle, 250))
-        rows = await this.deps.readDetails()
+        await Bun.sleep(Math.min(wait, Math.max(0, waitUntil - Date.now())))
+        rows = await read(wait)
+        wait *= 2
       }
       t.roots.clear()
       const exclude = this.handled()
@@ -225,7 +234,7 @@ export class LeftoverManager {
     const ended: number[] = []
     const failed: number[] = []
     if (toEnd.length) {
-      const rows = await this.deps.readDetails().catch(() => [] as ProcDetail[])
+      const rows = await this.deps.readDetails({ paths: false, maxAgeMs: 1000 }).catch(() => [] as ProcDetail[])
       for (const p of toEnd) {
         // the table couldn't be read: can't tell it is still the same program, so leave it
         if (!rows.length) {
@@ -257,7 +266,7 @@ export class LeftoverManager {
   async endKept(pid: number): Promise<{ ok: boolean; name?: string }> {
     const p = this.kept.get(pid)
     if (!p) throw new Error(`process ${pid} is not one an agent left running`)
-    const rows = await this.deps.readDetails().catch(() => [] as ProcDetail[])
+    const rows = await this.deps.readDetails({ paths: false, maxAgeMs: 1000 }).catch(() => [] as ProcDetail[])
     if (!rows.length) return { ok: false, name: p.name }
     if (!this.same(p, rows)) {
       this.kept.delete(pid)

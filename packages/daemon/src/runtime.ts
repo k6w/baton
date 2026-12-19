@@ -43,10 +43,9 @@ import {
   JobObject,
   newId,
   type PermissionOption,
+  ProcessSampler,
   type ProcRow,
   readListeningPorts,
-  readProcessDetails,
-  readProcessTable,
   runCapture,
   type SessionConfig,
   type SpawnParams,
@@ -405,8 +404,10 @@ export class Runtime {
   constructor(opts: RuntimeOptions) {
     this.freemem = opts.freemem ?? availableMemory
     this.totalmem = opts.totalmem ?? osTotalmem
+    // one cached process listing for the memory view and the leftover sweep (an OS call each)
+    const procs = new ProcessSampler()
     this.leftovers = new LeftoverManager({
-      readDetails: () => readProcessDetails(),
+      readDetails: (o) => procs.details(o),
       readPorts: () => readListeningPorts(),
       end: (pid) => endProcess(pid, { terminate: terminateProcess }),
       mode: () => this.config.resources.leftovers,
@@ -433,7 +434,7 @@ export class Runtime {
           }),
       leftovers: (rows) => this.leftovers.list(rows),
       onSample: (rows) => this.leftovers.prune(rows),
-      readTable: opts.readProcessTable ?? (() => readProcessTable()),
+      readTable: opts.readProcessTable ?? (() => procs.processTable()),
       free: () => this.freemem(),
       total: () => this.totalmem(),
       minFreeGib: () => this.config.resources.min_free_gib,

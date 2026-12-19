@@ -22,12 +22,13 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 - Reviewer: pick the reviewing agent and its model with `workspace.reviewer_model` (empty: the agent's default).
 - No duplicate agents: names are reserved while an agent starts, a run is resumed once, and cards left by a dead daemon are cleared.
 - Killing is fast: sessions close within a bounded time and the agent's process tree is ended.
-
-**Side questions**
-- `/btw [@agent] <question>`: ask the lead's (or a worker's) context a side question while it keeps working. It never sees the question, nothing reaches its inbox or session, and the answer streams into a panel only you see (alt+b reopens it; follow-ups continue the thread; x closes it). Claude agents answer from a discarded fork of their own session; other agents, and sleeping or stopped ones, answer from a summary Baton builds of their work.
 - A worker is stopped once its work is merged (`workspace.kill_merged`, on by default); `/undo` still works.
 - Fewer false alarms: scope warnings skip tests/benches of claimed files, new files beside a claim, lockfiles and files the brief names, and arrive once per turn; "Conflict ahead" is said once per pair.
 - Acceptance checks, house-rule checks and merge verifies are queued (`resources.max_checks`, default 1) so several test suites don't starve each other. A check's whole process tree is ended on timeout, cancel and exit, and one that failed only because the machine was overloaded is reported as inconclusive.
+- Agents that aren't installed are shown muted, not as errors; signed-out ones get a warning tone. Detection is cached on disk, and a slow or timed-out probe no longer makes an installed agent look missing.
+
+**Side questions**
+- `/btw [@agent] <question>`: ask the lead's (or a worker's) context a side question while it keeps working. It never sees the question, nothing reaches its inbox or session, and the answer streams into a panel only you see (alt+b reopens it; follow-ups continue the thread; x closes it). Claude agents answer from a discarded fork of their own session; other agents, and sleeping or stopped ones, answer from a summary Baton builds of their work.
 
 **Closing Baton, and the web view as the interface**
 - Closing Baton (ctrl+c twice, `/quit`, closing the window) now stops the team and everything it started. `/detach` leaves it running once; `daemon.background = true` does so every time.
@@ -36,13 +37,15 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 **Speed**
 - Event pipeline: events are sent to clients in batches, the timeline updates incrementally and process sampling is cached.
 - TUI render caches: markdown and styled text are cached and drawn in blocks.
+- Fewer git processes while agents work: worktree changes are watched instead of polled, and conflict prediction is cached per pair.
+- Faster start: the TUI loads while the daemon starts, and the branch and git user are read from files instead of running git.
 
 **Streamer mode**
-- `/streamer` (or `ui.streamer = true`) masks secrets, emails, IPs, phone numbers, your home path and your hostname on screen, and hides share links.
+- `/streamer` (or `ui.streamer = true`) masks secrets, emails, IPs, phone numbers, your home path and your hostname on screen, and hides share links. It also covers the web view, what you type in input boxes, the clipboard and exports.
 
 **Disk clean-up**
 - Worktree folders are removed when their agent is done; work that isn't merged is first committed to the agent's branch (`baton wip: …`) and resuming the run checks it out again. Cloned dependency folders are cleaned up too.
-- `baton clean` (`--dry-run`, `--all`, `--yes`) and `/clean` show what Baton keeps on disk per project and remove it; the daemon also sweeps periodically. The new `[storage]` settings set how long history (`run_days`, 30), run artifacts (`artifact_days`, 14; `artifact_max_mb`, 500), stray worktree folders (`stray_days`, 7) are kept, and how often the sweep runs (`sweep_every_min`, 60).
+- `baton clean` (`--dry-run`, `--all`, `--yes`) and `/clean` show what Baton keeps on disk per project and remove it (`baton gc` is the same command); the daemon also sweeps periodically. The new `[storage]` settings set how long history (`run_days`, 30), run artifacts (`artifact_days`, 14; `artifact_max_mb`, 500), stray worktree folders (`stray_days`, 7) are kept, and how often the sweep runs (`sweep_every_min`, 60).
 
 **Behaviour changes**
 - `/quit` and closing the window now stop the agents (it used to leave them running).

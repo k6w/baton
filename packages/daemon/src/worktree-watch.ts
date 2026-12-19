@@ -7,9 +7,11 @@
 import { type FSWatcher, watch } from "node:fs"
 import { CACHE_DIRS } from "./git.ts"
 
-const SKIP = new Set([...CACHE_DIRS, ".DS_Store"])
+// .git: git's own writes (objects, index, refs — snapshots themselves write there when the watched
+// folder is a repository's top, as for the lead) are never part of a snapshot
+const SKIP = new Set([...CACHE_DIRS, ".DS_Store", ".git"])
 
-/** Tool caches and Finder droppings: never part of a snapshot, so their churn isn't a change. */
+/** Tool caches, Finder droppings and git's own folder: never part of a snapshot, so their churn isn't a change. */
 function ignored(file: string): boolean {
   for (const part of file.split(/[\\/]/)) if (SKIP.has(part)) return true
   return false

@@ -76,10 +76,15 @@ export interface RestorePlan {
 
 export interface SnapshotResult {
   turn: number
+  /** "" until written (see `done`), and when `dropped`. */
   commit: string
   /** Nothing changed since the previous snapshot: its tree was reused. */
   unchanged: boolean
   ms: number
+  /** Returned before its commit was written (watcher: unchanged): settles once it is, or was dropped. */
+  done?: Promise<SnapshotResult>
+  /** No snapshot for this turn after all (a change showed up in the settle window, or git failed). */
+  dropped?: boolean
 }
 
 export interface RewinderOptions {
@@ -108,6 +113,8 @@ interface Loaded {
 export class Rewinder {
   private loaded?: Promise<Loaded>
   private turns: number[] = []
+  /** Highest turn number handed out (never reused, also after a dropped or discarded turn). */
+  private counter = 0
   private last?: { commit: string; tree: string }
   private watcher?: ChangeWatcher
   private chain: Promise<unknown> = Promise.resolve()
@@ -133,6 +140,7 @@ export class Rewinder {
       // a resumed run: carry on after the turns it already has
       const list = await this.readRefs()
       this.turns = list.turns.map((t) => t.turn)
+      this.counter = Math.max(this.counter, this.turns.at(-1) ?? 0)
       const newest = list.turns.at(-1)
       if (newest) this.last = { commit: newest.commit, tree: newest.tree }
       return { top, prefix }
@@ -182,38 +190,100 @@ export class Rewinder {
     return { turns, ...(undo ? { undo } : {}) }
   }
 
-  /** Snapshot the directory before a turn. Throws when git can't (the turn goes ahead without one). */
+  /**
+   * Snapshot the directory before a turn. Throws when git can't (the turn goes ahead without one).
+   * When the watcher saw no change, it resolves at once with the previous tree (no git): the commit
+   * and ref are written in the background (`done`), after a settle re-check — any watcher event in
+   * that window may be a write from before the prompt *or* the turn's own first edit, so that turn
+   * gets no snapshot at all rather than a possibly wrong one (and the next one is taken in full).
+   */
   snapshot(prompt: string, o: { seq?: number } = {}): Promise<SnapshotResult> {
+    let early: ((s: SnapshotResult) => void) | undefined
+    const first = new Promise<SnapshotResult>((res) => {
+      early = res
+    })
+    const job = this.serial(() => this.take(prompt, o, (s) => early?.(s)))
+    job.then(
+      (s) => early?.(s),
+      () => {},
+    )
+    return Promise.race([first, job])
+  }
+
+  private async take(prompt: string, o: { seq?: number }, ready: (s: SnapshotResult) => void): Promise<SnapshotResult> {
+    const t0 = performance.now()
+    await this.load()
+    let tree: string | undefined
+    let unchanged = false
+    if (this.last && this.watcher && !this.watcher.take()) {
+      const last = this.last
+      const turn = ++this.counter
+      this.turns.push(turn) // reserved: a later snapshot numbers after it either way
+      let finish!: (s: SnapshotResult) => void
+      const done = new Promise<SnapshotResult>((res) => {
+        finish = res
+      })
+      ready({ turn, commit: "", unchanged: true, ms: Math.round(performance.now() - t0), done })
+      await Bun.sleep(SETTLE_MS)
+      if (this.watcher.take()) {
+        this.watcher.touch()
+        this.turns = this.turns.filter((t) => t !== turn)
+        const s = { turn, commit: "", unchanged: true, dropped: true, ms: Math.round(performance.now() - t0) }
+        finish(s)
+        return s
+      }
+      try {
+        const s = await this.record(turn, last.tree, prompt, o, true, t0)
+        finish(s)
+        return s
+      } catch (e) {
+        this.turns = this.turns.filter((t) => t !== turn)
+        finish({ turn, commit: "", unchanged: true, dropped: true, ms: Math.round(performance.now() - t0) })
+        throw e
+      }
+    }
+    if (!tree) {
+      // from here on, any change counts for the next snapshot (read right before the tree is)
+      this.watcher?.take()
+      try {
+        tree = await snapshotTree(this.o.dir, this.o.exclude ?? [])
+      } catch (e) {
+        this.watcher?.touch() // not captured: the next one must look again
+        throw e
+      }
+      unchanged = tree === this.last?.tree
+    }
+    const turn = ++this.counter
+    this.turns.push(turn)
+    try {
+      return await this.record(turn, tree, prompt, o, unchanged, t0)
+    } catch (e) {
+      this.turns = this.turns.filter((t) => t !== turn)
+      throw e
+    }
+  }
+
+  /** Write turn `turn` (already in `turns`) as a commit + ref, dropping turns beyond `keep`. */
+  private async record(turn: number, tree: string, prompt: string, o: { seq?: number }, unchanged: boolean, t0: number): Promise<SnapshotResult> {
+    const commit = await commitTree(this.o.dir, tree, [], subjectOf({ agent: this.o.name, turn, at: Date.now(), prompt: firstLine(prompt), seq: o.seq }))
+    const keep = Math.max(1, this.o.keep ?? REWIND_KEEP)
+    const drop = this.turns.splice(0, Math.max(0, this.turns.length - keep))
+    const input = [`create ${this.refBase()}${turn} ${commit}\n`, ...drop.map((t) => `delete ${this.refBase()}${t}\n`)].join("")
+    await git(this.o.dir, ["update-ref", "--stdin"], { input })
+    this.last = { commit, tree }
+    return { turn, commit, unchanged, ms: Math.round(performance.now() - t0) }
+  }
+
+  /**
+   * Forget turn `turn`'s snapshot (it was taken too late to be a "before" state). The previous
+   * tree is no longer trusted either: the next snapshot is taken in full.
+   */
+  discard(turn: number): Promise<void> {
     return this.serial(async () => {
-      const t0 = performance.now()
-      await this.load()
-      let tree: string | undefined
-      let unchanged = false
-      if (this.last && this.watcher && !this.watcher.take()) {
-        await Bun.sleep(SETTLE_MS)
-        if (!this.watcher.take()) {
-          tree = this.last.tree
-          unchanged = true
-        }
-      }
-      if (!tree) {
-        try {
-          tree = await snapshotTree(this.o.dir, this.o.exclude ?? [])
-        } catch (e) {
-          this.watcher?.touch() // not captured: the next one must look again
-          throw e
-        }
-        unchanged = tree === this.last?.tree
-      }
-      const turn = (this.turns.at(-1) ?? 0) + 1
-      const commit = await commitTree(this.o.dir, tree, [], subjectOf({ agent: this.o.name, turn, at: Date.now(), prompt: firstLine(prompt), seq: o.seq }))
-      const keep = Math.max(1, this.o.keep ?? REWIND_KEEP)
-      this.turns.push(turn)
-      const drop = this.turns.splice(0, Math.max(0, this.turns.length - keep))
-      const input = [`create ${this.refBase()}${turn} ${commit}\n`, ...drop.map((t) => `delete ${this.refBase()}${t}\n`)].join("")
-      await git(this.o.dir, ["update-ref", "--stdin"], { input })
-      this.last = { commit, tree }
-      return { turn, commit, unchanged, ms: Math.round(performance.now() - t0) }
+      await git(this.o.dir, ["update-ref", "-d", `${this.refBase()}${turn}`], { allowFail: true })
+      this.turns = this.turns.filter((t) => t !== turn)
+      this.last = undefined
+      this.watcher?.touch()
     })
   }
 
@@ -292,10 +362,13 @@ export class Rewinder {
     } else {
       const tracked = await trackedPaths(top)
       for (const c of all) {
-        if (tracked.has(c.path)) apply.push(c)
-        // a file created since that turn by the agent's own edits: removed; any other untracked file stays
-        else if (c.status === "D" && o.created?.has(c.path)) apply.push(c)
-        else left.push({ path: c.path, why: c.status === "D" ? "untracked, not created by this agent's edits" : "untracked: not this agent's to restore" })
+        // a file that appeared since that turn is removed only when the agent's own edits created it —
+        // tracked or not (the user may have `git add`ed their own new file meanwhile)
+        if (c.status === "D") {
+          if (o.created?.has(c.path)) apply.push(c)
+          else left.push({ path: c.path, why: "created since, not by this agent's edits" })
+        } else if (tracked.has(c.path)) apply.push(c)
+        else left.push({ path: c.path, why: "untracked: not this agent's to restore" })
       }
     }
     return { label, targetTree, currentTree, apply, left }
@@ -485,16 +558,23 @@ export async function rewindBeforeTurn(rt: Runtime, a: AgentRuntime, text: strin
     (s) => {
       if (late) {
         // the turn started without it: it may hold the turn's first edits — not a "before" state
-        void git(r.dir, ["update-ref", "-d", rewindRef(rt.runId, a.info.agentId, s.turn)], { allowFail: true })
+        void r.discard(s.turn).catch(() => {})
         return
       }
-      rt.emit(
-        {
-          type: "log",
-          data: { level: "debug", message: `rewind: ${a.info.name} turn ${s.turn} snapshot ${s.unchanged ? "unchanged" : "taken"} in ${s.ms} ms` },
-        },
-        a.info.agentId,
-      )
+      const log = (f: SnapshotResult) =>
+        rt.emit(
+          {
+            type: "log",
+            data: {
+              level: "debug",
+              message: `rewind: ${a.info.name} turn ${f.turn} ${f.dropped ? "has no snapshot (files moved as it started)" : `snapshot ${f.unchanged ? "unchanged" : "taken"} in ${s.ms} ms`}`,
+            },
+          },
+          a.info.agentId,
+        )
+      // unchanged: the prompt didn't wait for git; the commit is written meanwhile
+      if (s.done) void s.done.then(log, () => {})
+      else log(s)
     },
     (e) => {
       const msg = e instanceof Error ? e.message : String(e)
@@ -539,10 +619,10 @@ function editedSince(rt: Runtime, a: AgentRuntime, seq: number | undefined, top:
 }
 
 export const REWIND_USAGE =
-  "/rewind <agent> — list its turns · /rewind <agent> <turn> [force] — restore its files to before that turn · /rewind <agent> undo — back to before the last rewind"
+  "/rewind <agent> — list its turns · /rewind <agent> <turn> [force] — restore its files to before that turn · /rewind <agent> undo — back to before the last rewind · files only, not the conversation (/clear, /fork) · a prompt queued into a busy agent starts its turn with no snapshot"
 
 const CONTEXT_NOTE =
-  "Only files were rewound: the agent's conversation still remembers those turns (tell it what you changed; /new gives the lead a fresh chat — /clear and /fork are coming)."
+  "Only files were rewound: the agent's conversation still remembers those turns (tell it what you changed; /clear <agent> gives it a fresh context, /fork starts a new agent from an earlier point, /new a fresh lead chat)."
 
 /** `/rewind …` (daemon command). Returns the text shown to the user. */
 export async function rewindCommand(rt: Runtime, args: string[]): Promise<string> {
@@ -577,6 +657,11 @@ export async function rewindCommand(rt: Runtime, args: string[]): Promise<string
     return [
       `${name} works in the project itself: this is what ${cmd} would do (nothing changed yet):`,
       ...changeLines(plan),
+      ...(plan.apply.some((c) => c.status !== "D")
+        ? [
+            `warning: the ~/+ files are written back as they were — your own uncommitted edits to them since then are overwritten too (/rewind ${name} undo brings them back)`,
+          ]
+        : []),
       ...leftText(plan).split("\n").filter(Boolean),
       `to do it: ${cmd}${a.busy || a.prompting ? " force" : ""} confirm ${planKey(plan)}`,
       CONTEXT_NOTE,

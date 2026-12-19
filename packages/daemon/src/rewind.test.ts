@@ -69,6 +69,7 @@ describe("Rewinder in a worktree", () => {
     mkdirSync(join(ws.path, "src", "deep"), { recursive: true })
     writeFileSync(join(ws.path, "src", "deep", "new.ts"), "new\n")
     unlinkSync(join(ws.path, "b.ts"))
+    await Bun.sleep(150) // as after a real turn: its last write isn't milliseconds before the next prompt
     const t2 = await r.snapshot("second task")
     expect(t2.turn).toBe(2)
     expect(t2.unchanged).toBe(false)
@@ -108,6 +109,7 @@ describe("Rewinder in a worktree", () => {
   test("nothing changed since the last snapshot: the tree is reused (no re-hash)", async () => {
     const r = rewinder({ runId: "run_rw0002", agentId: "ag", name: "w", dir: root })
     const t1 = await r.snapshot("one")
+    await Bun.sleep(150) // watcher events for the repo's setup writes trail in
     const t2 = await r.snapshot("two")
     expect(t2.unchanged).toBe(true)
     const t = (await r.list()).turns
@@ -115,6 +117,7 @@ describe("Rewinder in a worktree", () => {
     expect(t[1]!.commit).not.toBe(t[0]!.commit) // its own entry (prompt, time)
     // a change after a skip is seen
     writeFileSync(join(root, "a.ts"), "changed\n")
+    await Bun.sleep(150) // a write right before a prompt is covered by the settle re-check (next test)
     const t3 = await r.snapshot("three")
     expect(t3.unchanged).toBe(false)
     // without a watcher the tree is computed and compared
@@ -122,6 +125,47 @@ describe("Rewinder in a worktree", () => {
     await nw.snapshot("x")
     expect((await nw.snapshot("y")).unchanged).toBe(true)
     console.log(`[timing] snapshot: changed ${t1.ms} ms, unchanged (watcher) ${t2.ms} ms, changed ${t3.ms} ms`)
+  })
+
+  test("unchanged: resolves before git writes anything; a change in the settle window drops that turn, never records it", async () => {
+    const r = rewinder({ runId: "run_rw0006", agentId: "ag", name: "w", dir: root })
+    await r.snapshot("one")
+    await Bun.sleep(150)
+    const fast = await r.snapshot("two")
+    expect(fast.unchanged).toBe(true)
+    expect(fast.commit).toBe("") // the prompt didn't wait for commit-tree / update-ref
+    const settled = await fast.done
+    expect(settled?.dropped).toBeFalsy()
+    expect(settled?.commit).toBeTruthy()
+    const first = (await r.list()).turns[0]!.tree
+
+    // the turn's first edit lands right after the prompt went out
+    const racy = await r.snapshot("three")
+    writeFileSync(join(root, "a.ts"), "the turn's own edit\n")
+    const end = await racy.done
+    const turns = (await r.list()).turns
+    if (end?.dropped) expect(turns.map((t) => t.turn)).toEqual([1, 2])
+    // the event came after the settle window: what was recorded is still the state before the edit
+    else expect(turns.find((t) => t.turn === 3)?.tree).toBe(first)
+    // either way the next snapshot looks at the files again
+    const next = await r.snapshot("four")
+    expect(next.unchanged).toBe(false)
+    expect(next.turn).toBe(4)
+  })
+
+  test("discard (a snapshot taken too late) deletes its ref and forgets the previous tree", async () => {
+    const r = rewinder({ runId: "run_rw0007", agentId: "ag", name: "w", dir: root })
+    await r.snapshot("one")
+    await Bun.sleep(150)
+    const late = await r.snapshot("two")
+    await late.done
+    await r.discard(late.turn)
+    expect((await r.list()).turns.map((t) => t.turn)).toEqual([1])
+    // no reuse of a tree that may no longer be trusted: a full snapshot, numbered after the dropped one
+    const next = await r.snapshot("three")
+    expect(next.done).toBeUndefined()
+    expect(next.unchanged).toBe(false)
+    expect(next.turn).toBe(3)
   })
 
   test("keeps rewind_keep turns per agent; snapshots have no parent", async () => {
@@ -210,6 +254,22 @@ describe("Rewinder in the project itself (shared)", () => {
   })
 })
 
+test("shared: a new file the user `git add`ed after the turn is left alone, not deleted", async () => {
+  const r = rewinder({ runId: "run_rw0008", agentId: "lead", name: "lead", dir: root, shared: true, watch: false })
+  await r.snapshot("lead task")
+  writeFileSync(join(root, "user-staged.ts"), "user's new file\n")
+  await git(root, ["add", "user-staged.ts"])
+  writeFileSync(join(root, "lead-new.ts"), "lead\n")
+  await git(root, ["add", "lead-new.ts"]) // tracked now too, but the lead created it
+  const plan = await r.restore(1, { created: new Set(["lead-new.ts"]) })
+  expect(plan.apply.map((c) => c.path)).toEqual(["lead-new.ts"])
+  expect(plan.left.map((l) => l.path)).toEqual(["user-staged.ts"])
+  expect(read(join(root, "user-staged.ts"))).toBe("user's new file\n")
+  expect(existsSync(join(root, "lead-new.ts"))).toBe(false)
+  // the index is untouched: both still staged
+  expect((await git(root, ["diff", "--cached", "--name-only"])).stdout.split("\n").filter(Boolean).sort()).toEqual(["lead-new.ts", "user-staged.ts"])
+})
+
 describe("clean-up", () => {
   test("pruneRewindRefs and the sweep drop the refs of pruned / unknown runs, keep active ones", async () => {
     const store = new EventStore(":memory:")
@@ -283,6 +343,7 @@ describe("daemon side", () => {
     const { rt, agent, interrupted } = fakeRuntime({ ws: { path: ws.path, exclude: ws.exclude } })
     await rewindBeforeTurn(rt, agent, "build the thing", "queue")
     writeFileSync(join(ws.path, "a.ts"), "turn 1 edit\n")
+    await Bun.sleep(150)
     agent.busy = true
     await rewindBeforeTurn(rt, agent, "a steer", "steer") // into the running turn: no snapshot
     agent.busy = false
@@ -313,6 +374,7 @@ describe("daemon side", () => {
     writeFileSync(join(root, "a.ts"), "lead edit\n")
     const preview = await rewindCommand(rt, ["worker", "1"])
     expect(preview).toContain("~ a.ts")
+    expect(preview).toContain("uncommitted edits")
     expect(read(join(root, "a.ts"))).toBe("lead edit\n") // nothing changed yet
     const id = /confirm (\w+)/.exec(preview)?.[1]
     expect(id).toBeTruthy()

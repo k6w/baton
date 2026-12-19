@@ -5,6 +5,8 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+## 0.6.0 — 2026-12-19
+
 **New chat, and the lead's model before the first prompt**
 - `/new [force]` ends this chat and starts an empty one without restarting Baton. Agents are stopped, the old run stays in `/history` and `/resume` brings it back. It refuses while an agent has unmerged worktree changes (exited agents count; the message names their branch) until you say `/new force`; the worktrees stay recoverable. Input is held back for the moment it takes, except `!` interrupts and `/kill`.
 - `/model orchestrator <model>` (or `lead`) now works before the first prompt: the lead starts with that model, it shows in the status bar and the empty pane, and it survives `/new`. `/model` completion offers `orchestrator` and the lead adapter's models.
@@ -69,7 +71,6 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 **Speed**
 - Event pipeline: events are sent to clients in batches, the timeline updates incrementally and process sampling is cached.
 - TUI render caches: markdown and styled text are cached and drawn in blocks.
-- Fixed: object and list defaults in the config were shared between loaded configs, so one project's settings could leak into another.
 - Fewer git processes while agents work: worktree changes are watched instead of polled, and conflict prediction is cached per pair.
 - Faster start: the TUI loads while the daemon starts, and the branch and git user are read from files instead of running git.
 
@@ -80,11 +81,18 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 - Worktree folders are removed when their agent is done; work that isn't merged is first committed to the agent's branch (`baton wip: …`) and resuming the run checks it out again. Cloned dependency folders are cleaned up too.
 - `baton clean` (`--dry-run`, `--all`, `--yes`) and `/clean` show what Baton keeps on disk per project and remove it (`baton gc` is the same command); the daemon also sweeps periodically. The new `[storage]` settings set how long history (`run_days`, 30), run artifacts (`artifact_days`, 14; `artifact_max_mb`, 500), stray worktree folders (`stray_days`, 7) are kept, and how often the sweep runs (`sweep_every_min`, 60).
 
+**Fixes**
+- Fixed: object and list defaults in the config were shared between loaded configs, so one project's settings could leak into another.
+- Fixed: Enter in the `/settings` search skipped an option (it took two steps).
+
 **Behaviour changes**
 - `/quit` and closing the window now stop the agents (it used to leave them running).
 - Plain `baton web` now runs in the foreground, opens a browser and stops everything on ctrl+c; it used to start the web view in the daemon and return.
 - Worktree folders are no longer kept after an agent ends (`workspace.cleanup = "merged"` or `"always"`); unmerged work lives on its branch. `"never"` keeps them.
 - Daemons started by `baton move` and `baton update` are bound to the session that reconnects to them and stop when it ends.
+- In a git project every agent turn starts with a file snapshot for `/rewind` (`workspace.rewind = false` turns it off).
+- Permission rules from all config files now add up (they used to replace each other), and config deny rules beat session allows.
+- `baton gc` is now the same command as `baton clean`.
 
 ## 0.5.3 — 2026-11-29
 

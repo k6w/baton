@@ -811,6 +811,9 @@ When done, call the baton tool submit_review with verdict "approve" or "changes_
           : adapter === this.rt.config.workspace.reviewer && this.rt.config.workspace.reviewer_model
             ? { model: this.rt.config.workspace.reviewer_model }
             : {}),
+        ...(adapter === this.rt.config.workspace.reviewer && this.rt.config.workspace.reviewer_effort
+          ? { effort: this.rt.config.workspace.reviewer_effort }
+          : {}),
         cwd: reviewCwd,
         isolation: "shared",
         prompt: task,

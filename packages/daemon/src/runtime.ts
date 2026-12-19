@@ -39,6 +39,7 @@ import {
   type BusKind,
   type Delivery,
   deferred,
+  type EffortLevel,
   endProcess,
   JobObject,
   killProcessTree,
@@ -47,6 +48,7 @@ import {
   ProcessSampler,
   type ProcRow,
   readListeningPorts,
+  resolveEffort,
   type SessionConfig,
   type SpawnParams,
   type ToolContent,
@@ -693,6 +695,11 @@ export class Runtime {
     const workerModel = !params.isOrchestrator && adapterRef === this.config.defaults.worker ? this.config.defaults.model : undefined
     const model =
       params.model ?? role?.model ?? profile?.model ?? tierModel ?? (params.isOrchestrator ? this.config.orchestrator.model : workerModel || undefined)
+    // reasoning effort: explicit > role > profile > the orchestrator / default-worker setting; only for agents that have it
+    const workerEffort = !params.isOrchestrator && adapterRef === this.config.defaults.worker ? this.config.defaults.effort : undefined
+    const wantedEffort =
+      params.effort ?? role?.effort ?? profile?.effort ?? (params.isOrchestrator ? this.config.orchestrator.effort : workerEffort) ?? undefined
+    const { level: effort, problem: effortProblem } = resolveEffort(wantedEffort, wantedEffort ? await this.registry.effortsFor(adapterId, model) : undefined)
     // skills: the role's plus any asked for; unknown names are reported, not fatal
     const catalog = this.skills()
     // the house style the user taught the team (learned from corrections) comes with every worker
@@ -720,6 +727,7 @@ export class Runtime {
       adapter: adapterId,
       role: params.role ?? profile?.role,
       model,
+      ...(effort ? { effort } : {}),
       cwd: params.cwd ?? this.projectRoot,
       version: detected?.version,
       approval,
@@ -775,6 +783,11 @@ export class Runtime {
             why: params.routed.why,
           },
         },
+        agentId,
+      )
+    if (effortProblem)
+      this.emit(
+        { type: "log", data: { level: "warn", message: `[${name}] effort ${wantedEffort}: ${adapter.displayName} ${effortProblem}; started without it` } },
         agentId,
       )
     if (missingSkills.length)
@@ -889,6 +902,7 @@ export class Runtime {
       name,
       cwd: info.cwd,
       model: model && providerCfg?.models?.[model] ? providerCfg.models[model] : model,
+      ...(rt.info.effort ? { effort: rt.info.effort as EffortLevel } : {}),
       provider,
       systemPrompt,
       // identity travels as a bearer header, not in the URL (URLs end up in process lists and logs)
@@ -1571,13 +1585,16 @@ export class Runtime {
     // a model chosen before the lead existed (/model orchestrator <model>) is used once, then forgotten
     const pending = this.state.leadModel
     if (pending) this.emit({ type: "orch.model", data: {} })
-    const starting = this.spawn({ ...params, model: params.model ?? pending, isOrchestrator: true })
+    const pendingEffort = this.state.leadEffort
+    if (pendingEffort) this.emit({ type: "orch.effort", data: {} })
+    const starting = this.spawn({ ...params, model: params.model ?? pending, effort: params.effort ?? pendingEffort, isOrchestrator: true })
     this.leadStarting = starting
     try {
       const info = await starting
       return this.agents.get(info.agentId) as AgentRuntime
     } catch (e) {
       if (pending) this.emit({ type: "orch.model", data: { model: pending } }) // the choice survives a failed start
+      if (pendingEffort) this.emit({ type: "orch.effort", data: { effort: pendingEffort } })
       throw e
     } finally {
       if (this.leadStarting === starting) this.leadStarting = undefined

@@ -14,6 +14,7 @@ import { AUTONOMY_INFO, type Autonomy } from "../autonomy.ts"
 import { useUi } from "../context.ts"
 import { keyString } from "../keymap.ts"
 import { clip, type Line, type Seg, width as sw, wrap } from "../lines.ts"
+import { modelWithEffort } from "../models.ts"
 import {
   batonCommand,
   type DetectedAdapter,
@@ -777,7 +778,9 @@ export function emptyPaneLines(ui: ReturnType<typeof useUi>, width: number, tipI
   if (root) {
     const home = homedir()
     const shown = root === home || root.startsWith(home + sep) ? `~${root.slice(home.length)}` : root
-    const lead = ui.run.orchestratorId ? undefined : (ui.run.leadModel ?? ui.config.orchestrator.model)
+    const lead = ui.run.orchestratorId
+      ? undefined
+      : modelWithEffort(ui.run.leadModel ?? ui.config.orchestrator.model, ui.run.leadEffort ?? ui.config.orchestrator.effort)
     for (const l of wrap(`in ${shown}${lead ? ` · lead ${lead}` : ""}`, width)) out.push({ segs: [{ text: l, fg: t.textMuted }] })
   }
   const tip = TIPS[tipIndex % TIPS.length]!

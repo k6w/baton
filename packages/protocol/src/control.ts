@@ -2,7 +2,7 @@
  * Baton Control Protocol — JSON-RPC 2.0 between clients (TUI, CLI, SDK users) and batond,
  * newline-delimited over a Unix domain socket (or WebSocket).
  */
-import type { DetectResult, ModelDetail } from "./adapter.ts"
+import type { DetectResult, EffortLevel, ModelDetail } from "./adapter.ts"
 import type { AgentInfo, AgentStatus, BatonEvent, BusKind, Delivery, PermissionOption, Question, TaskState, ToolKind } from "./events.ts"
 
 export const CONTROL_PROTOCOL_VERSION = 1
@@ -201,6 +201,8 @@ export interface Snapshot {
   mode: string
   /** The lead model chosen before the lead exists (applies when it starts). */
   leadModel?: string
+  /** The lead effort chosen before the lead exists (applies when it starts). */
+  leadEffort?: string
   autonomy?: "normal" | "ask" | "auto" | "yolo"
   /** The run budget set for this run (budget.set), when one was. */
   budgetUsd?: number
@@ -316,6 +318,8 @@ export interface SpawnParams {
   adapter: string
   name?: string
   model?: string
+  /** Reasoning effort (low … max) for agents that support it. */
+  effort?: string
   role?: string
   label?: string
   prompt?: string
@@ -393,7 +397,7 @@ export interface ControlMethods {
   "agent.handback": { params: { agentId: string }; result: { ok: boolean } }
   "agents.detect": { params: { refresh?: boolean } | undefined; result: { adapters: (DetectResult & { id: string; displayName: string })[] } }
   /** Models an agent offers (an adapter id or a configured profile): for pickers and completion. */
-  "agents.models": { params: { adapter: string }; result: { models: string[]; details?: ModelDetail[] } }
+  "agents.models": { params: { adapter: string }; result: { models: string[]; details?: ModelDetail[]; efforts?: EffortLevel[] } }
   "bus.send": {
     params: { from?: string; to: string; body: string; kind?: BusKind; delivery?: Delivery }
     result: { messageId: string }

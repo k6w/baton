@@ -133,6 +133,8 @@ export const AgentInfo = z.object({
   adapter: z.string(),
   role: z.string().optional(),
   model: z.string().optional(),
+  /** Reasoning effort the agent runs at, when one was set (low … max). */
+  effort: z.string().optional(),
   provider: z.string().optional(),
   cwd: z.string(),
   version: z.string().optional(),
@@ -500,6 +502,8 @@ export const EventSchemas = {
   "orch.mode": z.object({ mode: z.string() }),
   /** The model the lead will start with (chosen before it exists); empty once the lead has started. */
   "orch.model": z.object({ model: z.string().optional() }),
+  /** The reasoning effort the lead will start with (chosen before it exists); empty once the lead has started. */
+  "orch.effort": z.object({ effort: z.string().optional() }),
   /** Run-wide autonomy level (applies to every agent, including ones already running). */
   "run.autonomy": z.object({ mode: z.enum(["normal", "ask", "auto", "yolo"]) }),
   /**

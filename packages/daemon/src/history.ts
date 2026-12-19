@@ -400,6 +400,7 @@ async function doResume(rt: Runtime, runId: string): Promise<string[]> {
         name: info.name,
         label: info.label,
         model: info.model,
+        ...(info.effort ? { effort: info.effort } : {}),
         role: info.role,
         approval: info.approval as never,
         resumeId: agent.session,
@@ -430,7 +431,14 @@ async function doResume(rt: Runtime, runId: string): Promise<string[]> {
 async function resumeLead(rt: Runtime, runId: string, oldId: string, agent: PastAgent): Promise<{ lead: AgentRuntime; started: boolean; shown?: boolean }> {
   const info = agent.info
   const restore = { runId, agentId: oldId }
-  const params = { adapter: info.adapter, model: info.model, label: info.label, resumeId: agent.session, restore }
+  const params = {
+    adapter: info.adapter,
+    model: info.model,
+    ...(info.effort ? { effort: info.effort } : {}),
+    label: info.label,
+    resumeId: agent.session,
+    restore,
+  }
   const ours = (a: AgentRuntime) => a.restoredFrom?.runId === runId && a.restoredFrom.agentId === oldId
   const prior = rt.orchestrator()
   // this run is already back (resumed twice): nothing to do

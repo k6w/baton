@@ -30,7 +30,7 @@ import { useUi } from "../context.ts"
 import { type CommandDef, keyString } from "../keymap.ts"
 import { presetNames } from "../layout-presets.ts"
 import { clip, type Line, type Seg, width as sw, wrap } from "../lines.ts"
-import { modelsFor } from "../models.ts"
+import { effortLevelsFor, modelsFor } from "../models.ts"
 import { playSound, SOUND_KINDS } from "../sound.ts"
 import { PREF_KEYS, type Prefs } from "../state.ts"
 import { maskRef } from "../ui/mask-input.ts"
@@ -255,6 +255,17 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
         if (opts.length === 1) return ui.toast("this agent doesn't list its models: enter to type one", "info")
         return write(s, next || undefined)
       }
+      case "effort": {
+        // "" = the agent's default; levels come from the chosen agent (and its model)
+        const adapter = String(getPath(loaded().config, t.adapterKey) ?? "")
+        if (!adapter) return ui.toast("pick an agent first: effort levels belong to the chosen agent, not auto", "info")
+        const model = t.modelKey ? (getPath(loaded().config, t.modelKey) as string | undefined) : undefined
+        const levels = effortLevelsFor(ui.client, adapter, model)
+        if (!levels.length) return ui.toast(`not supported by ${adapter}: it has no effort setting`, "info")
+        const opts = ["", ...levels]
+        const i = opts.indexOf((v as string | undefined) ?? "")
+        return write(s, opts[(i + dir + opts.length) % opts.length] || undefined)
+      }
       case "number": {
         const n = typeof v === "number" ? v : (t.min ?? 0)
         const next = Math.max(t.min ?? Number.NEGATIVE_INFINITY, Math.min(t.max ?? Number.POSITIVE_INFINITY, Math.round((n + dir * (t.step ?? 1)) * 100) / 100))
@@ -284,7 +295,7 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
       return write(s, items)
     }
     if (text === "" && (t.kind !== "string" || t.optional)) return write(s, undefined)
-    if (t.kind === "model" && text === "") return write(s, undefined)
+    if ((t.kind === "model" || t.kind === "effort") && text === "") return write(s, undefined)
     write(s, text)
   }
 
@@ -298,7 +309,8 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
     } else if (s.type.kind === "layout") {
       props.onClose()
       ui.setOverlay("layouts")
-    } else if (s.type.kind === "string" || s.type.kind === "number" || s.type.kind === "list" || s.type.kind === "model") setTimeout(() => setEditing(s), 0)
+    } else if (s.type.kind === "string" || s.type.kind === "number" || s.type.kind === "list" || s.type.kind === "model" || s.type.kind === "effort")
+      setTimeout(() => setEditing(s), 0)
     else cycle(s, 1)
   }
 
@@ -375,7 +387,8 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
         s.type.kind === "adapter" ||
         s.type.kind === "style" ||
         s.type.kind === "layout" ||
-        s.type.kind === "model")
+        s.type.kind === "model" ||
+        s.type.kind === "effort")
     )
       cycle(s, -1)
     else if (k.name === "left" || ks === "h") setPane("sections")
@@ -639,8 +652,24 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
         .slice(0, s.type.kind === "model" ? 2 : 3)
         .map((l) => ({ segs: [{ text: l, fg: t.textMuted }] })),
       ...(s.type.kind === "model" ? [modelLine(s.type.adapterKey)] : []),
+      ...(s.type.kind === "effort" ? [effortLine(s.type.adapterKey, s.type.modelKey)] : []),
     ]
   })
+
+  /** "claude supports: low, medium, …" (or "not supported by codex") under an effort setting. */
+  const effortLine = (adapterKey: string, modelKey?: string): Line => {
+    const t = ui.theme()
+    const adapter = String(getPath(loaded().config, adapterKey) ?? "")
+    if (!adapter) return { segs: [{ text: "applies once an agent is chosen above (not with auto)", fg: t.textSubtle }] }
+    const levels = effortLevelsFor(ui.client, adapter, modelKey ? (getPath(loaded().config, modelKey) as string | undefined) : undefined)
+    if (!levels.length) return { segs: [{ text: `not supported by ${adapter} (no effort setting)`, fg: t.warning }] }
+    return {
+      segs: [
+        { text: `${adapter} supports: `, fg: t.textSubtle },
+        { text: levels.join(", "), fg: t.info },
+      ],
+    }
+  }
 
   /** "codex offers: gpt-5, gpt-5-mini, …" under a model setting. */
   const modelLine = (adapterKey: string): Line => {
@@ -668,8 +697,8 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
         ? "space toggle"
         : kind === "theme" || kind === "style" || kind === "layout"
           ? "←→ change · enter gallery"
-          : kind === "number" || kind === "model"
-            ? `←→ ${kind === "model" ? "pick" : "adjust"} · enter type`
+          : kind === "number" || kind === "model" || kind === "effort"
+            ? `←→ ${kind === "model" || kind === "effort" ? "pick" : "adjust"} · enter type`
             : kind === "string" || kind === "list"
               ? "enter edit"
               : "←→ change"

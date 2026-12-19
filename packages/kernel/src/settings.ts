@@ -15,6 +15,8 @@ export type SettingType =
   | { kind: "adapter"; auto?: boolean }
   /** A model for the agent named by the setting at `adapterKey`: ←→ picks from its list, enter types one. */
   | { kind: "model"; adapterKey: string; placeholder?: string }
+  /** A reasoning effort for the agent at `adapterKey` (its model at `modelKey`, when set): ←→ picks from the levels it supports. */
+  | { kind: "effort"; adapterKey: string; modelKey?: string }
   | { kind: "list"; options?: readonly string[] }
 
 export interface SettingDef {
@@ -461,6 +463,13 @@ export const SETTINGS: SettingDef[] = [
     type: { kind: "model", adapterKey: "orchestrator.agent", placeholder: "default" },
   },
   {
+    key: "orchestrator.effort",
+    section: "Orchestrator",
+    label: "Lead effort",
+    help: "Reasoning effort for the lead (empty = the agent's default). ←→ picks from the levels the agent supports; agents without effort levels ignore it. /effort orchestrator <level> sets it for the next lead.",
+    type: { kind: "effort", adapterKey: "orchestrator.agent", modelKey: "orchestrator.model" },
+  },
+  {
     key: "orchestrator.mode",
     section: "Orchestrator",
     label: "Playbook",
@@ -489,6 +498,13 @@ export const SETTINGS: SettingDef[] = [
     label: "Worker model",
     help: "Model for workers on the default worker agent (empty = the agent's default; the lead can still pick per task). ←→ picks from the models the agent offers; enter types any name.",
     type: { kind: "model", adapterKey: "defaults.worker", placeholder: "default" },
+  },
+  {
+    key: "defaults.effort",
+    section: "Agents",
+    label: "Worker effort",
+    help: "Reasoning effort for workers on the default worker agent (empty = the agent's default; the lead can still pick per task). ←→ picks from the levels the agent supports.",
+    type: { kind: "effort", adapterKey: "defaults.worker", modelKey: "defaults.model" },
   },
   // ── Team features
   {
@@ -582,6 +598,13 @@ export const SETTINGS: SettingDef[] = [
     label: "Reviewer model",
     help: "Model for reviews (empty = the agent's default). Applies only once a reviewer agent is chosen above, not with auto. ←→ picks; enter types any name.",
     type: { kind: "model", adapterKey: "workspace.reviewer", placeholder: "default" },
+  },
+  {
+    key: "workspace.reviewer_effort",
+    section: "Workspaces",
+    label: "Reviewer effort",
+    help: "Reasoning effort for reviews (empty = the agent's default). Applies only once a reviewer agent is chosen above, not with auto. ←→ picks from the levels the agent supports.",
+    type: { kind: "effort", adapterKey: "workspace.reviewer", modelKey: "workspace.reviewer_model" },
   },
   {
     key: "workspace.verify",

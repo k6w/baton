@@ -190,6 +190,7 @@ function roleFromFile(path: string): RoleConfig & { name: string } {
     ...(str(data.description) ? { description: str(data.description) } : {}),
     ...(str(data.adapter) ? { adapter: str(data.adapter) } : {}),
     ...(str(data.model) ? { model: str(data.model) } : {}),
+    ...(str(data.effort) ? { effort: str(data.effort) } : {}),
     ...(tier ? { tier } : {}),
     ...(access ? { access } : {}),
     ...(str(data.acceptance) ? { acceptance: str(data.acceptance) } : {}),

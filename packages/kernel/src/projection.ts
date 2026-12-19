@@ -146,6 +146,8 @@ export class RunState {
   titleBy?: "auto" | "lead" | "resume" | "user"
   /** The model the lead will start with, chosen before it exists. */
   leadModel: string | undefined
+  /** The effort the lead will start with, chosen before it exists. */
+  leadEffort: string | undefined
   /** Run-wide autonomy level (normal = per-agent settings). */
   autonomy: "normal" | "ask" | "auto" | "yolo" = "normal"
   /** The run budget set for this run (`/budget`, an approved raise); undefined: the config's. */
@@ -226,6 +228,7 @@ export class RunState {
     if (s.budgetUsd) r.budgetUsd = s.budgetUsd
     if (s.title) r.title = s.title
     r.leadModel = s.leadModel
+    r.leadEffort = s.leadEffort
     r.orchestratorId = s.orchestratorId
     for (const a of s.agents) r.agents.set(a.agentId, { ...a })
     for (const t of s.tasks) r.tasks.set(t.taskId, { ...t })
@@ -323,6 +326,9 @@ export class RunState {
         break
       case "orch.model":
         this.leadModel = e.data.model
+        break
+      case "orch.effort":
+        this.leadEffort = e.data.effort
         break
       case "orch.mode":
         this.mode = e.data.mode
@@ -916,6 +922,7 @@ export class RunState {
       branch: this.branch,
       mode: this.mode,
       leadModel: this.leadModel,
+      leadEffort: this.leadEffort,
       autonomy: this.autonomy,
       ...(this.budgetUsd ? { budgetUsd: this.budgetUsd } : {}),
       ...(this.title ? { title: this.title } : {}),

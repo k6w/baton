@@ -15,7 +15,17 @@ import {
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk"
 import type { AgentAdapter, AgentEvent, AgentSession, DetectResult, ModelDetail, PermissionOptionKind, PromptInput, SessionConfig } from "@batonsh/protocol"
-import { AsyncQueue, DEFAULT_PERMISSION_OPTIONS, deferred, defineAdapter, killProcessTree, newId, parseVersion, runCapture } from "@batonsh/protocol"
+import {
+  AsyncQueue,
+  DEFAULT_PERMISSION_OPTIONS,
+  deferred,
+  defineAdapter,
+  EFFORT_LEVELS,
+  killProcessTree,
+  newId,
+  parseVersion,
+  runCapture,
+} from "@batonsh/protocol"
 import { cachedModels, FALLBACK_MODELS, probeModels, readModels } from "./models.ts"
 import { baseOptions, buildEnv, permissionModeFor, resolveBinary } from "./options.ts"
 import { ASK_TOOL, askUser, cancelQuestions, type QuestionHost } from "./questions.ts"
@@ -389,6 +399,13 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
       await q.setModel(model)
       emit([{ type: "agent.updated", data: { model } }])
     },
+    async setEffort(effort) {
+      ensureOpen()
+      // flag-settings layer of the running session: the very next request uses it ('max' is session-only)
+      await q.applyFlagSettings({ effortLevel: effort })
+      emit([{ type: "agent.updated", data: { effort } }])
+      return "now"
+    },
     async setApproval(mode) {
       ensureOpen()
       await q.setPermissionMode(permissionModeFor(mode))
@@ -500,6 +517,7 @@ export const claudeAdapter: AgentAdapter = defineAdapter({
     permissions: true,
     mcp: true,
     models: cachedModels()?.map((m) => m.id) ?? [...FALLBACK_MODELS],
+    efforts: [...EFFORT_LEVELS],
   }),
   async listModels(detected?: DetectResult) {
     return (await modelDetails(detected)).map((m) => m.id)

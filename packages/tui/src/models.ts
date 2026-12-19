@@ -8,7 +8,14 @@ import { createStore } from "solid-js/store"
 
 const [cache, setCache] = createStore<Record<string, string[]>>({})
 const [details, setDetails] = createStore<Record<string, ModelDetail[]>>({})
+const [adapterEfforts, setAdapterEfforts] = createStore<Record<string, EffortLevel[]>>({})
 const asked = new Set<string>()
+
+/** "claude-opus · high": a model with the effort it runs at, when one was set (the default shows nothing). */
+export function modelWithEffort(model: string | undefined, effort: string | undefined): string | undefined {
+  if (!effort) return model
+  return model ? `${model} · ${effort}` : `effort ${effort}`
+}
 
 /** The models for an adapter (or profile): [] until the daemon answers, or when the agent can't say. */
 export function modelsFor(client: BatonClient | undefined, adapter: string | undefined): string[] {
@@ -19,6 +26,7 @@ export function modelsFor(client: BatonClient | undefined, adapter: string | und
       .call("agents.models", { adapter })
       .then((r) => {
         setDetails(adapter, r.details ?? [])
+        setAdapterEfforts(adapter, r.efforts ?? [])
         setCache(adapter, r.models)
       })
       .catch(() => setCache(adapter, []))
@@ -36,6 +44,17 @@ export function modelDetailFor(client: BatonClient | undefined, adapter: string 
 /** Effort levels a model supports ([] when unknown or none). */
 export function effortsFor(client: BatonClient | undefined, adapter: string | undefined, model: string | undefined): EffortLevel[] {
   return modelDetailFor(client, adapter, model)?.efforts ?? []
+}
+
+/**
+ * Effort levels an agent (or profile) can run at: its model's own list when the agent reports one,
+ * else the agent's general list. [] when the agent has no effort setting (or hasn't answered yet).
+ */
+export function effortLevelsFor(client: BatonClient | undefined, adapter: string | undefined, model?: string): EffortLevel[] {
+  if (!adapter) return []
+  modelsFor(client, adapter)
+  const own = model ? effortsFor(client, adapter, model) : []
+  return own.length ? own : (adapterEfforts[adapter] ?? [])
 }
 
 /** Context window sizes by model family (tokens). Used when an agent doesn't report its own limit. */

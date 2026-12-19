@@ -9,7 +9,7 @@ import type { ResolvedTheme } from "@batonsh/themes"
 import { renderTemplate } from "./components/StatusBar.tsx"
 import { checkpointAge, type Line, type Seg, todoSubtitle } from "./lines.ts"
 import { fmtMem } from "./memory.ts"
-import { contextPct } from "./models.ts"
+import { contextPct, modelWithEffort } from "./models.ts"
 import { ctxBar, formatElapsed } from "./status-line.ts"
 
 /** Every field `ui.card_fields` can list (Settings offers these). */
@@ -45,7 +45,7 @@ export function cardValues(a: AgentView, run: RunState, now: number, mem?: Resou
     role: a.role,
     label: a.label,
     adapter: a.adapter,
-    model: a.model,
+    model: modelWithEffort(a.model, a.effort),
     status: a.status,
     context: ctx !== undefined ? `ctx ${ctxBar(ctx)} ${ctx}%` : undefined,
     ctx: ctx !== undefined ? `${ctx}%` : undefined,

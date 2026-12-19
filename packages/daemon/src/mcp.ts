@@ -542,6 +542,12 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
           name: z.string().optional(),
           label: z.string().optional().describe("2-3 word task label shown on the agent's card"),
           model: z.string().optional(),
+          effort: z
+            .string()
+            .optional()
+            .describe(
+              "Reasoning effort: low, medium, high, xhigh or max, for agents that support it (claude, codex). Higher thinks longer and costs more; omit for the default (a role or setting may supply one)",
+            ),
           ...(f.roles
             ? {
                 role: z
@@ -618,6 +624,7 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
           // the spawn as asked, minus model / tier: an escalated retry repeats it one tier up
           const base = {
             adapter: adapterRef ?? "",
+            ...(a.effort ? { effort: a.effort } : {}),
             instructions: a.instructions,
             skills: a.skills,
             files: a.files,
@@ -633,6 +640,7 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
           }
           const routed = route ? { kind: route.kind, basis: route.basis, ...(route.tier ? { tier: route.tier } : {}), why: route.why, retry: base } : undefined
           const names: string[] = []
+          let effortNote = ""
           for (let i = 0; i < n; i++) {
             const info = await rt.spawn({
               ...base,
@@ -642,8 +650,10 @@ Give each worker what it needs to succeed: ${[f.roles && "a role", "the files it
               ...(routed ? { routed } : {}),
             })
             names.push(info.name)
+            if (a.effort && !info.effort) effortNote = ` (note: effort "${a.effort}" was not applied: ${info.adapter} doesn't support it)`
           }
-          const roleNote = a.role && !rt.roles().has(a.role.toLowerCase()) ? ` (note: no role "${a.role}" is defined; list_roles shows them)` : ""
+          const roleNote =
+            effortNote + (a.role && !rt.roles().has(a.role.toLowerCase()) ? ` (note: no role "${a.role}" is defined; list_roles shows them)` : "")
           // no skills given (directly or through the role): point the lead at the ones that fit the task
           const roleSkills = a.role ? rt.roles().get(a.role.toLowerCase())?.skills : undefined
           const fit =

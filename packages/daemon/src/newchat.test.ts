@@ -157,4 +157,14 @@ describe("/new", () => {
     await expect(handleInput(rt, "/kill all")).resolves.toBeDefined()
     await pending
   })
+
+  test("during the switch a plain message that looks like a stop, and /kill-foo, are still refused", async () => {
+    const rt = d.runtime
+    await handleInput(rt, "hello")
+    const pending = handleInput(rt, "/new")
+    await expect(handleInput(rt, "!foo", { plain: true })).rejects.toThrow("new chat")
+    await expect(handleInput(rt, "/kill x", { plain: true })).rejects.toThrow("new chat")
+    await expect(handleInput(rt, "/kill-foo")).rejects.toThrow("new chat")
+    await pending
+  })
 })

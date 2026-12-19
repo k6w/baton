@@ -1,6 +1,6 @@
 /**
  * Minimal scripted stand-in for `codex app-server`, used by session.test.ts.
- * FAKE_MODE: "normal" | "crash-on-turn" | "crash-mid-turn" | "slow-start" | "hang-interrupt" | "child-thread"
+ * FAKE_MODE: "normal" | "crash-on-turn" | "crash-mid-turn" | "slow-start" | "hang-interrupt" | "child-thread" | "echo-turn"
  *   | "startup-elicitation" (an MCP server asks for approval right after thread/start, outside any turn)
  */
 const mode = process.env.FAKE_MODE ?? "normal"
@@ -42,6 +42,7 @@ for await (const chunk of Bun.stdin.stream()) {
       if (mode === "crash-on-turn") process.exit(3)
       if (mode === "slow-start") await Bun.sleep(300)
       current = `t${++turnSeq}`
+      if (mode === "echo-turn") out({ method: "warning", params: { threadId: "thr_main", message: `turn-params:${JSON.stringify(msg.params)}` } })
       out({ method: "turn/started", params: { threadId: "thr_main", turn: turn(current, "inProgress") } })
       out({ id: msg.id, result: { turn: turn(current, "inProgress") } })
       if (mode === "crash-mid-turn") {
@@ -55,7 +56,7 @@ for await (const chunk of Bun.stdin.stream()) {
         out({ method: "turn/completed", params: { threadId: "thr_child", turn: turn("c1", "completed") } })
         out({ method: "turn/completed", params: { threadId: "thr_main", turn: turn(current, "completed") } })
       }
-      if (mode === "normal") out({ method: "turn/completed", params: { threadId: "thr_main", turn: turn(current, "completed") } })
+      if (mode === "normal" || mode === "echo-turn") out({ method: "turn/completed", params: { threadId: "thr_main", turn: turn(current, "completed") } })
     } else if (msg.method === "turn/interrupt") {
       if (mode === "hang-interrupt") continue
       out({ id: msg.id, result: {} })

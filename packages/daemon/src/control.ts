@@ -232,8 +232,10 @@ export function startControlServer(
     "agent.handback": (p) => handBack(rt, p.agentId),
     "agents.detect": async (p) => ({ adapters: await rt.registry.detectAll(p?.refresh) }),
     "agents.models": async (p) => {
-      const r = await rt.registry.modelInfo(rt.config.agents[p.adapter]?.adapter ?? p.adapter)
-      return r.details.length ? r : { models: r.models }
+      const id = rt.config.agents[p.adapter]?.adapter ?? p.adapter
+      const r = await rt.registry.modelInfo(id)
+      const efforts = rt.registry.get(id)?.capabilities().efforts
+      return { models: r.models, ...(r.details.length ? { details: r.details } : {}), ...(efforts?.length ? { efforts } : {}) }
     },
     "bus.full": (p) => {
       const r = rt.fullText(p)

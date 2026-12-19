@@ -23,6 +23,8 @@ const Approval = z.enum(["ask", "auto-edit", "auto", "yolo"])
 export const AgentConfig = z.object({
   adapter: z.string(),
   model: z.string().optional(),
+  /** Reasoning effort (low | medium | high | xhigh | max) for agents that support it; empty = the agent's default. */
+  effort: z.string().optional(),
   provider: z.string().optional(),
   approval: Approval.optional(),
   role: z.string().optional(),
@@ -55,6 +57,8 @@ export const RoleConfig = z.object({
   description: z.string().optional(),
   adapter: z.string().optional(),
   model: z.string().optional(),
+  /** Reasoning effort (low | medium | high | xhigh | max) for agents that support it; empty = the agent's default. */
+  effort: z.string().optional(),
   tier: z.enum(["small", "medium", "large"]).optional(),
   /** read-only: may not edit files (enforced by Baton's policy, even in yolo). */
   access: Access.optional(),
@@ -233,6 +237,8 @@ export const BatonConfig = z.object({
       enabled: z.boolean().default(true),
       agent: z.string().default("claude"),
       model: z.string().optional(),
+      /** Reasoning effort (low | medium | high | xhigh | max) for agents that support it; empty = the agent's default. */
+      effort: z.string().optional(),
       approval: Approval.default("auto-edit"),
       mode: z.string().default("orchestrator"),
       /** Extra instructions appended to the orchestrator playbook. */
@@ -252,6 +258,8 @@ export const BatonConfig = z.object({
       worker: z.string().default("codex"),
       /** Model for workers on the default worker agent (empty = the agent's own default). */
       model: z.string().optional(),
+      /** Reasoning effort for workers on the default worker agent (empty = the agent's own default). */
+      effort: z.string().optional(),
     })
     .default({ approval: "ask", worker: "codex" }),
   agents: z.record(z.string(), AgentConfig).default({}),
@@ -478,6 +486,8 @@ export const BatonConfig = z.object({
       reviewer: z.string().optional(),
       /** Model for reviews by the configured reviewer agent (empty = the agent's default). */
       reviewer_model: z.string().optional(),
+      /** Reasoning effort for reviews by the configured reviewer agent (empty = the agent's default). */
+      reviewer_effort: z.string().optional(),
       /**
        * What happens to a worktree when its agent is removed (killed, exited, merged, run ended).
        * merged/always: the folder is deleted; work that isn't merged is first committed to the agent's

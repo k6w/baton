@@ -25,6 +25,19 @@ export interface DetectResult {
 export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max"
 export const EFFORT_LEVELS: readonly EffortLevel[] = ["low", "medium", "high", "xhigh", "max"]
 
+/**
+ * Check a requested effort against what an agent supports. `level` is the normalised level to use;
+ * `problem` says why there is none (the agent has no effort setting, or not that level).
+ */
+export function resolveEffort(value: string | undefined, supported: readonly string[] | undefined): { level?: EffortLevel; problem?: string } {
+  const want = value?.trim().toLowerCase()
+  if (!want) return {}
+  if (!supported?.length) return { problem: "has no effort setting" }
+  const hit = supported.find((l) => l === want)
+  if (!hit) return { problem: `doesn't support effort "${want}" (it has ${supported.join(", ")})` }
+  return { level: hit as EffortLevel }
+}
+
 /** One model an agent offers, with what the agent says about it. */
 export interface ModelDetail {
   id: string
@@ -49,6 +62,11 @@ export interface AdapterCapabilities {
   /** Accepts extra MCP servers (needed for the bus). */
   mcp: boolean
   models: string[]
+  /**
+   * Reasoning effort levels the agent can run at (absent: it has no such setting). Per-model levels,
+   * where the agent reports them, are in `modelDetails`.
+   */
+  efforts?: EffortLevel[]
 }
 
 export interface McpServerSpec {
@@ -73,6 +91,8 @@ export interface SessionConfig {
   name: string
   cwd: string
   model?: string
+  /** Reasoning effort to start with (only for adapters whose capabilities list `efforts`). */
+  effort?: EffortLevel
   provider?: ProviderSpec
   /** Extra system prompt appended to the agent's own (role, baton instructions). */
   systemPrompt?: string
@@ -111,6 +131,12 @@ export interface AgentSession {
   /** Answer a `question.requested` (question text → answer); `null` = declined / cancelled. */
   answerQuestion?(requestId: string, answers: Record<string, string> | null): Promise<void>
   setModel?(model: string): Promise<void>
+  /**
+   * Change the reasoning effort mid-session. Resolves "now" when the very next request uses it, or
+   * "next-turn" when it applies from the agent's next turn. Adapters without it only take the
+   * effort at start (`SessionConfig.effort`): a change applies from the agent's next session.
+   */
+  setEffort?(effort: EffortLevel): Promise<"now" | "next-turn">
   /**
    * Change how freely the agent acts, mid-session (autonomy switches). Takes effect for the
    * agent's next action/turn. Adapters without it keep their start-up mode; Baton's policy

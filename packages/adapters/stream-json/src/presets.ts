@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import type { McpServerSpec, SessionConfig } from "../../../protocol/src/index.ts"
-import { runCapture } from "../../../protocol/src/index.ts"
+import { EFFORT_LEVELS, runCapture } from "../../../protocol/src/index.ts"
 import { buildEnv as claudeEnv, permissionModeFor } from "../../claude/src/options.ts"
 import type { AuthResult, StreamJsonPreset } from "./types.ts"
 
@@ -111,7 +111,8 @@ export const claudeCliPreset: StreamJsonPreset = {
     if (cfg.model) args.push("--model", cfg.model)
     if (cfg.systemPrompt) args.push("--append-system-prompt", cfg.systemPrompt)
     if (launch.resumeId) args.push("--resume", launch.resumeId)
-    const effort = opt(cfg, "effort", isStr)
+    // Baton's effort setting, else the profile's own `options.effort`; fixed at start (a change applies from the next session)
+    const effort = cfg.effort ?? opt(cfg, "effort", isStr)
     if (effort) args.push("--effort", effort)
     const maxTurns = opt(cfg, "maxTurns", isNum)
     if (maxTurns) args.push("--max-turns", String(maxTurns))
@@ -140,6 +141,7 @@ export const claudeCliPreset: StreamJsonPreset = {
     permissions: true,
     mcp: true,
     models: ["sonnet", "opus", "haiku"],
+    efforts: [...EFFORT_LEVELS],
   },
   detectAuth: claudeAuth,
   installHint: "install Claude Code: https://claude.com/claude-code",

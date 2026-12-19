@@ -12,6 +12,7 @@ import type { AgentView } from "@batonsh/protocol"
 import { mix, type ResolvedTheme } from "@batonsh/themes"
 import { highlightCode, langFromPath } from "./highlight.ts"
 import { renderMarkdown } from "./markdown.ts"
+import { modelWithEffort } from "./models.ts"
 import { maskDeep, maskGen } from "./ui/mask.ts"
 import { pairChangedLines, type WordSpan, wordDiff } from "./word-diff.ts"
 
@@ -1067,7 +1068,7 @@ export function identityLines(agent: AgentView, ctx: { theme: ResolvedTheme; gly
   const values: Record<string, string | undefined> = {
     adapter: undefined,
     version: agent.version ? `v${agent.version.replace(/^v/, "")}` : undefined,
-    model: agent.model,
+    model: modelWithEffort(agent.model, agent.effort),
     dir,
     approval: agent.approval,
     role: agent.role,

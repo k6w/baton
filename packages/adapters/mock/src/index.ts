@@ -28,6 +28,8 @@ import {
   deferred,
   diffLines,
   diffStat,
+  type EffortLevel,
+  type ModelDetail,
   newId,
   type PromptInput,
   type SessionConfig,
@@ -105,7 +107,15 @@ export const mockAdapter: AgentAdapter = {
       permissions: true,
       mcp: true,
       models: ["mock-fast", "mock-smart"],
+      efforts: ["low", "medium", "high"],
     }
+  },
+  /** The fast model has fewer effort levels than the smart one (tests for per-model checks). */
+  async modelDetails(): Promise<ModelDetail[]> {
+    return [
+      { id: "mock-fast", efforts: ["low", "medium"] },
+      { id: "mock-smart", efforts: ["low", "medium", "high"] },
+    ]
   },
   async start(cfg: SessionConfig, ctx): Promise<AgentSession> {
     return new MockSession(cfg, ctx.emit, ctx.signal)
@@ -148,7 +158,7 @@ class MockSession implements AgentSession {
     signal.addEventListener("abort", () => void this.close())
     queueMicrotask(() => {
       this.emit({ type: "agent.session", data: { sessionId: this.sessionId } })
-      this.emit({ type: "agent.updated", data: { version: "1.0.0", model: cfg.model ?? "mock-fast" } })
+      this.emit({ type: "agent.updated", data: { version: "1.0.0", model: cfg.model ?? "mock-fast", ...(cfg.effort ? { effort: cfg.effort } : {}) } })
       this.emit({ type: "agent.status", data: { status: "ready" } })
     })
   }
@@ -190,6 +200,14 @@ class MockSession implements AgentSession {
 
   async answerQuestion(requestId: string, answers: Record<string, string> | null): Promise<void> {
     this.pendingQuestions.get(requestId)?.resolve(answers)
+  }
+
+  /** The mock changes effort at once (tests read it back from agent.updated). */
+  async setEffort(effort: EffortLevel): Promise<"now" | "next-turn"> {
+    if (this.closed) throw new Error("mock session is closed")
+    this.cfg = { ...this.cfg, effort }
+    this.emit({ type: "agent.updated", data: { effort } })
+    return "now"
   }
 
   async setApproval(mode: ApprovalMode): Promise<void> {

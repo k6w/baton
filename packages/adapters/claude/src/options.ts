@@ -102,6 +102,7 @@ export function baseOptions(cfg: SessionConfig, binary: string): Options {
     pathToClaudeCodeExecutable: binary,
     env: buildEnv(cfg),
     ...(cfg.model ? { model: cfg.model } : {}),
+    ...(cfg.effort ? { effort: cfg.effort } : {}),
     permissionMode: mode,
     // lets Baton's run-wide autonomy switch this session into yolo later (setPermissionMode);
     // the session only bypasses permissions once that mode is actually set

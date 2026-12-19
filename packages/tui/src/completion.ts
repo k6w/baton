@@ -5,7 +5,7 @@ import { FRAME_STYLES, listThemes, STYLES } from "@batonsh/themes"
 import { detectedAgents } from "./agents.ts"
 import { fileIndexFor, formatBytes } from "./file-index.ts"
 import { fuzzyFilter } from "./fuzzy.ts"
-import { modelDetailFor, modelsFor } from "./models.ts"
+import { effortLevelsFor, modelDetailFor, modelsFor } from "./models.ts"
 
 export interface Completion {
   /** Full input value after accepting. */
@@ -82,6 +82,7 @@ export const REMOTE_COMMANDS: Record<string, string> = {
   autonomy: "/autonomy <normal|ask|auto|yolo> — how freely every agent acts (shift+tab)",
   yolo: "/yolo — toggle YOLO: no prompts, no sandbox, every agent",
   model: "/model <agent|orchestrator> <model> — the agent's models are suggested (the lead can be set before its first prompt)",
+  effort: "/effort <agent|orchestrator> <level> — reasoning effort (low … max) for agents that support it; the lead can be set before its first prompt",
   label: "/label <agent> <text>",
   rename: "/rename <agent> <new-name>",
   agents: "/agents — installed adapters + auth",
@@ -164,6 +165,23 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
         return { replace: `/model ${who} ${m}`, label: m, detail: m === current ? "current" : about || (adapter ?? ""), hits }
       })
   }
+  // /effort <agent> <level>: the levels that agent supports
+  const eff = /^\/effort\s+(\S+)\s+(\S*)$/.exec(input)
+  if (eff) {
+    const [, who = "", q = ""] = eff
+    const a = [...run.agents.values()].find((x) => x.name.toLowerCase() === who.toLowerCase())
+    const lead = !a && /^(orchestrator|lead)$/i.test(who)
+    const orch = lead && run.orchestratorId ? run.agents.get(run.orchestratorId) : undefined
+    const target = orch ?? a
+    const adapter = target ? target.adapter : lead ? config.orchestrator.agent : undefined
+    const model = target ? target.model : lead ? (run.leadModel ?? config.orchestrator.model) : undefined
+    const current = target ? target.effort : lead ? (run.leadEffort ?? config.orchestrator.effort) : undefined
+    const levels = effortLevelsFor(client, adapter, model)
+    if (!levels.length) return adapter ? [{ replace: input, label: "not supported", detail: `${adapter} has no effort setting`, hits: [] }] : []
+    return levels
+      .filter((l) => l.startsWith(q.toLowerCase()) && l !== q)
+      .map((l) => ({ replace: `/effort ${who} ${l}`, label: l, detail: l === current ? "current" : (adapter ?? ""), hits: [] }))
+  }
   // /command
   const cmd = /^\/(\w*)$/.exec(input)
   if (cmd) {
@@ -196,6 +214,9 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
         options = FEATURES.map((f) => ({ v: f.key, d: `${config.features?.[f.key] ? "on" : "off"} · ${f.what}` }))
         break
       case "model":
+        options = [...(run.orchestratorId ? [] : [{ v: "orchestrator", d: `the lead, before its first prompt · ${config.orchestrator.agent}` }]), ...agents()]
+        break
+      case "effort":
         options = [...(run.orchestratorId ? [] : [{ v: "orchestrator", d: `the lead, before its first prompt · ${config.orchestrator.agent}` }]), ...agents()]
         break
       case "label":

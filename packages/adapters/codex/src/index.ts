@@ -4,11 +4,13 @@
  * `codex app-server generate-ts` (codex-cli 0.162.1) — regenerate when bumping Codex.
  */
 import type { AgentAdapter } from "@batonsh/protocol"
-import { defineAdapter, which } from "@batonsh/protocol"
+import { defineAdapter, EFFORT_LEVELS, which } from "@batonsh/protocol"
 import { codexModels, detectCodex } from "./detect.ts"
+import { probeCodexModels } from "./models.ts"
 import { CodexSession } from "./session.ts"
 
 export { approvalSettings, appServerArgs, mcpConfigArgs } from "./config.ts"
+export { toDetails as codexModelDetails } from "./models.ts"
 export { CodexTranslator } from "./translator.ts"
 
 export const codexAdapter: AgentAdapter = defineAdapter({
@@ -30,7 +32,14 @@ export const codexAdapter: AgentAdapter = defineAdapter({
     permissions: true,
     mcp: true,
     models: codexModels(),
+    efforts: [...EFFORT_LEVELS],
   }),
+
+  /** The models codex offers, with the efforts each supports (asked from its app-server). */
+  async modelDetails(detected) {
+    const bin = detected?.path ?? which("codex")
+    return bin ? probeCodexModels(bin) : []
+  },
 
   async start(cfg, ctx) {
     const bin = which(cfg.command ?? "codex")

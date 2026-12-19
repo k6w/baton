@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "no
 import { dirname, join } from "node:path"
 import { mockAdapter } from "@batonsh/adapter-mock"
 import { stateDir } from "@batonsh/kernel"
-import { type AgentAdapter, type DetectResult, type ModelDetail, which } from "@batonsh/protocol"
+import { type AgentAdapter, type DetectResult, type EffortLevel, type ModelDetail, which } from "@batonsh/protocol"
 
 type Loader = () => Promise<AgentAdapter[]>
 
@@ -120,6 +120,20 @@ export class AdapterRegistry {
     const out = { models, details }
     this.modelCache.set(id, { ...out, at: Date.now() })
     return out
+  }
+
+  /**
+   * The effort levels `model` of this agent supports: its own list when the agent reports the model
+   * (a reported model with no levels has no effort setting), else the agent's general list. undefined: none.
+   */
+  async effortsFor(id: string, model?: string): Promise<EffortLevel[] | undefined> {
+    const general = this.adapters.get(id)?.capabilities().efforts
+    if (!model) return general
+    const detail = await this.modelInfo(id).then(
+      (r) => r.details.find((d) => d.id === model),
+      () => undefined,
+    )
+    return detail ? (detail.efforts ?? []) : general
   }
 
   /**

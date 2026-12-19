@@ -15,7 +15,7 @@ import { useUi } from "../context.ts"
 import { layoutLabel } from "../layout-presets.ts"
 import { type Line, type Seg, width as sw } from "../lines.ts"
 import { fmtMem, memPressure } from "../memory.ts"
-import { contextPct } from "../models.ts"
+import { contextPct, modelWithEffort } from "../models.ts"
 import { burnRate, ctxBar, formatElapsed, parseAnsi, StatusCommand, statusPayload } from "../status-line.ts"
 import { onColor } from "../ui/Frame.tsx"
 import { toStyled } from "../ui/styled.ts"
@@ -264,7 +264,10 @@ export function StatusBar(props: { width: number }) {
         const text = presenceText(run.viewers, ui.me, 2)
         return text ? { text: `◎ ${text}`, fg: t.info } : undefined
       })(),
-      model: lead?.model || run.leadModel ? { text: (lead?.model ?? run.leadModel)!, fg: t.statusText } : undefined,
+      model: (() => {
+        const text = lead ? modelWithEffort(lead.model, lead.effort) : modelWithEffort(run.leadModel, run.leadEffort)
+        return text ? { text, fg: t.statusText } : undefined
+      })(),
       ctx: ctx !== undefined ? { text: `ctx ${ctx}%`, fg: ctxTone(ctx, t), bold: ctx >= 80 } : undefined,
       ctx_bar:
         ctx !== undefined

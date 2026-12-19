@@ -125,6 +125,13 @@ describe("options", () => {
     expect(baseOptions({ ...cfg, options: { settingSources: [] } }, "claude").settingSources).toEqual([])
   })
 
+  test("effort: Baton's setting becomes the SDK's effort option; unset sends none; a profile's own options.effort still works", () => {
+    const cfg: SessionConfig = { agentId: "a", name: "a", cwd: "/w", approval: "ask", mcpServers: [] }
+    expect(baseOptions({ ...cfg, effort: "xhigh" }, "claude").effort).toBe("xhigh")
+    expect("effort" in baseOptions(cfg, "claude")).toBe(false)
+    expect(baseOptions({ ...cfg, options: { effort: "low" } }, "claude").effort).toBe("low")
+  })
+
   test("IDE auto-connect is off for workers unless the user sets it", () => {
     expect(buildEnv({}, {}).CLAUDE_CODE_AUTO_CONNECT_IDE).toBe("0")
     expect(buildEnv({}, { CLAUDE_CODE_AUTO_CONNECT_IDE: "1" }).CLAUDE_CODE_AUTO_CONNECT_IDE).toBe("1")

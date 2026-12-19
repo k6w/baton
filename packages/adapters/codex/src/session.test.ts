@@ -39,6 +39,35 @@ const until = async (cond: () => boolean, ms = 3_000) => {
 }
 
 describe("codex session lifecycle (fake app-server)", () => {
+  test.skipIf(process.platform === "win32")("effort: the start effort rides turn/start, and setEffort applies from the next turn", async () => {
+    const logs: string[] = []
+    const ac = new AbortController()
+    const ctx = { emit: () => {}, log: (_: string, m: string) => logs.push(m), signal: ac.signal }
+    const cfg = {
+      agentId: "a",
+      name: "a",
+      cwd: tempWorkspace(),
+      mcpServers: [],
+      approval: "auto",
+      effort: "high",
+      options: { shellDiffs: false },
+    } as unknown as SessionConfig
+    const s = new CodexSession(cfg, ctx as never, { bin: fakeBin("echo-turn") })
+    const effortOf = (n: number) => {
+      const m = logs.filter((l) => l.includes("turn-params:"))[n]
+      return m ? (JSON.parse(m.slice(m.indexOf("turn-params:") + "turn-params:".length)) as { effort?: string }).effort : "no turn yet"
+    }
+    await s.start()
+    await s.prompt({ text: "one" })
+    await until(() => logs.some((l) => l.includes("turn-params:")))
+    expect(effortOf(0)).toBe("high")
+    expect(await s.setEffort("low")).toBe("next-turn")
+    await s.prompt({ text: "two" })
+    await until(() => logs.filter((l) => l.includes("turn-params:")).length === 2)
+    expect(effortOf(1)).toBe("low")
+    await s.close()
+  })
+
   // Regression: an approval codex raised outside a turn left the worker in awaiting_approval for good
   test.skipIf(process.platform === "win32")("approval requested outside a turn: answer reaches codex, status returns to ready", async () => {
     const events: AgentEvent[] = []

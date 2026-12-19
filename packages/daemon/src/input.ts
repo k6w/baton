@@ -9,7 +9,7 @@
  */
 import { resolve } from "node:path"
 import { addNote, FEATURES, type FeatureKey, isFeature, readNotes, setFeature } from "@batonsh/kernel"
-import { runCapture, shellCommand } from "@batonsh/protocol"
+import { resolveEffort, runCapture, shellCommand } from "@batonsh/protocol"
 import { forgetRawConfig } from "./extra-config.ts"
 import { fetchIssue, issueTask, openPr, planPr } from "./github.ts"
 import { moveSession, projectWarning } from "./move.ts"
@@ -90,6 +90,7 @@ export const DAEMON_COMMANDS: Record<string, string> = {
   autonomy: "/autonomy <normal|ask|auto|yolo> — how freely every agent acts (shift+tab cycles)",
   yolo: "/yolo — toggle YOLO for every agent: no prompts, no sandbox",
   model: "/model <name> <model> — switch an agent's model",
+  effort: "/effort [<name|orchestrator> <level>] — reasoning effort (low … max) for agents that support it; no arguments lists them",
   label: "/label <name> <text> — set an agent's card label",
   rename: "/rename <name> <new-name>",
   agents: "/agents — list agents and installed adapters",
@@ -136,7 +137,7 @@ export async function handleInput(
 ): Promise<InputResult> {
   const text = raw.trim()
   // while /new switches runs nothing may start a lead in the old one; stopping things stays possible (!interrupt, /kill)
-  if (isStartingNewChat(rt) && !/^(!(?!!)|\/kill\b)/.test(text)) throw new Error("starting a new chat — try again in a moment")
+  if (isStartingNewChat(rt) && (opts.plain || !/^(!(?!!)|\/kill(\s|$))/.test(text))) throw new Error("starting a new chat — try again in a moment")
   const mode = opts.delivery === "steer" || opts.delivery === "queue" ? opts.delivery : undefined
   if (!text) return { routedTo: [] }
   if (opts.plain) {
@@ -484,6 +485,46 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
       await a.session.setModel(args[1])
       rt.emit({ type: "agent.updated", data: { model: args[1] } }, a.info.agentId)
       return { routedTo: [a.info.name], command: cmd }
+    }
+    case "effort": {
+      if (!args[0]) {
+        const lines = [...rt.agents.values()]
+          .filter((a) => !a.closing)
+          .map((a) => `${a.info.name}: ${a.info.effort ?? "default"}${a.caps.efforts?.length ? ` (${a.caps.efforts.join(" | ")})` : " (no effort setting)"}`)
+        const pending = rt.state.leadEffort ?? rt.config.orchestrator.effort
+        if (!rt.orchestrator()) lines.unshift(`orchestrator (not started): ${pending ?? "default"}`)
+        return { routedTo: [], command: cmd, output: lines.join("\n") || "no agents yet" }
+      }
+      const level = args[1]
+      if (!level) throw new Error("usage: /effort <name|orchestrator> <level>")
+      // the lead doesn't exist until the first prompt: the choice is kept and the lead starts with it
+      if (/^(orchestrator|lead)$/i.test(args[0]) && !rt.orchestrator()) {
+        if (!rt.config.orchestrator.enabled) throw new Error("orchestrator is disabled (orchestrator.enabled = false)")
+        if (/^(default|off|none)$/i.test(level)) {
+          rt.emit({ type: "orch.effort", data: {} })
+          return { routedTo: [], command: cmd, output: "the orchestrator will start with its default effort" }
+        }
+        const ref = rt.config.orchestrator.agent
+        const adapter = rt.registry.get(rt.config.agents[ref]?.adapter ?? ref)
+        const lm = rt.state.leadModel ?? rt.config.orchestrator.model
+        const r = resolveEffort(level, await rt.registry.effortsFor(adapter?.id ?? ref, lm))
+        if (!r.level) throw new Error(`not supported by ${adapter?.displayName ?? ref}: it ${r.problem}`)
+        rt.emit({ type: "orch.effort", data: { effort: r.level } })
+        return { routedTo: [], command: cmd, output: `the orchestrator will start with effort ${r.level}` }
+      }
+      const a = /^(orchestrator|lead)$/i.test(args[0]) ? rt.orchestrator()! : byName(args[0])
+      if (/^(default|off|none)$/i.test(level))
+        throw new Error(`${a.info.name} is running: pick a level (${a.caps.efforts?.join(", ") ?? "none"}); default applies from a new session`)
+      const r = resolveEffort(level, await rt.registry.effortsFor(a.info.adapter, a.info.model))
+      if (!r.level) throw new Error(`not supported by ${a.info.name} (${a.adapter.displayName}): it ${r.problem}`)
+      const when = a.session?.setEffort ? await a.session.setEffort(r.level) : "next-session"
+      rt.emit({ type: "agent.updated", data: { effort: r.level } }, a.info.agentId)
+      const note = {
+        now: "",
+        "next-turn": " — applies from its next turn",
+        "next-session": " — applies from its next session (it can't change while running; /resume or respawn it)",
+      }[when]
+      return { routedTo: [a.info.name], command: cmd, output: `${a.info.name}: effort ${r.level}${note}` }
     }
     case "label": {
       const a = byName(args[0])

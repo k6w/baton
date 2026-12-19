@@ -31,6 +31,10 @@ describe("presets: command lines", () => {
       "--fork-session",
     )
     expect(claudeCliPreset.buildArgs(cfg({ approval: "auto" }), { binary: "claude" })).toContain("auto")
+    // Baton's effort setting wins over the profile's own options.effort
+    expect(claudeCliPreset.buildArgs(cfg({ effort: "max", options: { effort: "low" } }), { binary: "claude" }).join(" ")).toContain("--effort max")
+    expect(claudeCliPreset.buildArgs(cfg({ effort: "max" }), { binary: "claude" }).join(" ")).not.toContain("--effort low")
+    expect(claudeCliPreset.capabilities.efforts).toEqual(["low", "medium", "high", "xhigh", "max"])
   })
 
   test("amp", () => {

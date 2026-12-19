@@ -5,8 +5,47 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+**New chat, and the lead's model before the first prompt**
+- `/new [force]` ends this chat and starts an empty one without restarting Baton. Agents are stopped, the old run stays in `/history` and `/resume` brings it back. It refuses while an agent has unmerged worktree changes (exited agents count; the message names their branch) until you say `/new force`; the worktrees stay recoverable. Input is held back for the moment it takes, except `!` interrupts and `/kill`.
+- `/model orchestrator <model>` (or `lead`) now works before the first prompt: the lead starts with that model, it shows in the status bar and the empty pane, and it survives `/new`. `/model` completion offers `orchestrator` and the lead adapter's models.
+
+**Reasoning effort**
+- Set how hard an agent thinks, for the agents that support it: Claude Code (SDK and `claude-cli`) and Codex take `low`, `medium`, `high`, `xhigh` or `max` (levels are checked against the chosen model's own list where the agent reports it: Claude's model list, Codex's `model/list`); other agents have no effort setting and say "not supported by <agent>" instead of ignoring it.
+- `/effort <agent|orchestrator> <level>` changes it on a running agent (Claude: for its very next request; Codex: from its next turn; `claude-cli`: from its next session, the message says which) and `/effort` alone lists every agent's level. Before the first prompt `/effort orchestrator <level>` is kept for the lead, like the lead's model, and survives `/new`.
+- Settings: `orchestrator.effort`, `defaults.effort` (workers on the default worker agent), `workspace.reviewer_effort`, `effort` in an `[agents.*]` profile and in a role (also `effort:` in a role file), each a picker over the levels the chosen agent supports. The lead can pass `effort` to `spawn_agent` per task. An effort shows next to the model on the card and in the status bar when one is set.
+
+**Project folder**
+- Baton no longer lands in your home folder or the filesystem root by walking up: the nearest `.git` (folder or file), `.baton/config.toml` or `.baton/state.db` wins, home and `/` are skipped when walking up (starting in home still works), and with no marker the folder you are in is the project. A stray `~/.baton` or a dotfiles repo no longer captures every folder below it; Windows paths compare case-insensitively. The "wrong project" banner and `baton move` follow the same rules, and the empty chat shows the folder in use.
+
+**Agents and reviewers**
+- Agent pickers (`/spawn`, `/settings`, default worker and reviewer) list only the agents installed here, never the mock one. Fixed: Enter in the `/settings` search skipped agents (it took two steps).
+- Reviewer: pick the reviewing agent and its model with `workspace.reviewer_model` (empty: the agent's default).
+- No duplicate agents: names are reserved while an agent starts, a run is resumed once, and cards left by a dead daemon are cleared.
+- Killing is fast: sessions close within a bounded time and the agent's process tree is ended.
 - A worker is stopped once its work is merged (`workspace.kill_merged`, on by default); `/undo` still works.
 - Fewer false alarms: scope warnings skip tests/benches of claimed files, new files beside a claim, lockfiles and files the brief names, and arrive once per turn; "Conflict ahead" is said once per pair.
+- Acceptance checks, house-rule checks and merge verifies are queued (`resources.max_checks`, default 1) so several test suites don't starve each other. A check's whole process tree is ended on timeout, cancel and exit, and one that failed only because the machine was overloaded is reported as inconclusive.
+
+**Closing Baton, and the web view as the interface**
+- Closing Baton (ctrl+c twice, `/quit`, closing the window) now stops the team and everything it started. `/detach` leaves it running once; `daemon.background = true` does so every time.
+- `baton web` (also `baton --web`, or `ui.start = "web"`) runs Baton with the web view as its interface and no TUI, opens your browser (`--no-open` to skip) and stops everything on ctrl+c. `baton web --stop`, `--share`, `--devices` and `--revoke` still manage a running web view.
+
+**Speed**
+- Event pipeline: events are sent to clients in batches, the timeline updates incrementally and process sampling is cached.
+- TUI render caches: markdown and styled text are cached and drawn in blocks.
+
+**Streamer mode**
+- `/streamer` (or `ui.streamer = true`) masks secrets, emails, IPs, phone numbers, your home path and your hostname on screen, and hides share links.
+
+**Disk clean-up**
+- Worktree folders are removed when their agent is done; work that isn't merged is first committed to the agent's branch (`baton wip: …`) and resuming the run checks it out again. Cloned dependency folders are cleaned up too.
+- `baton clean` (`--dry-run`, `--all`, `--yes`) and `/clean` show what Baton keeps on disk per project and remove it; the daemon also sweeps periodically. The new `[storage]` settings set how long history (`run_days`, 30), run artifacts (`artifact_days`, 14; `artifact_max_mb`, 500), stray worktree folders (`stray_days`, 7) are kept, and how often the sweep runs (`sweep_every_min`, 60).
+
+**Behaviour changes**
+- `/quit` and closing the window now stop the agents (it used to leave them running).
+- Plain `baton web` now runs in the foreground, opens a browser and stops everything on ctrl+c; it used to start the web view in the daemon and return.
+- Worktree folders are no longer kept after an agent ends (`workspace.cleanup = "merged"` or `"always"`); unmerged work lives on its branch. `"never"` keeps them.
+- Daemons started by `baton move` and `baton update` are bound to the session that reconnects to them and stop when it ends.
 
 ## 0.5.3 — 2026-11-29
 

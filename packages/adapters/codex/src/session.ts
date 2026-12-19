@@ -46,6 +46,7 @@ export class CodexSession implements AgentSession {
   private translator: CodexTranslator
   private threadId: string | undefined
   private model: string | undefined
+  private effort: string | undefined
   /** True from sending turn/start until turn/completed. */
   private running = false
   private queue: PromptInput[] = []
@@ -70,6 +71,7 @@ export class CodexSession implements AgentSession {
     private readonly opts: CodexSessionOptions,
   ) {
     this.model = cfg.model
+    this.effort = cfg.effort
     this.translator = new CodexTranslator((e) => ctx.emit(e), {
       keepRaw: process.env.BATON_KEEP_RAW === "1",
       log: (level, msg) => ctx.log(level, msg),
@@ -272,7 +274,12 @@ export class CodexSession implements AgentSession {
     this.turnIdle = deferred<void>()
     const text = promptText(input)
     this.translator.notePrompt(input.text)
-    const params: TurnStartParams = { threadId: this.threadId, input: textInput(text), model: this.model ?? null }
+    const params: TurnStartParams = {
+      threadId: this.threadId,
+      input: textInput(text),
+      model: this.model ?? null,
+      ...(this.effort ? { effort: this.effort } : {}),
+    }
     // autonomy switched mid-session: override approval + sandbox from this turn on
     if (this.approvalOverride) {
       params.approvalPolicy = this.approvalOverride.approvalPolicy
@@ -358,6 +365,13 @@ export class CodexSession implements AgentSession {
   async setModel(model: string): Promise<void> {
     // Applied on the next turn/start ("override the model for this turn and subsequent turns").
     this.model = model
+  }
+
+  /** Applied on the next turn/start ("override the reasoning effort for this turn and subsequent turns"). */
+  async setEffort(effort: string): Promise<"now" | "next-turn"> {
+    this.assertAlive()
+    this.effort = effort
+    return "next-turn"
   }
 
   resumeId(): string | undefined {

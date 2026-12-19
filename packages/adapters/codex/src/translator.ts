@@ -35,6 +35,7 @@ import type { ThreadItem } from "./generated/v2/ThreadItem.ts"
 import type { ToolRequestUserInputParams } from "./generated/v2/ToolRequestUserInputParams.ts"
 import type { ToolRequestUserInputResponse } from "./generated/v2/ToolRequestUserInputResponse.ts"
 import type { Turn } from "./generated/v2/Turn.ts"
+import { quotaFromSnapshot } from "./rate-limits.ts"
 
 type RpcId = number | string
 type ToolCallData = Extract<AgentEvent, { type: "tool.call" }>["data"]
@@ -95,6 +96,10 @@ export class CodexTranslator {
    * totals): subtracted so `usage.updated` only counts what this session spent.
    */
   private usageOffset: TokenTotals | undefined
+  /** What earlier threads of this session spent (`/clear` moves to a new thread): added on top. */
+  private carried: TokenTotals = { input: 0, cached: 0, output: 0, reasoning: 0 }
+  /** The session totals last reported. */
+  private sessionTotals: TokenTotals = { input: 0, cached: 0, output: 0, reasoning: 0 }
 
   constructor(
     private readonly sink: (e: AgentEvent) => void,
@@ -129,6 +134,30 @@ export class CodexTranslator {
   }
 
   /** Record the native thread id (emits `agent.session` once per id). */
+  /**
+   * `/clear`: the session continues on a new, empty thread. Its token totals start at zero, so what
+   * was spent so far is carried over (the session's totals never go back), and the context is empty.
+   */
+  switchThread(threadId: string): void {
+    this.carried = this.sessionTotals
+    this.usageOffset = { input: 0, cached: 0, output: 0, reasoning: 0 }
+    this.threadId = undefined
+    this.setThread(threadId)
+    const t = this.sessionTotals
+    this.emit({
+      type: "usage.updated",
+      data: {
+        input: Math.max(0, t.input - t.cached),
+        cachedInput: t.cached,
+        output: t.output,
+        reasoning: t.reasoning,
+        contextTokens: 0,
+        source: "reported",
+        mode: "cumulative",
+      },
+    })
+  }
+
   setThread(threadId: string): void {
     if (this.threadId === threadId) return
     this.threadId = threadId
@@ -256,7 +285,10 @@ export class CodexTranslator {
         // No baseline seen before our first turn: the thread's prior total is this total minus
         // the call that produced it.
         if (!this.usageOffset) this.usageOffset = subTotals(total, totals(usage.last))
-        const t = subTotals(total, this.usageOffset)
+        const t = addTotals(subTotals(total, this.usageOffset), this.carried)
+        this.sessionTotals = t
+        // the window in use: the latest request's prompt and reply (Codex's own context meter reads this)
+        const ctx = usage.last.totalTokens || usage.last.inputTokens + usage.last.outputTokens
         return this.emit({
           type: "usage.updated",
           data: {
@@ -264,10 +296,16 @@ export class CodexTranslator {
             cachedInput: t.cached,
             output: t.output,
             reasoning: t.reasoning,
+            ...(ctx > 0 && usage.modelContextWindow ? { contextTokens: ctx, contextLimit: usage.modelContextWindow } : {}),
             source: "reported",
             mode: "cumulative",
           },
         })
+      }
+      case "account/rateLimits/updated": {
+        const q = quotaFromSnapshot((params as NotificationParams<"account/rateLimits/updated">).rateLimits)
+        if (q) this.emit({ type: "quota.updated", data: q })
+        return
       }
       case "error": {
         const p = params as NotificationParams<"error">
@@ -1015,6 +1053,10 @@ interface TokenTotals {
 function totals(b: Partial<Record<"inputTokens" | "cachedInputTokens" | "outputTokens" | "reasoningOutputTokens", number>> | undefined): TokenTotals {
   const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0)
   return { input: n(b?.inputTokens), cached: n(b?.cachedInputTokens), output: n(b?.outputTokens), reasoning: n(b?.reasoningOutputTokens) }
+}
+
+function addTotals(a: TokenTotals, b: TokenTotals): TokenTotals {
+  return { input: a.input + b.input, cached: a.cached + b.cached, output: a.output + b.output, reasoning: a.reasoning + b.reasoning }
 }
 
 function subTotals(a: TokenTotals, b: TokenTotals): TokenTotals {

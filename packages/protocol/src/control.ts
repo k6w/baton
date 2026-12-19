@@ -244,6 +244,17 @@ export interface Snapshot {
   planDoc?: PlanDocView
   /** Open "turn this into a rule?" offers (learning from corrections). */
   learnOffers?: LearnOfferView[]
+  /** Rate limits / quota per vendor, as the agents last reported them. */
+  quota?: QuotaView[]
+}
+
+/** A vendor's rate limits / quota as last reported (quota.updated, windows merged by id). */
+export interface QuotaView {
+  vendor: string
+  windows: { id: string; label?: string; usedPct: number; windowMins?: number; resetsAt?: number }[]
+  status?: "ok" | "warning" | "limited"
+  plan?: string
+  ts: number
 }
 
 /** One change to the team's PLAN doc: who, when, which section ("*" = the whole doc), the version it made. */

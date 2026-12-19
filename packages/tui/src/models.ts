@@ -5,6 +5,7 @@
 import type { EffortLevel, ModelDetail } from "@batonsh/protocol"
 import type { BatonClient } from "@batonsh/sdk"
 import { createStore } from "solid-js/store"
+import { contextMeter } from "./context-meter.ts"
 
 const [cache, setCache] = createStore<Record<string, string[]>>({})
 const [details, setDetails] = createStore<Record<string, ModelDetail[]>>({})
@@ -82,19 +83,9 @@ export interface ContextSource {
 
 /**
  * How full an agent's context window is (0–100), or undefined when the agent doesn't say. Only
- * reported numbers count (`contextPct`, or `contextTokens` / `contextLimit`, the limit falling back to
- * the model's window): summing input tokens would count the whole session, not the window.
+ * reported numbers count (`contextPct`, or `contextTokens` / `contextLimit`): never a window guessed
+ * from the model name, and summing input tokens would count the whole session, not the window.
  */
 export function contextPct(a: ContextSource | undefined): number | undefined {
-  if (!a) return undefined
-  const u = a.usage
-  if (typeof u.contextPct === "number") return clampPct(u.contextPct)
-  if (u.contextTokens === undefined) return undefined
-  const limit = u.contextLimit ?? contextLimit(a.model)
-  if (!limit) return undefined
-  return clampPct((u.contextTokens / limit) * 100)
-}
-
-function clampPct(n: number): number {
-  return Math.max(0, Math.min(100, Math.round(n)))
+  return contextMeter(a)?.pct
 }

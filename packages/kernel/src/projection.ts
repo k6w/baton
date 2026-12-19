@@ -13,6 +13,7 @@ import type {
   PendingQuestion,
   PlanDocView,
   Question,
+  QuotaView,
   Snapshot,
   TaskView,
   ToolKind,
@@ -181,6 +182,8 @@ export class RunState {
   budgetHits: { scope: string; usedUsd: number; limitUsd: number; ts: number; agentId?: string }[] = []
   /** Programs agents left running, waiting for the user to end or keep them (by batch id). */
   leftovers = new Map<string, LeftoverBatch>()
+  /** Rate limits / quota per vendor (quota.updated), as last reported. */
+  quota = new Map<string, QuotaView>()
   bus: BusMessageView[] = []
   lastSeq = 0
   totals = { toolCalls: 0, messages: 0, added: 0, removed: 0, costUsd: 0, input: 0, output: 0 }
@@ -236,6 +239,7 @@ export class RunState {
     for (const q of s.questions ?? []) r.questions.set(q.requestId, { ...q })
     for (const o of s.learnOffers ?? []) r.learnOffers.set(o.offerId, { ...o })
     for (const b of s.leftovers ?? []) r.leftovers.set(b.batchId, { ...b })
+    for (const q of s.quota ?? []) r.quota.set(q.vendor, { ...q, windows: q.windows.map((w) => ({ ...w })) })
     if (s.planDoc) r.planDoc = { ...s.planDoc, edits: [...s.planDoc.edits] }
     r.bus = [...s.bus]
     r.totals = { ...s.totals }
@@ -579,6 +583,20 @@ export class RunState {
           }
         }
         break
+      case "quota.updated": {
+        // sparse updates: windows merge by id, absent fields keep what was known
+        const prev = this.quota.get(e.data.vendor)
+        const windows = new Map((prev?.windows ?? []).map((w) => [w.id, w]))
+        for (const w of e.data.windows) windows.set(w.id, { ...windows.get(w.id), ...stripUndefined(w), id: w.id, usedPct: w.usedPct })
+        this.quota.set(e.data.vendor, {
+          vendor: e.data.vendor,
+          windows: [...windows.values()],
+          ...(e.data.status ? { status: e.data.status } : prev?.status ? { status: prev.status } : {}),
+          ...(e.data.plan ? { plan: e.data.plan } : prev?.plan ? { plan: prev.plan } : {}),
+          ts: e.ts,
+        })
+        break
+      }
       case "usage.updated":
         if (agent) {
           const u = agent.usage
@@ -949,6 +967,7 @@ export class RunState {
       workspaces: Object.fromEntries(this.workspaces),
       viewers: this.viewers,
       ...(this.leftovers.size ? { leftovers: [...this.leftovers.values()] } : {}),
+      ...(this.quota.size ? { quota: [...this.quota.values()] } : {}),
     }
   }
 

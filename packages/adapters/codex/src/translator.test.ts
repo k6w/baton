@@ -83,7 +83,16 @@ describe("fixture: edit-with-approval (shell commands behind approvals)", () => 
   test("usage is cumulative with cached input split out", () => {
     const u = ofType(events, "usage.updated")
     expect(u).toHaveLength(3)
-    expect(u[2]?.data).toEqual({ input: 40971 - 37120, cachedInput: 37120, output: 194, reasoning: 0, source: "reported", mode: "cumulative" })
+    expect(u[2]?.data).toEqual({
+      input: 40971 - 37120,
+      cachedInput: 37120,
+      output: 194,
+      reasoning: 0,
+      contextTokens: 13787,
+      contextLimit: 258400,
+      source: "reported",
+      mode: "cumulative",
+    })
     expect(u[2]?.data.costUsd).toBeUndefined()
   })
 })

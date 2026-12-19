@@ -241,7 +241,8 @@ describe("context %", () => {
     expect(contextLimit("unknown-thing")).toBeUndefined()
     // no estimate from session token totals: nothing reported, nothing shown
     expect(contextPct({ model: "sonnet", usage: { input: 100_000, cachedInput: 24_000 } })).toBeUndefined()
-    expect(contextPct({ model: "sonnet", usage: { input: 0, cachedInput: 0, contextTokens: 124_000 } })).toBe(62)
+    // no reported window: no number (never one guessed from the model name)
+    expect(contextPct({ model: "sonnet", usage: { input: 0, cachedInput: 0, contextTokens: 124_000 } })).toBeUndefined()
     expect(contextPct({ model: "x", usage: { input: 5, cachedInput: 0, contextTokens: 50, contextLimit: 200 } })).toBe(25)
     expect(contextPct({ usage: { input: 0, cachedInput: 0, contextPct: 140 } })).toBe(100)
     expect(contextPct({ model: "nope", usage: { input: 10, cachedInput: 0, contextTokens: 10 } })).toBeUndefined()

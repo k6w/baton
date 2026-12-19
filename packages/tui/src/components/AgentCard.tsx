@@ -7,9 +7,9 @@ import { createMemo } from "solid-js"
 import { agentLook, whoFn } from "../agent-style.ts"
 import { cardFieldLines, cardTemplate } from "../card-fields.ts"
 import { useUi } from "../context.ts"
+import { contextMeterSegs } from "../context-meter.ts"
 import { highlightVersion } from "../highlight.ts"
-import { checkpointSegs, clip, contextGauge, FeedRenderer, identityLines, type Line, statusLine, todoSubtitle, workspaceLine } from "../lines.ts"
-import { contextPct } from "../models.ts"
+import { checkpointSegs, clip, FeedRenderer, identityLines, type Line, statusLine, todoSubtitle, workspaceLine } from "../lines.ts"
 import { Frame, innerSize } from "../ui/Frame.tsx"
 import { maskGen } from "../ui/mask.ts"
 import { toStyled } from "../ui/styled.ts"
@@ -98,9 +98,8 @@ export function AgentCard(props: { agentId: string; width: number; height: numbe
       stallMs: ui.config.watchdog.stall_s * 1000,
       shimmer: ui.prefs.animations,
     })
-    // context window gauge, right after the status (only when the agent reports its context)
-    const reported = a.usage.contextTokens !== undefined || a.usage.contextPct !== undefined
-    const gauge = reported ? contextGauge(contextPct(a), ui.theme()) : []
+    // "ctx 42%" right after the status: only when the agent reports its context and window
+    const gauge = contextMeterSegs(a, ui.theme())
     // when it last saved a checkpoint (what a fresh session would continue from)
     const ckpt = checkpointSegs(a.checkpoint, ui.now(), ui.theme())
     const right = [...(gauge.length ? [{ text: "  " }, ...gauge] : []), ...(ckpt.length ? [{ text: "  " }, ...ckpt] : [])]

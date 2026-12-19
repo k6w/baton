@@ -167,6 +167,16 @@ export interface AgentSession {
    * still decides every permission request they surface.
    */
   setApproval?(mode: ApprovalMode): Promise<void>
+  /**
+   * `/compact`: summarise the conversation so far to free context (optional extra instructions for
+   * the summary). Only called while the agent is idle. Adapters without it: "not supported".
+   */
+  compact?(instructions?: string): Promise<void>
+  /**
+   * `/clear`: drop the conversation and continue with a fresh context in the same session (same
+   * agent, worktree, system prompt and Baton task). Only called while the agent is idle.
+   */
+  clear?(): Promise<void>
   /** Native id usable with SessionConfig.resumeId. */
   resumeId(): string | undefined
   /** OS pids of the processes this session started (their descendants count too): the memory view. */

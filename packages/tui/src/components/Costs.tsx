@@ -5,6 +5,7 @@ import { useKeyboard } from "@opentui/solid"
 import { createMemo } from "solid-js"
 import { agentLook } from "../agent-style.ts"
 import { useUi } from "../context.ts"
+import { quotaLines } from "../context-meter.ts"
 import type { Line, Seg } from "../lines.ts"
 import { clip } from "../lines.ts"
 import { toStyled } from "../ui/styled.ts"
@@ -97,6 +98,8 @@ export function CostsOverlay(props: { onClose: () => void }) {
           ],
         })
     }
+    // each vendor's rate limits / quota, as its agents last reported them (nothing when none did)
+    out.push(...quotaLines(run.quota.values(), ui.now(), t))
     out.push({ segs: [] })
     const total = run.totals.costUsd
     out.push({

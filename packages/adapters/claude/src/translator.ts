@@ -8,6 +8,7 @@
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 import type { AgentEvent, AgentStatus, PermissionOption, ToolContent, ToolKind } from "@batonsh/protocol"
 import { newId } from "@batonsh/protocol"
+import { quotaFromRateLimit } from "./rate-limits.ts"
 import { bashContent, editDiff, resultText, todosToPlan, toolKind, toolLocations, toolSummary, toolTitle } from "./tools.ts"
 
 type Input = Record<string, unknown>
@@ -60,6 +61,22 @@ export class ClaudeTranslator {
   private usageAcc = { input: 0, cachedInput: 0, output: 0, reasoning: 0 }
   /** Prompt size of the latest main-loop request: the context window in use. */
   private contextTokens = 0
+  /** Spend of conversations before the last `/clear` (the CLI's totals restart there). */
+  private carry: { input: number; cachedInput: number; output: number; reasoning: number; costUsd?: number } = {
+    input: 0,
+    cachedInput: 0,
+    output: 0,
+    reasoning: 0,
+  }
+  /** The session totals last reported. */
+  private lastUsage: { input: number; cachedInput: number; output: number; reasoning: number; costUsd?: number } = {
+    input: 0,
+    cachedInput: 0,
+    output: 0,
+    reasoning: 0,
+  }
+  /** Set by a reset until a message names the new session id: the id it replaces. */
+  private resetFrom?: string
   private readonly id: (prefix: string) => string
   /**
    * Background work still running: the CLI's own level signal (background_tasks_changed, the
@@ -180,6 +197,12 @@ export class ClaudeTranslator {
 
   handle(msg: SDKMessage | { type: string; [k: string]: unknown }): AgentEvent[] {
     const m = msg as Input & { type: string }
+    const session = m.type === "conversation_reset" ? [] : this.followSession(m)
+    const out = this.route(m)
+    return session.length ? [...session, ...out] : out
+  }
+
+  private route(m: Input & { type: string }): AgentEvent[] {
     switch (m.type) {
       case "system":
         return this.onSystem(m)
@@ -197,6 +220,8 @@ export class ClaudeTranslator {
         return this.onLifecycle(m)
       case "rate_limit_event":
         return this.onRateLimit(m)
+      case "conversation_reset":
+        return this.onReset(m)
       default:
         return []
     }
@@ -231,6 +256,39 @@ export class ClaudeTranslator {
    */
   private onRateLimit(m: Input): AgentEvent[] {
     const info = (m.rate_limit_info ?? {}) as Input
+    const quota = quotaFromRateLimit(info, info.rateLimitType !== "overage" && overageCovers(info))
+    return [...(quota ? [{ type: "quota.updated" as const, data: quota }] : []), ...this.rateLimitNotice(info)]
+  }
+
+  /**
+   * `/clear` (or another reset): the CLI starts a new conversation and its running usage totals
+   * start over. What was spent so far is carried, so Baton's totals never go back; the context is
+   * empty. The new session id arrives on the CLI's next messages.
+   */
+  private onReset(m: Input): AgentEvent[] {
+    this.carry = { ...this.lastUsage }
+    this.usageAcc = { input: 0, cachedInput: 0, output: 0, reasoning: 0 }
+    this.contextTokens = 0
+    this.resetFrom = this.sessionId
+    const conv = typeof m.new_conversation_id === "string" ? m.new_conversation_id : undefined
+    const u = this.lastUsage
+    return [
+      { type: "log", data: { level: "info", message: `conversation cleared${conv ? ` (new conversation ${conv})` : ""}` } },
+      { type: "usage.updated", data: { ...u, contextTokens: 0, source: "reported", mode: "cumulative" } },
+    ]
+  }
+
+  /** After a reset: the first message under a new session id makes it the one to resume. */
+  private followSession(m: Input): AgentEvent[] {
+    if (this.resetFrom === undefined) return []
+    const sid = typeof m.session_id === "string" ? m.session_id : undefined
+    if (!sid || sid === this.resetFrom) return []
+    this.resetFrom = undefined
+    this.sessionId = sid
+    return [{ type: "agent.session", data: { sessionId: sid } }]
+  }
+
+  private rateLimitNotice(info: Input): AgentEvent[] {
     const window = typeof info.rateLimitType === "string" ? info.rateLimitType : undefined
     const resetsAt = typeof info.resetsAt === "number" ? info.resetsAt : undefined
     if (info.status !== "rejected") {
@@ -476,7 +534,7 @@ export class ClaudeTranslator {
 
   private onResult(m: Input): AgentEvent[] {
     const out: AgentEvent[] = []
-    const usage = this.usageFrom(m)
+    const usage = this.withCarry(this.usageFrom(m))
     if (usage) out.push({ type: "usage.updated", data: usage })
     // Error results say why in errors[] (API/quota/startup failures). A stopped turn also ends
     // as an error result; that is the expected outcome of an interrupt, not an error to show.
@@ -520,6 +578,28 @@ export class ClaudeTranslator {
     const next = this.pending.entries().next()
     if (!next.done) out.push(...this.startTurn(next.value[0], next.value[1]))
     else out.push(...this.setStatus("ready"))
+    return out
+  }
+
+  /** Adds what earlier conversations of this session spent (see onReset) and remembers the totals. */
+  private withCarry(u: Extract<AgentEvent, { type: "usage.updated" }>["data"] | undefined) {
+    if (!u) return u
+    const c = this.carry
+    const out = {
+      ...u,
+      input: (u.input ?? 0) + c.input,
+      cachedInput: (u.cachedInput ?? 0) + c.cachedInput,
+      output: (u.output ?? 0) + c.output,
+      reasoning: (u.reasoning ?? 0) + c.reasoning,
+      ...(u.costUsd !== undefined || c.costUsd ? { costUsd: (u.costUsd ?? 0) + (c.costUsd ?? 0) } : {}),
+    }
+    this.lastUsage = {
+      input: out.input,
+      cachedInput: out.cachedInput,
+      output: out.output,
+      reasoning: out.reasoning,
+      ...(out.costUsd !== undefined ? { costUsd: out.costUsd } : {}),
+    }
     return out
   }
 

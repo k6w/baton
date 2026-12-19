@@ -84,6 +84,8 @@ export const REMOTE_COMMANDS: Record<string, string> = {
   autonomy: "/autonomy <normal|ask|auto|yolo> — how freely every agent acts (shift+tab)",
   yolo: "/yolo — toggle YOLO: no prompts, no sandbox, every agent",
   model: "/model <agent|orchestrator> <model> — the agent's models are suggested (the lead can be set before its first prompt)",
+  compact: "/compact <agent|orchestrator> [instructions] — summarise its conversation to free context (agents that support it)",
+  clear: "/clear <agent|orchestrator> — fresh context: same agent, worktree and task, conversation dropped",
   effort: "/effort <agent|orchestrator> <level> — reasoning effort (low … max) for agents that support it; the lead can be set before its first prompt",
   label: "/label <agent> <text>",
   rename: "/rename <agent> <new-name>",
@@ -207,6 +209,10 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
           ...Object.keys(config.agents).map((k) => ({ v: k, d: `profile → ${config.agents[k]?.adapter}` })),
           ...installedAdapters(client),
         ]
+        break
+      case "compact":
+      case "clear":
+        options = agents()
         break
       case "kill":
       case "interrupt":

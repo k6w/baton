@@ -281,6 +281,8 @@ describe("quota and error results", () => {
   // the daemon's quota classifier (packages/daemon/src/runtime.ts), kept in sync by importing it
   const { isQuotaError } = require("../../../daemon/src/runtime.ts") as { isQuotaError: (t: string) => boolean }
   const rl = (info: Record<string, unknown>) => ({ type: "rate_limit_event", rate_limit_info: info, uuid: "u", session_id: "s" })
+  // the quota.updated each event also carries is tested in context-control.test.ts
+  const noQuota = (ev: AgentEvent[]) => ev.filter((e) => e.type !== "quota.updated")
   const errorResult = (errors: string[], subtype = "error_during_execution") => ({
     type: "result",
     subtype,
@@ -295,7 +297,7 @@ describe("quota and error results", () => {
 
   test("a rejected rate_limit_event is an error the daemon classifies as quota, with resetsAt", () => {
     const tr = new ClaudeTranslator({ cwd: "/w" })
-    const ev = tr.handle(rl({ status: "rejected", rateLimitType: "five_hour", resetsAt: 1_800_000_000 }))
+    const ev = noQuota(tr.handle(rl({ status: "rejected", rateLimitType: "five_hour", resetsAt: 1_800_000_000 })))
     expect(ev).toHaveLength(1)
     const e = ev[0] as Ev<"error">
     expect(e.type).toBe("error")
@@ -305,14 +307,14 @@ describe("quota and error results", () => {
     expect(isQuotaError(e.data.message)).toBe(true)
     expect(JSON.parse(e.data.detail ?? "{}")).toEqual({ kind: "quota", rateLimitType: "five_hour", resetsAt: 1_800_000_000 })
     // repeats of the same rejection are reported once; a new window is reported again
-    expect(tr.handle(rl({ status: "rejected", rateLimitType: "five_hour", resetsAt: 1_800_000_000 }))).toEqual([])
-    expect(tr.handle(rl({ status: "rejected", rateLimitType: "seven_day", resetsAt: 1_800_500_000 }))).toHaveLength(1)
+    expect(noQuota(tr.handle(rl({ status: "rejected", rateLimitType: "five_hour", resetsAt: 1_800_000_000 })))).toEqual([])
+    expect(noQuota(tr.handle(rl({ status: "rejected", rateLimitType: "seven_day", resetsAt: 1_800_500_000 })))).toHaveLength(1)
   })
 
   test("a rejected window covered by extra usage is a warning, not a quota error", () => {
     for (const cover of [{ isUsingOverage: true }, { overageInUse: true }, { overageStatus: "allowed" }, { overageStatus: "allowed_warning" }]) {
       const tr = new ClaudeTranslator({ cwd: "/w" })
-      const ev = tr.handle(rl({ status: "rejected", rateLimitType: "five_hour", resetsAt: 1_800_000_000, ...cover }))
+      const ev = noQuota(tr.handle(rl({ status: "rejected", rateLimitType: "five_hour", resetsAt: 1_800_000_000, ...cover })))
       expect(ev).toHaveLength(1)
       const e = ev[0] as Ev<"log">
       expect(e.type).toBe("log")
@@ -328,7 +330,7 @@ describe("quota and error results", () => {
       { status: "rejected", rateLimitType: "five_hour", overageStatus: "rejected", isUsingOverage: false },
       { status: "rejected", rateLimitType: "overage", overageStatus: "allowed" },
     ]) {
-      const ev = new ClaudeTranslator({ cwd: "/w" }).handle(rl(info))
+      const ev = noQuota(new ClaudeTranslator({ cwd: "/w" }).handle(rl(info)))
       expect(ev).toHaveLength(1)
       expect(ev[0]!.type).toBe("error")
       expect(isQuotaError((ev[0] as Ev<"error">).data.message)).toBe(true)
@@ -344,8 +346,8 @@ describe("quota and error results", () => {
 
   test("allowed rate limits are not errors; a warning is logged", () => {
     const tr = new ClaudeTranslator({ cwd: "/w" })
-    expect(tr.handle(rl({ status: "allowed", rateLimitType: "five_hour" }))).toEqual([])
-    const ev = tr.handle(rl({ status: "allowed_warning", rateLimitType: "five_hour", utilization: 0.93 }))
+    expect(noQuota(tr.handle(rl({ status: "allowed", rateLimitType: "five_hour" })))).toEqual([])
+    const ev = noQuota(tr.handle(rl({ status: "allowed_warning", rateLimitType: "five_hour", utilization: 0.93 })))
     expect(ev).toEqual([{ type: "log", data: { level: "warn", message: "Claude usage at 93% of the five_hour limit" } }])
   })
 

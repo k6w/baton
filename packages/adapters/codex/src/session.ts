@@ -10,6 +10,8 @@ import type { AdapterContext, AgentSession, ApprovalMode, PromptInput, SessionCo
 import { augmentedPath, deferred, IS_WINDOWS, type JsonRpcMessage, JsonRpcPeer, killProcessTree, readLines, spawnable } from "@batonsh/protocol"
 import { type ApprovalSettings, approvalSettings, appServerArgs, promptText, sandboxPolicyFor } from "./config.ts"
 import type { InitializeParams } from "./generated/InitializeParams.ts"
+import type { GetAccountRateLimitsResponse } from "./generated/v2/GetAccountRateLimitsResponse.ts"
+import type { ThreadCompactStartParams } from "./generated/v2/ThreadCompactStartParams.ts"
 import type { ThreadForkParams } from "./generated/v2/ThreadForkParams.ts"
 import type { ThreadItem } from "./generated/v2/ThreadItem.ts"
 import type { ThreadResumeParams } from "./generated/v2/ThreadResumeParams.ts"
@@ -19,6 +21,7 @@ import type { TurnStartParams } from "./generated/v2/TurnStartParams.ts"
 import type { TurnStartResponse } from "./generated/v2/TurnStartResponse.ts"
 import type { TurnSteerParams } from "./generated/v2/TurnSteerParams.ts"
 import type { UserInput } from "./generated/v2/UserInput.ts"
+import { quotaFromRead } from "./rate-limits.ts"
 import { GitSnapshotter } from "./snapshot.ts"
 import { CodexTranslator, isReadOnlyCommand } from "./translator.ts"
 
@@ -111,6 +114,7 @@ export class CodexSession implements AgentSession {
       await this.peer.request("initialize", init, REQUEST_TIMEOUT_MS)
       this.peer.notify("initialized")
       await this.openThread(modelProvider)
+      void this.readRateLimits()
       // not a blind "ready": a request codex raised while the thread opened is still awaiting an answer
       this.translator.syncStatus()
     } catch (e) {
@@ -372,6 +376,63 @@ export class CodexSession implements AgentSession {
     this.assertAlive()
     this.effort = effort ?? undefined
     return "next-turn"
+  }
+
+  /** The account's rate limits, once at start (later changes arrive as account/rateLimits/updated). */
+  private async readRateLimits(): Promise<void> {
+    try {
+      const r = await this.peer.request<GetAccountRateLimitsResponse>("account/rateLimits/read", undefined, REQUEST_TIMEOUT_MS)
+      const q = quotaFromRead(r)
+      if (q && !this.closing) this.ctx.emit({ type: "quota.updated", data: q })
+    } catch (e) {
+      // API-key accounts have no plan limits to read
+      this.ctx.log("debug", `codex account/rateLimits/read: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+
+  /**
+   * `/compact` (thread/compact/start): Codex runs it as a turn of its own on the thread (turn/started …
+   * a contextCompaction item … turn/completed), so prompts sent meanwhile queue behind it. Codex's
+   * compaction takes no instructions: they are logged and otherwise not used.
+   */
+  async compact(instructions?: string): Promise<void> {
+    this.assertAlive()
+    if (!this.threadId) throw new Error("codex thread not started")
+    if (this.running) throw new Error("a turn is running")
+    if (instructions) this.ctx.log("info", "codex: compaction takes no instructions; compacting without them")
+    this.running = true
+    this.turnIdle = deferred<void>()
+    this.translator.notePrompt("/compact")
+    try {
+      await this.peer.request("thread/compact/start", { threadId: this.threadId } satisfies ThreadCompactStartParams, REQUEST_TIMEOUT_MS)
+    } catch (e) {
+      this.running = false
+      this.turnIdle.resolve()
+      throw e
+    }
+  }
+
+  /**
+   * `/clear`: a new, empty thread with the same settings (cwd, model, approval, instructions); the
+   * old thread is left as it was (resumable from history). Spend so far carries over.
+   */
+  async clear(): Promise<void> {
+    this.assertAlive()
+    if (this.running) throw new Error("a turn is running")
+    const { approvalPolicy, sandbox } = this.approvalOverride ?? approvalSettings(this.cfg.approval, this.cfg.options)
+    const params: ThreadStartParams = {
+      cwd: this.cfg.cwd,
+      model: this.model ?? null,
+      modelProvider: appServerArgs(this.cfg).modelProvider ?? null,
+      approvalPolicy,
+      sandbox,
+      developerInstructions: this.cfg.systemPrompt ?? null,
+      serviceName: "baton",
+    }
+    const res = await this.peer.request<ThreadStartResponse>("thread/start", params, REQUEST_TIMEOUT_MS)
+    this.threadId = res.thread.id
+    this.translator.switchThread(res.thread.id)
+    this.ctx.log("info", `codex: context cleared, new thread ${res.thread.id}`)
   }
 
   resumeId(): string | undefined {

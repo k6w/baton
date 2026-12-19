@@ -405,6 +405,18 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
     async answerQuestion(requestId, answers) {
       questions.pending.get(requestId)?.resolve(answers)
     },
+    // `/compact` and `/clear` are Claude Code's own slash commands: sent as a user message, the CLI
+    // runs them (compact_boundary / conversation_reset follow) instead of passing them to the model
+    async compact(instructions) {
+      ensureOpen()
+      if (tr.busy) throw new Error("a turn is running")
+      send(`/compact${instructions?.trim() ? ` ${instructions.trim().replace(/\s+/g, " ")}` : ""}`)
+    },
+    async clear() {
+      ensureOpen()
+      if (tr.busy) throw new Error("a turn is running")
+      send("/clear")
+    },
     async setModel(model) {
       ensureOpen()
       await q.setModel(model)

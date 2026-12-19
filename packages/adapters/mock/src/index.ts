@@ -13,6 +13,9 @@
  *            a prompt saying "ask me" does the same before the work starts
  *   showcase: (`baton demo`) named todo items, a context-window reading and a code block in the
  *            closing reply, so the demo shows what a real agent's card looks like
+ *   context: report a context-window reading (as showcase does) without the rest of the showcase
+ *   quota:   a `quota.updated` payload ({ vendor, windows, … }) reported once at start
+ *   contextControl: false turns off /compact and /clear (to test "not supported")
  *   delegate: (orchestrator) really coordinate through Baton's bus tools: spawn workers for the
  *            task, wait for their results and summarise — a full offline run for SDK scripts
  *            and tests (`[agents.mock] options = { delegate = true }` or orchestrator.agent = "mock")
@@ -136,6 +139,8 @@ class MockSession implements AgentSession {
   private pendingQuestions = new Map<string, ReturnType<typeof deferred<Record<string, string> | null | false>>>()
   private sessionId: string
   private usage = { input: 0, cachedInput: 0, output: 0, reasoning: 0, costUsd: 0 }
+  /** Simulated tokens in the context window (option context / showcase). */
+  private ctxNow = 9_000
   private turn = 0
   private currentTurnId?: string
   private closed = false
@@ -162,7 +167,31 @@ class MockSession implements AgentSession {
       this.emit({ type: "agent.session", data: { sessionId: this.sessionId } })
       this.emit({ type: "agent.updated", data: { version: "1.0.0", model: cfg.model ?? "mock-fast", ...(cfg.effort ? { effort: cfg.effort } : {}) } })
       this.emit({ type: "agent.status", data: { status: "ready" } })
+      const quota = o.quota as { vendor?: unknown; windows?: unknown } | undefined
+      if (quota && typeof quota.vendor === "string" && Array.isArray(quota.windows))
+        this.emit({ type: "quota.updated", data: quota as Extract<AgentEvent, { type: "quota.updated" }>["data"] })
     })
+    if (o.contextControl === false) {
+      this.compact = undefined
+      this.clear = undefined
+    }
+  }
+
+  /** `/compact`: the simulated context shrinks to a quarter (a summary), the history to one line. */
+  compact?: (instructions?: string) => Promise<void> = async (instructions) => {
+    if (this.closed) throw new Error("mock session is closed")
+    const n = this.history.length
+    this.history.splice(0, n, `(summary of ${n} message${n === 1 ? "" : "s"}${instructions ? `; focus: ${instructions}` : ""})`)
+    this.ctxNow = Math.ceil(this.ctxNow / 4)
+    this.emitUsage()
+  }
+
+  /** `/clear`: the history and the simulated context start over; the session id stays. */
+  clear?: () => Promise<void> = async () => {
+    if (this.closed) throw new Error("mock session is closed")
+    this.history.splice(0)
+    this.ctxNow = 0
+    this.emitUsage()
   }
 
   resumeId(): string {
@@ -293,7 +322,13 @@ class MockSession implements AgentSession {
     this.usage.cachedInput += Math.floor(input * 0.6)
     this.usage.output += output
     this.usage.costUsd += (input * 3 + output * 15) / 1_000_000
-    const context = this.cfg.options?.showcase ? { contextTokens: Math.min(190_000, 9_000 + this.usage.input * 3), contextLimit: 200_000 } : {}
+    this.ctxNow = Math.min(190_000, this.ctxNow + input * 3)
+    this.emitUsage()
+  }
+
+  private emitUsage() {
+    const o = this.cfg.options
+    const context = o?.showcase || o?.context ? { contextTokens: this.ctxNow, contextLimit: 200_000 } : {}
     this.emit({ type: "usage.updated", data: { ...this.usage, ...context, mode: "cumulative", source: "reported" } })
   }
 

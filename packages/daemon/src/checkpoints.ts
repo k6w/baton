@@ -155,6 +155,17 @@ export class Checkpoints {
     }
   }
 
+  /**
+   * `/clear` or `/compact`: the conversation the per-conversation state was about is gone (or
+   * summarised), so the nearly-full-context ask may fire again when the new context fills up.
+   */
+  contextReset(agentId: string): void {
+    const t = this.track.get(agentId)
+    if (!t) return
+    t.ctxAsked = false
+    t.turnStartedAt = undefined
+  }
+
   /** Busy time so far (the running turn included). */
   busyMs(agentId: string, now = this.now()): number {
     const t = this.track.get(agentId)

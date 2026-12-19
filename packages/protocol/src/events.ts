@@ -118,6 +118,20 @@ export const Usage = z.object({
 })
 export type Usage = z.infer<typeof Usage>
 
+/** One rate-limit / quota window a vendor reports (e.g. Codex's 5 h window, Claude's weekly limit). */
+export const QuotaWindow = z.object({
+  /** Stable key within the vendor ("five_hour", "primary", …): later updates merge by it. */
+  id: z.string(),
+  /** Short human name ("5 h window", "weekly"). */
+  label: z.string().optional(),
+  /** Share of the window used, 0..100. */
+  usedPct: z.number().min(0).max(100),
+  windowMins: z.number().positive().optional(),
+  /** When the window resets (epoch ms). */
+  resetsAt: z.number().optional(),
+})
+export type QuotaWindow = z.infer<typeof QuotaWindow>
+
 export const TaskState = z.enum(["submitted", "working", "input_required", "auth_required", "completed", "failed", "canceled", "rejected"])
 export type TaskState = z.infer<typeof TaskState>
 
@@ -236,6 +250,16 @@ export const EventSchemas = {
   }),
 
   "usage.updated": Usage,
+  /**
+   * The vendor account's rate limits / quota, as the agent reports them (sparse: windows merge by
+   * id). `limited`: requests are refused until a window resets.
+   */
+  "quota.updated": z.object({
+    vendor: z.string(),
+    windows: z.array(QuotaWindow),
+    status: z.enum(["ok", "warning", "limited"]).optional(),
+    plan: z.string().optional(),
+  }),
 
   // permissions
   "permission.requested": z.object({

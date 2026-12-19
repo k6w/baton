@@ -1328,7 +1328,7 @@ ${b("Examples")}
 
 ${b("Commands")}
   baton [task]          start or attach                    baton doctor          check terminal, agents, auth
-  baton resume [run]    bring a past run's agents back     baton compact         shrink this project's event log
+  baton resume [run]    bring a past run's agents back     baton compact         shrink the event log (not /compact)
   baton demo [task]     simulated agents                   baton agents          installed agent CLIs
   baton run "<task>"    headless run (--json)              baton history         past runs (resume: ctrl+r)
   baton init            re-run project setup               baton export <run>    run as Markdown / --format html

@@ -23,7 +23,7 @@
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir, totalmem } from "node:os"
 import { basename, join, resolve } from "node:path"
-import { formatBytes, gcWorktrees, listDaemons, runDaemonProcess, socketPathFor, startDaemon, worktreeRoot } from "@batonsh/daemon"
+import { formatBytes, listDaemons, runDaemonProcess, socketPathFor, startDaemon } from "@batonsh/daemon"
 import {
   addNote,
   attentionItems,
@@ -1290,50 +1290,6 @@ async function runWebMode(args: Args) {
   process.exit(0)
 }
 
-/** `baton gc`: worktrees (and base pins) of ended runs that hold nothing unmerged. */
-async function cmdGc(args: Args) {
-  const root = findProjectRoot(process.cwd())
-  const ws = loadConfig({ projectRoot: root }).config.workspace
-  const dryRun = !!args.flags["dry-run"]
-  // the running daemon's own worktrees are never touched
-  // (and neither are the worktrees its agents adopted from a resumed run, asked again before each removal)
-  const activeRuns: string[] = []
-  let inUse: (() => Promise<{ paths: string[]; branches: string[] }>) | undefined
-  let cl: Awaited<ReturnType<typeof connect>> | undefined
-  if (daemonListening(discoverSocket(root), root)) {
-    cl = await connect({ cwd: root, autostart: false, clientName: "cli" }).catch(() => undefined)
-    if (!cl) throw new Error("a daemon seems to be running but doesn't answer: run `baton stop` first, or try again")
-    const client = cl
-    activeRuns.push(client.runId)
-    inUse = () => client.call("workspaces.inUse", {})
-  }
-  try {
-    await runGc(root, ws, dryRun, activeRuns, inUse)
-  } finally {
-    cl?.close()
-  }
-}
-
-async function runGc(
-  root: string,
-  ws: ReturnType<typeof loadConfig>["config"]["workspace"],
-  dryRun: boolean,
-  activeRuns: string[],
-  inUse: (() => Promise<{ paths: string[]; branches: string[] }>) | undefined,
-) {
-  const items = await gcWorktrees(root, { activeRuns, inUse, worktreeDir: worktreeRoot(root, ws), exclude: [...ws.link, ...ws.copy], dryRun: true })
-  if (!items.length) return console.log(c.dim("nothing to clean: no Baton worktrees or pins left over"))
-  const show = (it: (typeof items)[number], verb: string) =>
-    console.log(`  ${verb} ${it.path ?? it.pin}${it.branch ? c.dim(` (${it.branch})`) : ""} ${c.dim(`— ${it.reason}`)}`)
-  for (const it of items) show(it, it.action === "remove" ? c.yellow(dryRun ? "would remove" : "remove") : c.dim("keep"))
-  const doomed = items.filter((i) => i.action === "remove").length
-  if (dryRun || !doomed) return console.log(c.dim(doomed ? `\n${doomed} to remove: run \`baton gc\` without --dry-run` : "\nnothing to remove"))
-  const done = await gcWorktrees(root, { activeRuns, inUse, worktreeDir: worktreeRoot(root, ws), exclude: [...ws.link, ...ws.copy] })
-  const removed = done.filter((i) => i.action === "remove").length
-  for (const it of done.filter((i) => i.action === "keep" && i.reason.startsWith("git worktree remove failed"))) show(it, c.red("failed"))
-  console.log(`  ${c.green("✓")} removed ${removed}`)
-}
-
 async function cmdHistory() {
   const c = await daemonClient()
   const { runs } = await c.call("runs.list", { limit: 50 })
@@ -1378,8 +1334,7 @@ ${b("Commands")}
   baton init            re-run project setup               baton export <run>    run as Markdown / --format html
   baton ps | stop       daemon status / stop everything    baton trust           allow project commands
   baton move [dir]      move this session to another folder (wrong project?) · --merge / --stop its workers
-  baton gc [--dry-run]  remove worktrees of ended runs that hold nothing unmerged
-  baton clean           free disk: what Baton keeps (per project, per kind) and what can go · --dry-run · --all · --yes
+  baton clean           free disk: what Baton keeps (per project, per kind) and what can go · --dry-run · --all · --yes (\`baton gc\` too)
   baton web [--lan]     Baton in your browser, no TUI: opens it, ctrl+c stops everything (--no-open · --lan for a phone · --devices · --revoke <id|all> · --stop)
                         \`baton --web\` is the same · set ui.start = "web" to make plain \`baton\` start this way · \`baton --tui\` overrides
   baton web --share     a read-only link to watch the run (--expires 2h · --name "Sam" · --max-viewers 5)
@@ -1520,8 +1475,7 @@ async function main() {
       return cmdHistory()
     case "resume":
       return cmdStart({ _: sub._.slice(1), flags: { ...sub.flags, resume: sub._[0] ?? "last" } })
-    case "gc":
-      return cmdGc(sub)
+    case "gc": // the old name: same as `baton clean`
     case "clean":
       return cmdClean(findProjectRoot(process.cwd()), { dryRun: !!sub.flags["dry-run"], all: !!sub.flags.all, yes: !!sub.flags.yes })
     case "compact":

@@ -8,6 +8,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { matchGlob } from "./collab.ts"
 import { type Daemon, startDaemon } from "./daemon.ts"
 import { git } from "./git.ts"
+import { heldReasons } from "./stop-guard.ts"
 import { takeOver } from "./takeover.ts"
 
 // real git work: slow machines / busy CI need more than the 5s default
@@ -230,6 +231,27 @@ describe("collaboration", () => {
     // unmerged (conflicted) work is never thrown away: it is on the branch, the folder is gone
     expect(existsSync(ws2.path)).toBe(false)
     expect((await git(root, ["log", "-1", "--format=%s", ws2.branch!])).stdout.trim()).toBe("baton wip: w2")
+  })
+})
+
+describe("shutdown saves", () => {
+  test("saving an agent's work when it goes holds the daemon's hard stop", async () => {
+    const w = await client.spawn({ adapter: "mock", name: "w5", options: { speed: 0 } })
+    const ws = d.runtime.collab.workspaces
+    const orig = ws.remove.bind(ws)
+    let held: string[] = []
+    ws.remove = async (id: string) => {
+      held = heldReasons(d.runtime)
+      return orig(id)
+    }
+    try {
+      await client.kill(w.agentId)
+      await d.runtime.agents.get(w.agentId)?.cleanedUp
+    } finally {
+      ws.remove = orig
+    }
+    expect(held).toContain("saving w5's work")
+    expect(heldReasons(d.runtime)).toEqual([])
   })
 })
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { BatonConfig, EventStore } from "@batonsh/kernel"
@@ -205,6 +205,42 @@ describe("disk hygiene", () => {
     expect(existsSync(w.path)).toBe(false)
     expect(await branchExists(root, w.branch as string)).toBe(false)
     expect(existsSync(deps)).toBe(true)
+  })
+
+  test("a folder that can't be fully deleted (a locked file): the saved work stays the branch tip through later sweeps", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return // simulated with permissions
+    const cfg = BatonConfig.parse({ workspace: { dir: wtDir, cleanup: "never" } }).workspace
+    const w = await new WorkspaceManager(root, cfg, "run_lk4321").create("a1", "locked", "worktree")
+    writeFileSync(join(w.path, "n1.ts"), "export const n1 = 1\n")
+    writeFileSync(join(w.path, "n2.ts"), "export const n2 = 2\n")
+    // like a file a running program holds open on Windows: deleting it (and its folder) fails
+    mkdirSync(join(w.path, "node_modules", "locked"), { recursive: true })
+    writeFileSync(join(w.path, "node_modules", "locked", "f"), "x")
+    chmodSync(join(w.path, "node_modules", "locked"), 0o555)
+    const branch = `refs/heads/${w.branch}`
+    const show = async (f: string) => (await git(root, ["show", `${w.branch}:${f}`], { allowFail: true })).stdout
+    try {
+      const opts = { worktreeDir: wtDir, exclude: ["node_modules"] }
+      // sweep 1: saved, then the deletion stops at the locked file (n1/n2 and the tracked files are gone)
+      const first = await gcWorktrees(root, opts)
+      expect(first.find((i) => i.branch === w.branch && i.path)?.action).toBe("keep")
+      expect(existsSync(join(w.path, "n1.ts"))).toBe(false)
+      const saved = (await git(root, ["rev-parse", branch])).stdout.trim()
+      expect(await show("n1.ts")).toBe("export const n1 = 1\n")
+      // sweep 2: what's left of the folder is not "the work": no second save on top, the branch is kept
+      await gcWorktrees(root, opts)
+      expect((await git(root, ["rev-parse", branch])).stdout.trim()).toBe(saved)
+      expect(await show("n2.ts")).toBe("export const n2 = 2\n")
+      // the lock goes away: the folder goes, the branch with the work stays (sweep after sweep)
+      chmodSync(join(w.path, "node_modules", "locked"), 0o755)
+      await gcWorktrees(root, opts)
+      expect(existsSync(w.path)).toBe(false)
+      await gcWorktrees(root, opts)
+      expect((await git(root, ["rev-parse", branch])).stdout.trim()).toBe(saved)
+      expect(await show("n1.ts")).toBe("export const n1 = 1\n")
+    } finally {
+      if (existsSync(join(w.path, "node_modules", "locked"))) chmodSync(join(w.path, "node_modules", "locked"), 0o755)
+    }
   })
 
   test("a daemon running this project (registry) that we can't ask: nothing is touched", async () => {

@@ -16,7 +16,7 @@ import type { BatonConfig } from "@batonsh/kernel"
 import { stateDir } from "@batonsh/kernel"
 import { hunkPatch, runCapture, shellCommand, splitPatch } from "@batonsh/protocol"
 import { provisionDeps } from "./deps.ts"
-import { branchVerdict, presentExcludes, retireWorktree } from "./gc.ts"
+import { branchVerdict, isWip, presentExcludes, retireWorktree } from "./gc.ts"
 import {
   addedPaths,
   applyPatch,
@@ -892,7 +892,8 @@ export class WorkspaceManager {
     if (r.saved && !hasChanges && ws.base) hasChanges = await savedWorkStays(this.projectRoot, ws.base, r.saved)
     if (hasChanges || (r.saved && !ws.base))
       return { kept: false, reason: `unmerged work saved on branch ${ws.branch} (worktree folder deleted; resuming the run restores it)` }
-    if (ws.branch && missing) {
+    // the folder was gone already, or the branch tip is work saved by an earlier attempt: the branch decides
+    if (ws.branch && (missing || (!r.saved && (await isWip(this.projectRoot, `refs/heads/${ws.branch}`))))) {
       const v = await branchVerdict(this.projectRoot, ws.branch, ws.base)
       if (!v.merged) return { kept: false, reason: `branch ${ws.branch} kept: ${v.reason}` }
     }

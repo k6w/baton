@@ -24,6 +24,7 @@ import { projectPaths, stateDir } from "@batonsh/kernel"
 import { findDepDirs, provisionDeps, removeTree } from "./deps.ts"
 import { diffStat, git, headCommit, RUNTIME_EXCLUDES, repoPrefix, snapshotTree, treeOf } from "./git.ts"
 import type { Runtime } from "./runtime.ts"
+import { holdStop } from "./stop-guard.ts"
 import { listDaemons } from "./update-restart.ts"
 import { worktreeRoot } from "./workspace.ts"
 
@@ -176,6 +177,9 @@ export async function saveWork(dir: string, o: { exclude?: string[]; name?: stri
   if (!ref.startsWith("refs/heads/")) throw new Error("no branch checked out: its work has nowhere to go")
   const branch = ref.slice("refs/heads/".length)
   const head = await headCommit(dir)
+  // saved already, and the folder is what's left of a deletion that didn't finish (a locked file):
+  // that commit is the full copy, a second one would record the half-deleted folder on top of it
+  if (head && (await isWip(dir, head))) return { branch }
   const present = await presentExcludes(dir, o.exclude ?? [])
   const tree = await snapshotTree(dir, present, { seed: false })
   if (head && (await treeOf(dir, head)) === tree) return { branch }
@@ -185,6 +189,39 @@ export async function saveWork(dir: string, o: { exclude?: string[]; name?: stri
   // compare-and-swap: never clobber a commit made meanwhile
   await git(dir, ["update-ref", "-m", "baton wip", ref, commit, ...(head ? [head] : [])])
   return { saved: commit, branch }
+}
+
+/** Runs (their last 6 characters, as in `baton/<run>/<agent>`) that still have a branch. */
+async function branchRuns(projectRoot: string): Promise<string[]> {
+  const heads = await git(projectRoot, ["for-each-ref", "--format=%(refname)", "refs/heads/baton/"], { allowFail: true })
+  return [
+    ...new Set(
+      heads.stdout
+        .split("\n")
+        .map((r) => BATON_BRANCH.exec(r)?.[2])
+        .filter((x): x is string => !!x),
+    ),
+  ]
+}
+
+/** Is `commit` (or the tip of branch `ref`) a `baton wip:` commit, i.e. saved work? */
+export async function isWip(cwd: string, commit: string): Promise<boolean> {
+  const r = await git(cwd, ["log", "-1", "--format=%s", commit, "--"], { allowFail: true })
+  return r.code === 0 && r.stdout.trim().startsWith(WIP_SUBJECT)
+}
+
+/**
+ * Delete a worktree folder, its `.git` file last: a deletion that stops half-way (a file a program
+ * holds) leaves the worktree registered, so the next sweep knows what the rest is and finishes it.
+ */
+async function removeWorktreeDir(wtRoot: string): Promise<{ ok: boolean; failed: string[] }> {
+  const failed: string[] = []
+  for (const name of await readdir(wtRoot).catch(() => [] as string[])) {
+    if (name === ".git") continue
+    failed.push(...(await removeTree(join(wtRoot, name))).failed)
+  }
+  if (failed.length) return { ok: false, failed }
+  return removeTree(wtRoot)
 }
 
 export interface RetireResult {
@@ -211,7 +248,7 @@ export async function retireWorktree(projectRoot: string, wtRoot: string, o: { d
   } catch (e) {
     return { removed: false, reason: `couldn't save its work, so the folder was kept: ${lastLine(e)}` }
   }
-  const r = await removeTree(wtRoot)
+  const r = await removeWorktreeDir(wtRoot)
   await git(projectRoot, ["worktree", "prune"], { allowFail: true })
   try {
     await rmdir(dirname(wtRoot)) // only succeeds when no other worktrees remain
@@ -353,6 +390,11 @@ export async function gcWorktrees(projectRoot: string, opts: GcOptions = {}): Pr
       item("save", "no recorded base: its work is saved on the branch, then the folder goes")
       continue
     }
+    // saved before (a deletion that didn't finish): the branch holds the work, only the folder is left to go
+    if (await isWip(projectRoot, `refs/heads/${branch}`)) {
+      item("save", "its work is already saved on the branch; the rest of the folder goes")
+      continue
+    }
     try {
       if (await hasChanges(agentDir(wt.path), base, opts.exclude ?? [])) item("save", "unmerged work: saved on its branch, then the folder goes")
       else item("remove", "run ended, nothing unmerged")
@@ -453,10 +495,12 @@ export async function gcWorktrees(projectRoot: string, opts: GcOptions = {}): Pr
         keep(it, r.reason ?? "couldn't remove it")
         continue
       }
-      if (it.action === "remove") {
+      // never delete a branch in the call that saved to it, nor one whose tip is saved work:
+      // branch clean-up (branchVerdict) decides that on a later sweep, from the branch alone
+      if (it.action === "remove" && !r.saved && !(await isWip(projectRoot, `refs/heads/${it.branch}`))) {
         await git(projectRoot, ["branch", "-D", it.branch], { allowFail: true })
         if (it.pin) await git(projectRoot, ["update-ref", "-d", it.pin], { allowFail: true })
-      }
+      } else if (it.action === "remove") it.action = "save"
       continue
     }
     // a stray folder: one of this repository's is saved first (its files as a commit under refs/baton/stray/)
@@ -849,7 +893,8 @@ export async function sweep(o: SweepOptions): Promise<SweepReport> {
     report.artifacts = await trimArtifacts(o.projectRoot, {
       days: o.storage.artifact_days,
       maxMb: o.storage.artifact_max_mb,
-      keepRuns: o.keepRuns,
+      // runs whose branches still hold unmerged work keep their results: resuming them reads those
+      keepRuns: [...(o.keepRuns ?? []), ...(await branchRuns(o.projectRoot))],
       dryRun: o.dryRun,
       log,
     })
@@ -858,13 +903,7 @@ export async function sweep(o: SweepOptions): Promise<SweepReport> {
     const store = o.store
     await step("run history", async () => {
       // a run with a branch left (unmerged work) keeps its history: resuming it is how that work comes back
-      const heads = await git(o.projectRoot, ["for-each-ref", "--format=%(refname)", "refs/heads/baton/"], { allowFail: true })
-      const withBranch = new Set(
-        heads.stdout
-          .split("\n")
-          .map((r) => BATON_BRANCH.exec(r)?.[2])
-          .filter(Boolean),
-      )
+      const withBranch = new Set(await branchRuns(o.projectRoot))
       const keep = [
         ...(o.keepRuns ?? []),
         ...store
@@ -890,7 +929,7 @@ export function sweepSummary(r: SweepReport, dryRun = false): string {
     branches && `${branches} merged/empty branch${branches === 1 ? "" : "es"}`,
     folders && `${folders} leftover project folder${folders === 1 ? "" : "s"}`,
     art.length && `${art.length} old artifact${art.length === 1 ? "" : "s"} (${formatBytes(art.reduce((n, a) => n + a.bytes, 0))})`,
-    r.runs.length && `${r.runs.length} old run${r.runs.length === 1 ? "" : "s"}' history`,
+    r.runs.length && `the history of ${r.runs.length} old run${r.runs.length === 1 ? "" : "s"}`,
   ].filter(Boolean)
   return parts.length ? `${dryRun ? "would remove" : "removed"} ${parts.join(", ")}` : ""
 }
@@ -944,15 +983,24 @@ export function attachSweeper(
     async halt() {
       stopped = true
       if (timer) clearTimeout(timer)
-      await running?.catch(() => undefined)
+      if (!running) return
+      // a sweep in flight may be committing someone's work: the hard stop waits for it
+      const release = holdStop(rt, "finishing a clean-up sweep")
+      await running.catch(() => undefined).finally(release)
     },
     async retire() {
       const ws = rt.collab.workspaces
       if (rt.config.workspace.cleanup === "never") return
       const left = [...ws.byAgent.values()].filter((w) => w.mode === "worktree" && existsSync(w.root ?? w.path))
       if (!left.length) return
-      const work = Promise.all(left.map((w) => ws.remove(w.agentId).catch(() => undefined)))
-      await Promise.race([work, new Promise((r) => setTimeout(r, SHUTDOWN_BUDGET_MS).unref?.())])
+      // saving worktrees is slow but legitimate: the hard stop waits for it (within this budget)
+      const release = holdStop(rt, "saving worktrees")
+      try {
+        const work = Promise.all(left.map((w) => ws.remove(w.agentId).catch(() => undefined)))
+        await Promise.race([work, new Promise((r) => setTimeout(r, SHUTDOWN_BUDGET_MS).unref?.())])
+      } finally {
+        release()
+      }
     },
   }
 }

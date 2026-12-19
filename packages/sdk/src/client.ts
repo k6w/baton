@@ -436,12 +436,17 @@ export async function stopDaemon(projectRoot: string, client?: BatonClient, opts
   return { stopped: await waitForDaemonGone(projectRoot, 5000), forced: true }
 }
 
-/** Does this pid run `… daemon …`? (POSIX: its command line; Windows has no cheap equivalent, the lock match must do) */
+/** A daemon's command line: `<baton> daemon --root <dir>` or a bare `<baton> daemon` (an editor or shell that merely mentions "daemon" is not one). */
+export function isDaemonCommand(cmd: string): boolean {
+  return /(?:^|\s)daemon(?:\s+--root(?:\s|=|$)|\s*$)/.test(cmd)
+}
+
+/** Does this pid run `… daemon --root …`? (POSIX: its command line; Windows has no cheap equivalent, the lock match must do) */
 function looksLikeDaemon(pid: number): boolean {
   if (process.platform === "win32") return true
   try {
-    const out = Bun.spawnSync(["ps", "-p", String(pid), "-o", "command="], { stdout: "pipe", stderr: "ignore" })
-    return /\bdaemon\b/.test(out.stdout.toString())
+    const out = Bun.spawnSync(["ps", "-p", String(pid), "-o", "command="], { windowsHide: true, stdout: "pipe", stderr: "ignore" })
+    return isDaemonCommand(out.stdout.toString())
   } catch {
     return false
   }

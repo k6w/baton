@@ -9,6 +9,7 @@ import type { Hunk } from "./git.ts"
 import { staticRulesActive, staticViolations } from "./rules.ts"
 import type { AgentRuntime, Runtime } from "./runtime.ts"
 import { matchGlob, outsideScope } from "./scope.ts"
+import { holdStop } from "./stop-guard.ts"
 import { type MergeOutcome, mergeMessage, type Overlap, type Workspace, WorkspaceManager } from "./workspace.ts"
 
 /** Conflict prevention: `agentId` yields to `to` until its overlapping change is merged (or stops overlapping). */
@@ -651,7 +652,12 @@ export class Collaboration {
     this.scopeTimers.delete(agentId)
     for (const k of [...this.conflictNotified]) if (k.split("|").includes(agentId)) this.conflictNotified.delete(k)
     for (const p of [...this.pauses.values()]) if (p.to === agentId) await this.resumePaused(p, "gone")
-    const r = await this.workspaces.remove(agentId).catch((e) => ({ kept: true, reason: String(e) }))
+    // saving its work (a WIP commit) must not be cut off by the daemon's hard stop at shutdown
+    const release = holdStop(this.rt, `saving ${this.rt.agents.get(agentId)?.info.name ?? agentId}'s work`)
+    const r = await this.workspaces
+      .remove(agentId)
+      .catch((e) => ({ kept: true, reason: String(e) }))
+      .finally(release)
     if (this.rt.state.workspaces.has(agentId)) this.rt.emit({ type: "workspace.removed", data: r }, agentId)
     // "cleanup = never" is the user's own setting: nothing to warn about
     if (r.kept && r.reason && this.rt.config.workspace.cleanup !== "never")

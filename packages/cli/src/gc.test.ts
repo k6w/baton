@@ -7,7 +7,7 @@ setDefaultTimeout(120_000)
 
 const git = (cwd: string, ...args: string[]) => Bun.spawnSync(["git", "-c", "core.autocrlf=false", ...args], { cwd, stdout: "pipe", stderr: "pipe" })
 
-test("baton gc --dry-run lists a leftover worktree; baton gc removes it", async () => {
+test("baton gc (the old name of baton clean): --dry-run lists a leftover worktree, --yes removes it", async () => {
   const root = mkdtempSync(join(tmpdir(), "baton-cli-gc-"))
   const wt = mkdtempSync(join(tmpdir(), "baton-cli-gc-wt-"))
   const cfgDir = mkdtempSync(join(tmpdir(), "baton-cfg-"))
@@ -33,12 +33,15 @@ dir = ${JSON.stringify(wt)}
   }
   const dry = run("gc", "--dry-run")
   expect(dry.code).toBe(0)
-  expect(dry.out).toContain("would remove")
+  expect(dry.out).toContain("dry run")
   expect(dry.out).toContain("baton/abc123/w1")
   expect(existsSync(path)).toBe(true)
-  const real = run("gc")
+  // without a terminal to ask, nothing goes unless --yes says so
+  expect(run("gc").code).toBe(0)
+  expect(existsSync(path)).toBe(true)
+  const real = run("gc", "--yes")
   expect(real.code).toBe(0)
-  expect(real.out).toContain("removed 1")
+  expect(real.out).toContain("removed 1 worktree folder")
   expect(existsSync(path)).toBe(false)
   expect(git(root, "show-ref", "--verify", "-q", "refs/baton/bases/baton/abc123/w1").exitCode).not.toBe(0)
 })

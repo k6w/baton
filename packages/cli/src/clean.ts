@@ -131,6 +131,9 @@ async function cleanProject(root: string, f: CleanFlags): Promise<number> {
       return 0
     }
     if (f.dryRun) return 0
+    // what "save" means: tracked files and new files are committed to the agent's branch; ignored ones are not
+    if (plan.worktrees.some((i) => i.path && i.action !== "keep"))
+      console.log(c.dim("  unmerged work is committed to its branch first; git-ignored files in a worktree (build output, caches, .env copies) are not saved"))
     if (!f.yes && !(process.stdin.isTTY && (await ask("  clean it up?", true)))) {
       if (!process.stdin.isTTY) console.log(c.dim("  pass --yes to clean without asking"))
       return 0
@@ -174,7 +177,7 @@ function printPlan(r: SweepReport): number {
   }
   if (r.runs.length) {
     n += r.runs.length
-    console.log(`  ${c.yellow("forget")} ${r.runs.length} old run${r.runs.length === 1 ? "" : "s"}' history ${c.dim("(storage.run_days)")}`)
+    console.log(`  ${c.yellow("forget")} the history of ${r.runs.length} old run${r.runs.length === 1 ? "" : "s"} ${c.dim("(storage.run_days)")}`)
   }
   return n
 }

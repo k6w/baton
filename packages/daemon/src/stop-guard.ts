@@ -23,14 +23,21 @@ export function heldReasons(rt: Runtime): string[] {
 
 /**
  * Fire `onFire` once `ms` of un-held time has passed. Returns a cancel function.
- * `held()` is asked every `tickMs`; a tick under a hold does not count.
+ * `held()` is asked every `tickMs`; time between ticks counts as it really passed (a busy or
+ * loaded process delays ticks: counting ticks would stretch the stop far past `ms`), except
+ * time under a hold.
  */
-export function armHardStop(opts: { ms: number; held: () => boolean; onFire: () => void; tickMs?: number }): () => void {
+export function armHardStop(opts: { ms: number; held: () => boolean; onFire: () => void; tickMs?: number; now?: () => number }): () => void {
   const tick = opts.tickMs ?? 250
+  const now = opts.now ?? (() => performance.now())
   let counted = 0
+  let last = now()
   const t = setInterval(() => {
+    const at = now()
+    const step = at - last
+    last = at
     if (opts.held()) return
-    counted += tick
+    counted += step
     if (counted >= opts.ms) {
       clearInterval(t)
       opts.onFire()

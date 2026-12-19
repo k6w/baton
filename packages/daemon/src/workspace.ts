@@ -146,6 +146,8 @@ export class WorkspaceManager {
   private history: UndoEntry[] = []
   private repo: boolean | undefined
   private loc: { prefix: string; top: string } | undefined
+  /** Runs workspace.verify (the runtime sends it through its check queue); a plain run by default. */
+  verifyRunner: (cmd: string, cwd: string, timeoutMs: number) => Promise<{ code: number; output: string }> = runShell
 
   constructor(
     readonly projectRoot: string,
@@ -466,7 +468,7 @@ export class WorkspaceManager {
       const tree = ws.tree
       if (this.cfg.verify) {
         opts.onStage?.("verifying")
-        const r = await runShell(this.cfg.verify, ws.path, 900_000)
+        const r = await this.verifyRunner(this.cfg.verify, ws.path, 900_000)
         if (r.code !== 0) return { status: "failed", files: ws.files, detail: `verify \`${this.cfg.verify}\` failed:\n${tail(r.output)}` }
         const after = await snapshotTree(ws.path, ws.exclude, { seed: false })
         if (after !== tree) return { status: "failed", files: ws.files, detail: "workspace changed during verify (agent still editing?); retry the merge" }

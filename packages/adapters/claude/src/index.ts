@@ -262,6 +262,8 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
   const base = baseOptions(cfg, binary)
   /** The CLI's pid (the memory view walks its tree). */
   let cliPid: number | undefined
+  /** The CLI process has exited: its pid is no longer ours to signal. */
+  let cliExited = false
   const q: Query = query({
     prompt: input,
     options: {
@@ -273,6 +275,9 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
       spawnClaudeCodeProcess: treeSpawner({
         onSpawn: (pid) => {
           cliPid = pid
+        },
+        onExit: () => {
+          cliExited = true
         },
         stderr: (data) => {
           // the SDK keeps no stderr tail for a custom spawner; keep one for start failures
@@ -418,7 +423,8 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
             loop.then(() => true),
             CLOSE_KILL_MS,
           )) === undefined &&
-          cliPid
+          cliPid &&
+          !cliExited
         )
           await killProcessTree(cliPid, "SIGKILL").catch(() => {})
         if (

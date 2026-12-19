@@ -26,6 +26,8 @@ export interface TreeSpawnerOptions {
   posix?: boolean
   /** The CLI's pid once it started. */
   onSpawn?: (pid: number) => void
+  /** The CLI process itself exited (its pid may be reused from now on). */
+  onExit?: () => void
 }
 
 export function treeSpawner(opts: TreeSpawnerOptions = {}): (options: SpawnOptions) => SpawnedProcess {
@@ -62,6 +64,7 @@ export function treeSpawner(opts: TreeSpawnerOptions = {}): (options: SpawnOptio
       }
     }
     if (child.pid) opts.onSpawn?.(child.pid)
+    child.once("exit", () => opts.onExit?.())
     child.once("exit", () => clearTimeout(escalation))
     child.stderr.setEncoding("utf8")
     child.stderr.on("data", (chunk: string) => opts.stderr?.(chunk))

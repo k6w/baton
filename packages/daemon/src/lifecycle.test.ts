@@ -24,6 +24,8 @@ interface Opts {
   startMs?: number
   /** Called when a session's close() is. */
   onClose?: () => void
+  /** prompt() throws (the CLI died right after it started). */
+  failPrompt?: boolean
 }
 
 function adapter(id: string, o: Opts = {}): AgentAdapter {
@@ -49,7 +51,9 @@ function adapter(id: string, o: Opts = {}): AgentAdapter {
       if (o.startMs) await Bun.sleep(o.startMs)
       ctx.emit({ type: "agent.session", data: { sessionId: cfg.resumeId ?? `s-${cfg.name}` } })
       return {
-        async prompt() {},
+        async prompt() {
+          if (o.failPrompt) throw new Error("broken pipe")
+        },
         async interrupt() {},
         async respondPermission() {},
         async setApproval() {},
@@ -185,6 +189,16 @@ describe("kill", () => {
 })
 
 describe("stale cards", () => {
+  test("a spawn that fails after its session started closes that session (no CLI left running without a card)", async () => {
+    let closed = false
+    const rt = setup({ failPrompt: true, onClose: () => (closed = true) })
+    await expect(rt.spawn({ adapter: "fake", name: "w", prompt: "go" })).rejects.toThrow("broken pipe")
+    const [spawned] = rt.store.query({ runId: rt.runId, types: ["agent.spawned"] })
+    expect(rt.state.agents.get(spawned?.agentId as string)?.status).toBe("exited")
+    await rt.agents.get(spawned?.agentId as string)?.cleanedUp
+    expect(closed).toBe(true)
+  })
+
   test("agents of a daemon that died show as exited when the run continues, and still come back on resume", async () => {
     const dir = mkdtempSync(join(tmpdir(), "baton-life-db-"))
     const storePath = join(dir, "state.db")

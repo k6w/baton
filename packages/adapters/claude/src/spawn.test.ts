@@ -80,6 +80,18 @@ describe("treeSpawner", () => {
     expect(stderr.join("")).toContain("parent up")
   }, 20_000)
 
+  test("onExit reports the CLI's own exit (close() then won't signal a pid that may be reused)", async () => {
+    let exited = false
+    const spawner = treeSpawner({
+      onExit: () => {
+        exited = true
+      },
+    })
+    const p = spawner({ command: process.execPath, args: ["-e", "0"], env: { ...process.env }, signal: new AbortController().signal })
+    await new Promise((r) => p.once("exit", r))
+    expect(exited).toBe(true)
+  }, 20_000)
+
   test("POSIX: a CLI that ignores SIGTERM gets SIGKILL after the grace; each signal goes once", async () => {
     const signals: string[] = []
     const spawner = treeSpawner({

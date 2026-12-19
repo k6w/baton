@@ -411,8 +411,13 @@ export const BatonConfig = z.object({
       leftovers: z.enum(["ask", "end", "keep"]).default("ask"),
       /** Per program, by name (blender, node, python…): what to do without asking, e.g. { blender = "keep" }. */
       leftover_rules: z.record(z.string(), z.enum(["end", "keep"])).default({}),
+      /**
+       * Acceptance checks, house-rule checks and merge verifies run at once in this project; the
+       * rest wait in a queue (several test suites at once starve each other into false timeouts).
+       */
+      max_checks: z.number().int().min(1).default(1),
     })
-    .default({ idle_sleep_s: 120, warm_per_gib: 8, warm_min: 2, min_free_gib: 1.5, leftovers: "ask", leftover_rules: {} }),
+    .default({ idle_sleep_s: 120, warm_per_gib: 8, warm_min: 2, min_free_gib: 1.5, leftovers: "ask", leftover_rules: {}, max_checks: 1 }),
   notify: z
     .object({
       /** Desktop notifications (OSC 9/777 via the terminal). */

@@ -47,16 +47,15 @@ import {
   ProcessSampler,
   type ProcRow,
   readListeningPorts,
-  runCapture,
   type SessionConfig,
   type SpawnParams,
-  shellCommand,
   type ToolContent,
   type ToolKind,
   terminateProcess,
 } from "@batonsh/protocol"
 import { BackgroundJobs, NUDGE, pendingWork } from "./background.ts"
 import { Checkpoints } from "./checkpoints.ts"
+import { CheckQueue, type CheckResult, type CheckState, inconclusive } from "./checks.ts"
 import { Collaboration } from "./collab.ts"
 import { extraBool } from "./extra-config.ts"
 import { watchForecast } from "./forecast-watch.ts"
@@ -130,6 +129,8 @@ export interface AgentRuntime {
   finishing?: boolean
   /** Failed acceptance checks in a row (the worker gets two more tries). */
   acceptanceTries?: number
+  /** Its acceptance check came back inconclusive (machine overloaded) and Baton is re-running it once. */
+  acceptanceRetried?: boolean
   /** Baton chose its model (cost-aware routing): the tier, and how to start a retry one tier up. */
   routed?: RoutedSpawn
   /** Its result must list screenshots that exist (frontend / visual-qa role, or a task with evidence: "screenshots"). */
@@ -389,6 +390,8 @@ export class Runtime {
   private counters = new Map<string, number>()
   /** Names handed out to spawns that haven't registered their agent yet (lowercase). */
   private pendingNames = new Set<string>()
+  /** Acceptance checks, house-rule checks and merge verifies: one queue, resources.max_checks at a time. */
+  readonly checks = new CheckQueue(() => this.config.resources.max_checks ?? 1)
   /** How long kill() lets a session close gracefully before its process tree is force-ended. */
   killGraceMs = 2000
   /** "a|b" (sorted agent ids) → timestamps of chat between two workers. */
@@ -475,6 +478,12 @@ export class Runtime {
     this.policy = new PolicyEngine(opts.config.policy.preset, opts.config.policy.rules)
     this.runId = opts.continueRunId ?? this.store.createRun(opts.projectRoot)
     this.collab = new Collaboration(this)
+    // merge verifies wait their turn with the acceptance checks (one test suite at a time)
+    this.collab.workspaces.verifyRunner = async (cmd, cwd, timeoutMs) => {
+      const r = await this.checks.run({ cmd, cwd, timeoutMs })
+      const note = r.timedOut ? `\n(timed out after ${Math.round(timeoutMs / 1000)}s)` : ""
+      return { code: r.timedOut ? -1 : (r.code ?? -1), output: `${r.output}${note}` }
+    }
     this.reviewLoops = new ReviewLoops(this)
     this.checkpoints = new Checkpoints(this)
     this.spec = new SpecFlow(this)
@@ -801,6 +810,8 @@ export class Runtime {
         const message = e instanceof Error ? e.message : String(e)
         rt.closing = true
         this.emit({ type: "agent.exited", data: { code: null, reason: message } }, agentId)
+        // it can fail after its session started (a first prompt that throws): that CLI must not run on
+        if (rt.session) void this.closeSession(rt, rt.session)
         await this.onExited(rt, message)
       }
       throw e
@@ -1301,6 +1312,8 @@ export class Runtime {
     rt.liveOutput.clear()
     for (const w of [...rt.waiters]) w()
     this.policy.forgetAgent(rt.info.agentId)
+    // its checks (queued or running, with their process trees) go with it
+    this.checks.cancel(rt.info.agentId)
     await this.screens.closeAgent(rt.info.agentId).catch(() => {})
     for (const [id, ask] of this.asks) if (ask.agentId === rt.info.agentId) void this.resolvePermission(rt.info.agentId, id, "no", "cancelled")
     for (const i of rt.inputs.splice(0))
@@ -2149,6 +2162,34 @@ export class Runtime {
     return this.passGates(rt, snap)
   }
 
+  /**
+   * Run a check command in the agent's workspace through the project's check queue. While it waits,
+   * its tool call and the agent's status say so (a "ready" worker with nothing happening is waiting
+   * for its check, not stuck).
+   */
+  private async runCheck(rt: AgentRuntime, cmd: string, toolCallId: string, title: string, what: string): Promise<CheckResult> {
+    const id = rt.info.agentId
+    const show = (s: CheckState) => {
+      if (rt.closing) return
+      const detail = s.state === "queued" ? `${what} queued (${s.ahead} ahead)` : `running its ${what}`
+      this.emit({ type: "tool.update", data: { toolCallId, title: s.state === "queued" ? `${title} (queued, ${s.ahead} ahead)` : title } }, id)
+      const st = this.state.agents.get(id)?.status
+      if (st === "ready" || st === "busy") this.emit({ type: "agent.status", data: { status: st, detail } }, id)
+    }
+    const r = await this.checks.run({
+      cmd,
+      cwd: rt.info.cwd,
+      env: this.collab.workspaces.env(id),
+      timeoutMs: 10 * 60_000,
+      owner: id,
+      key: `${cmd}\0${rt.info.cwd}`,
+      onState: show,
+    })
+    const st = this.state.agents.get(id)?.status
+    if (!rt.closing && (st === "ready" || st === "busy")) this.emit({ type: "agent.status", data: { status: st } }, id)
+    return r
+  }
+
   /** One house-rule command in the agent's workspace, shown as a tool call (through the policy, like the acceptance check). */
   private async runRuleCommand(rt: AgentRuntime, cmd: string, what: string): Promise<{ ok: boolean; skipped?: boolean; code: number | null; output: string }> {
     const id = rt.info.agentId
@@ -2156,13 +2197,10 @@ export class Runtime {
     if (d === "ask") d = (await this.askUser(id, `run ${rt.info.name}'s house-rule ${what}?`, cmd)) ? "allow" : "deny"
     if (d === "deny") return { ok: true, skipped: true, code: null, output: "" }
     const toolCallId = newId("rule")
-    this.emit({ type: "tool.call", data: { toolCallId, kind: "execute", name: "house-rules", title: `House rules: ${cmd}`, status: "in_progress" } }, id)
-    const r = await runCapture(shellCommand(cmd), { cwd: rt.info.cwd, timeoutMs: 10 * 60_000, env: this.collab.workspaces.env(id) }).catch((e: unknown) => ({
-      code: null as number | null,
-      stdout: "",
-      stderr: e instanceof Error ? e.message : String(e),
-    }))
-    const output = `${r.stdout}${r.stderr}`.trim().split("\n").slice(-40).join("\n")
+    const title = `House rules: ${cmd}`
+    this.emit({ type: "tool.call", data: { toolCallId, kind: "execute", name: "house-rules", title, status: "in_progress" } }, id)
+    const r = await this.runCheck(rt, cmd, toolCallId, title, "house-rule check")
+    const output = r.output.trim().split("\n").slice(-40).join("\n")
     const ok = r.code === 0
     this.emit(
       {
@@ -2244,15 +2282,14 @@ export class Runtime {
       return this.passGates(rt, snap)
     }
     const toolCallId = newId("acc")
-    this.emit({ type: "tool.call", data: { toolCallId, kind: "execute", name: "acceptance", title: `Acceptance: ${cmd}`, status: "in_progress" } }, id)
-    const r = await runCapture(shellCommand(cmd), { cwd: rt.info.cwd, timeoutMs: 10 * 60_000, env: this.collab.workspaces.env(id) }).catch((e: unknown) => ({
-      code: null as number | null,
-      stdout: "",
-      stderr: e instanceof Error ? e.message : String(e),
-    }))
-    if (rt.closing) return
-    const output = `${r.stdout}${r.stderr}`.trim().split("\n").slice(-40).join("\n")
+    const title = `Acceptance: ${cmd}`
+    this.emit({ type: "tool.call", data: { toolCallId, kind: "execute", name: "acceptance", title, status: "in_progress" } }, id)
+    const r = await this.runCheck(rt, cmd, toolCallId, title, "acceptance check")
+    if (rt.closing || r.aborted) return
+    const output = r.output.trim().split("\n").slice(-40).join("\n")
     const ok = r.code === 0
+    // failed only because the machine was overloaded: says nothing about the work, so it costs no try
+    const why = ok ? undefined : inconclusive(r, this.checks.cores)
     this.emit(
       {
         type: "tool.update",
@@ -2260,11 +2297,22 @@ export class Runtime {
           toolCallId,
           status: ok ? "completed" : "failed",
           content: [{ type: "terminal", terminalId: toolCallId, command: cmd, output, exitCode: r.code }],
-          summary: ok ? "passed" : `failed (exit ${r.code ?? "timeout"})`,
+          summary: ok ? "passed" : why ? `inconclusive: ${why}` : `failed (exit ${r.code ?? "timeout"})`,
         },
       },
       id,
     )
+    if (why && !rt.acceptanceRetried) {
+      rt.acceptanceRetried = true
+      const text = `${rt.info.name}'s acceptance check \`${cmd}\` was inconclusive (${why}). It doesn't count as one of its tries: Baton runs it again once the load drops.`
+      this.emit({ type: "orch.note", data: { level: "warn", text } }, id)
+      this.notifyLeadAbout(rt, text)
+      await this.checks.calm()
+      if (rt.closing) return
+      return this.checkAcceptance(rt, snap)
+    }
+    const overloadNote = why ? ` — inconclusive again (${why}), so it counts this time` : ""
+    rt.acceptanceRetried = false
     if (ok) {
       this.emit({ type: "acceptance.result", data: { passed: true, command: cmd, failures: rt.acceptanceTries ?? 0 } }, id)
       rt.acceptanceTries = 0
@@ -2281,13 +2329,13 @@ export class Runtime {
           from: "baton",
           to: id,
           kind: "chat",
-          body: `Your acceptance check failed: \`${cmd}\` exited ${r.code ?? "(timed out)"}.\n\n${output}\n\nFix it, run the check yourself, then finish again.`,
+          body: `Your acceptance check failed: \`${cmd}\` exited ${r.code ?? "(timed out)"}${overloadNote}.\n\n${output}\n\nFix it, run the check yourself, then finish again.`,
         })
         return
       } catch {}
     }
     rt.acceptanceTries = 0
-    rt.acceptanceNote = `acceptance ✗ \`${cmd}\` still failing (exit ${r.code ?? "timeout"}):\n${output.split("\n").slice(-15).join("\n")}`
+    rt.acceptanceNote = `acceptance ✗ \`${cmd}\` still failing (exit ${r.code ?? "timeout"})${overloadNote}:\n${output.split("\n").slice(-15).join("\n")}`
     this.reportResult(rt, "failed", snap)
   }
 
@@ -2803,6 +2851,7 @@ export class Runtime {
     // what was still running is what resuming this run brings back (agents killed earlier stay gone)
     const agents = [...this.agents.values()].filter((a) => !a.closing).map((a) => a.info.agentId)
     await Promise.all([...this.agents.keys()].map((id) => this.kill(id)))
+    this.checks.cancelAll()
     // kill() doesn't wait for sessions to close or worktrees to go: shutting down does
     await Promise.all([...this.agents.values()].flatMap((a) => [a.sessionClosed, a.cleanedUp]))
     // rules and resources.leftovers still apply; what nobody decided keeps running

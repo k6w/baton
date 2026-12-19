@@ -134,8 +134,9 @@ export async function handleInput(
     plain?: boolean
   } = {},
 ): Promise<InputResult> {
-  if (isStartingNewChat(rt)) throw new Error("starting a new chat — try again in a moment")
   const text = raw.trim()
+  // while /new switches runs nothing may start a lead in the old one; stopping things stays possible (!interrupt, /kill)
+  if (isStartingNewChat(rt) && !/^(!(?!!)|\/kill\b)/.test(text)) throw new Error("starting a new chat — try again in a moment")
   const mode = opts.delivery === "steer" || opts.delivery === "queue" ? opts.delivery : undefined
   if (!text) return { routedTo: [] }
   if (opts.plain) {

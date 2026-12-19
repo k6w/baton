@@ -118,4 +118,43 @@ describe("/new", () => {
     expect(live().length).toBe(0)
     expect(f.output).toContain("/resume")
   })
+
+  test("a worker that exited with unmerged work still blocks /new, and the message names its branch", async () => {
+    const rt = d.runtime
+    await handleInput(rt, "hello")
+    const [name] = (await handleInput(rt, "/spawn w")).routedTo
+    const id = rt.findAgent(name!)!.info.agentId
+    rt.emit({ type: "workspace.created", data: { path: "/tmp/wt", mode: "worktree", branch: "baton/x/w" } }, id)
+    rt.emit({ type: "workspace.changed", data: { files: [{ path: "a.ts", added: 3, removed: 1 }], added: 3, removed: 1 } }, id)
+    rt.emit({ type: "agent.exited", data: { code: 0, reason: "done" } }, id)
+    const run = rt.runId
+    const r = await handleInput(rt, "/new")
+    expect(rt.runId).toBe(run)
+    expect(r.output).toContain("exited")
+    expect(r.output).toContain("baton/x/w")
+  })
+
+  test("/new while the first prompt is still starting the lead waits for it, so no lead appears in the new run", async () => {
+    const rt = d.runtime
+    const first = handleInput(rt, "first prompt")
+    for (let i = 0; i < 500 && !(rt as unknown as { leadStarting?: unknown }).leadStarting; i++) await Bun.sleep(1)
+    const oldRun = rt.runId
+    const r = await handleInput(rt, "/new")
+    await first.catch(() => {})
+    expect(r.output).toContain("new chat")
+    expect(rt.runId).not.toBe(oldRun)
+    expect(live().length).toBe(0)
+    expect(rt.state.orchestratorId).toBeUndefined()
+  })
+
+  test("while /new switches, !interrupt and /kill still go through", async () => {
+    const rt = d.runtime
+    await handleInput(rt, "hello")
+    await handleInput(rt, "/spawn w")
+    const pending = handleInput(rt, "/new")
+    await expect(handleInput(rt, "another prompt")).rejects.toThrow("new chat")
+    await expect(handleInput(rt, "!all")).resolves.toBeDefined()
+    await expect(handleInput(rt, "/kill all")).resolves.toBeDefined()
+    await pending
+  })
 })

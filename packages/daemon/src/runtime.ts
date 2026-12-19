@@ -1548,6 +1548,11 @@ export class Runtime {
   /** A lead being started: whoever else needs one (a task, a resume) waits for it instead of starting a second. */
   private leadStarting?: Promise<AgentInfo>
 
+  /** Resolves once a lead that is being started has come up (or failed); /new waits for it before ending the run. */
+  async leadStartSettled(): Promise<void> {
+    await this.leadStarting?.catch(() => {})
+  }
+
   /** Start the lead, unless one is running or already starting (then that one). */
   async spawnLead(params: SpawnParams & { resumeId?: string; restore?: { runId: string; agentId: string } }): Promise<AgentRuntime> {
     for (;;) {

@@ -8,6 +8,7 @@ import { loadTheme } from "@batonsh/themes"
 import { createCliRenderer, type Selection } from "@opentui/core"
 import { render } from "@opentui/solid"
 import { App } from "./App.tsx"
+import { onBtwEvent } from "./btw-state.ts"
 import { copyText } from "./clipboard.ts"
 import { UiContext } from "./context.ts"
 import { Replay, replayState } from "./replay.ts"
@@ -108,6 +109,8 @@ export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
   const off = opts.live ? opts.live.onEvent((e: BatonEvent) => onLiveEvent(e)) : () => {}
   const workers = new WorkerNotifier(ui.config.ui.notify)
   function onLiveEvent(e: BatonEvent) {
+    // `/btw` side answers: their own panel, opened when a question is asked (never an agent's feed)
+    if (onBtwEvent(ui, e)) return
     ui.bump()
     // shared runs: say when someone starts or stops watching
     if (e.type === "run.presence") {

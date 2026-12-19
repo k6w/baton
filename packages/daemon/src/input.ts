@@ -10,6 +10,7 @@
 import { resolve } from "node:path"
 import { addNote, FEATURES, type FeatureKey, isFeature, readNotes, setFeature } from "@batonsh/kernel"
 import { resolveEffort, runCapture, shellCommand } from "@batonsh/protocol"
+import { askBtw, btwLimits, closeBtw, parseBtw } from "./btw.ts"
 import { forgetRawConfig } from "./extra-config.ts"
 import { fetchIssue, issueTask, openPr, planPr } from "./github.ts"
 import { moveSession, projectWarning } from "./move.ts"
@@ -112,6 +113,7 @@ export const DAEMON_COMMANDS: Record<string, string> = {
   after: "/after <agent> <command> — run it when that agent next reports",
   selftest:
     "/selftest [agent…] [--real] — check which agent integrations still work, in the background (free; --real runs a small paid task) · the table arrives as a note",
+  btw: "/btw [@agent] <question> — ask the lead's (or an agent's) context on the side: it keeps working and never sees it",
   "ask-all": "/ask-all [--fresh n] [--agents a,b] [--adapters x,y] <question> — ask agents the same read-only question, answers side by side",
   approve: "/approve [all] — approve the oldest (or all) pending requests",
   deny: "/deny [all] — deny the oldest (or all) pending requests",
@@ -707,6 +709,31 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
       checkScheduled(rt, command, opts.origin)
       const e = sched.after(agent.replace(/^@/, ""), command, opts.who, opts.origin)
       return { routedTo: [], command: "after", output: `${e.id}: when ${e.agent} reports → ${e.command}` }
+    }
+    case "btw": {
+      const p = parseBtw(rt, rest)
+      if (!p.question) throw new Error(`usage: ${DAEMON_COMMANDS.btw}`)
+      const b = askBtw(rt, { ...p, ...(opts.who ? { who: opts.who } : {}) })
+      // the web view has no side panel: it waits and shows the answer as the command's output
+      if (opts.origin === "remote") {
+        // held at most a minute: a slower answer is stopped
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const late = new Promise<undefined>((res) => {
+          timer = setTimeout(() => res(undefined), btwLimits.remoteWaitMs)
+        })
+        const r = await Promise.race([b.done, late]).finally(() => clearTimeout(timer))
+        if (!r) {
+          closeBtw(rt, b.threadId)
+          return {
+            routedTo: [],
+            command: "btw",
+            output: `/btw ${b.agent}: still thinking after ${btwLimits.remoteWaitMs / 1000}s, took too long — stopped. Try a narrower question.`,
+          }
+        }
+        return { routedTo: [], command: "btw", output: r.error ? `/btw ${b.agent}: ${r.error}` : `${b.agent} (side answer, only you see it):\n${r.text}` }
+      }
+      // the answer streams to your screen only (btw.* events); nothing is routed to the agent
+      return { routedTo: [], command: "btw", output: `side question to ${b.agent} (${b.path === "fork" ? "its own context" : "a summary of its work"})` }
     }
     case "ask-all":
     case "askall":

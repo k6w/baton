@@ -532,6 +532,34 @@ export const EventSchemas = {
   /** Withdrawn before delivery (by the user, or the agent went away). */
   "input.cancelled": z.object({ inputId: z.string(), reason: z.string().optional() }),
   "orch.note": z.object({ text: z.string(), level: z.enum(["info", "warn", "error"]).default("info") }),
+  /**
+   * `/btw` side questions: shown to the user only, never part of the target agent's feed or
+   * session. Emitted without an envelope agentId (`data.agentId` names the target), so nothing
+   * that follows an agent's events (feed, checkpoints, delivery) ever sees them. `btw.delta` is live-only.
+   */
+  "btw.asked": z.object({
+    btwId: z.string(),
+    threadId: z.string(),
+    agentId: z.string(),
+    agent: z.string(),
+    question: z.string(),
+    /** fork = the agent's own context (a discarded fork); digest = a summary Baton built of it. */
+    path: z.enum(["fork", "digest"]),
+    author: z.string().optional(),
+  }),
+  "btw.delta": z.object({ btwId: z.string(), threadId: z.string(), text: z.string() }),
+  "btw.answered": z.object({
+    btwId: z.string(),
+    threadId: z.string(),
+    agentId: z.string(),
+    text: z.string(),
+    error: z.string().optional(),
+    costUsd: z.number().nonnegative().optional(),
+    ms: z.number().nonnegative().optional(),
+    /** Fell back to the digest (the fork failed). */
+    path: z.enum(["fork", "digest"]).optional(),
+  }),
+  "btw.closed": z.object({ threadId: z.string() }),
   /** A resumed agent's earlier conversation (feed items from the run it came from), shown above its new work. */
   "agent.history": z.object({ fromRun: z.string(), items: z.array(z.record(z.string(), z.unknown())) }),
   error: z.object({ message: z.string(), detail: z.string().optional(), fatal: z.boolean().optional() }),

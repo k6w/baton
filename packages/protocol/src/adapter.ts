@@ -121,7 +121,30 @@ export interface PromptInput {
   from?: string
 }
 
+/**
+ * `/btw`: a question asked of an agent's context that the agent itself never sees. The adapter
+ * answers it from a throwaway fork of the session as it stands now (its last completed point),
+ * with no tools that change anything, while the session keeps running untouched: nothing is
+ * sent to it, nothing is added to its history, and the fork is discarded afterwards.
+ */
+export interface SideQuestionInput {
+  /** The question, with any earlier side-thread Q&A already folded in by Baton. */
+  text: string
+  /** Extra instructions for the side answer (read-only, short, from what you know). */
+  systemPrompt?: string
+  signal: AbortSignal
+  /** Streamed answer text (appended in order). */
+  onDelta(text: string): void
+}
+
+export interface SideQuestionResult {
+  text: string
+  costUsd?: number
+}
+
 export interface AgentSession {
+  /** `/btw`: answer from a discarded fork of this session (see SideQuestionInput). */
+  sideQuestion?(q: SideQuestionInput): Promise<SideQuestionResult>
   /** Start a new turn (or queue it if one is running and the agent can't steer). */
   prompt(input: PromptInput): Promise<void>
   /** Inject into the running turn. Only called when capabilities.steer is true. */

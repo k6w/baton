@@ -26,6 +26,7 @@ import {
   parseVersion,
   runCapture,
 } from "@batonsh/protocol"
+import { ForkPoint, forkAnswer } from "./btw.ts"
 import { cachedModels, FALLBACK_MODELS, probeModels, readModels } from "./models.ts"
 import { baseOptions, buildEnv, permissionModeFor, resolveBinary } from "./options.ts"
 import { ASK_TOOL, askUser, cancelQuestions, type QuestionHost } from "./questions.ts"
@@ -270,6 +271,8 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
   }
 
   const base = baseOptions(cfg, binary)
+  /** Where a `/btw` fork branches off (the latest entry with no tool call in flight). */
+  const forkPoint = new ForkPoint()
   /** The CLI's pid (the memory view walks its tree). */
   let cliPid: number | undefined
   /** The CLI process has exited: its pid is no longer ours to signal. */
@@ -305,6 +308,7 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
     let code: number | null = 0
     try {
       for await (const m of q) {
+        forkPoint.see(m)
         const events = tr.handle(m)
         if (interruptTimer && !tr.isInterrupting) {
           clearTimeout(interruptTimer)
@@ -352,6 +356,7 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
 
   const send = (text: string) => {
     const uuid = crypto.randomUUID()
+    forkPoint.prompted(text)
     emit(tr.userPrompt(uuid, text))
     input.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, uuid: uuid as SDKUserMessage["uuid"] & string })
   }
@@ -362,6 +367,12 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
   }
 
   const session: AgentSession = {
+    // `/btw`: a discarded fork of this session answers; the session itself is never touched
+    async sideQuestion(sq) {
+      const sessionId = tr.sessionId ?? cfg.resumeId
+      if (!sessionId || dead || closing) throw new Error("no Claude session to fork yet")
+      return forkAnswer({ base, sessionId, point: forkPoint, q: sq })
+    },
     async prompt(p) {
       ensureOpen()
       send(promptText(p))

@@ -22,6 +22,9 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 - Reviewer: pick the reviewing agent and its model with `workspace.reviewer_model` (empty: the agent's default).
 - No duplicate agents: names are reserved while an agent starts, a run is resumed once, and cards left by a dead daemon are cleared.
 - Killing is fast: sessions close within a bounded time and the agent's process tree is ended.
+
+**Side questions**
+- `/btw [@agent] <question>`: ask the lead's (or a worker's) context a side question while it keeps working. It never sees the question, nothing reaches its inbox or session, and the answer streams into a panel only you see (alt+b reopens it; follow-ups continue the thread; x closes it). Claude agents answer from a discarded fork of their own session; other agents, and sleeping or stopped ones, answer from a summary Baton builds of their work.
 - A worker is stopped once its work is merged (`workspace.kill_merged`, on by default); `/undo` still works.
 - Fewer false alarms: scope warnings skip tests/benches of claimed files, new files beside a claim, lockfiles and files the brief names, and arrive once per turn; "Conflict ahead" is said once per pair.
 - Acceptance checks, house-rule checks and merge verifies are queued (`resources.max_checks`, default 1) so several test suites don't starve each other. A check's whole process tree is ended on timeout, cancel and exit, and one that failed only because the machine was overloaded is reported as inconclusive.

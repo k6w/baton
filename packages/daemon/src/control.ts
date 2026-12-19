@@ -25,6 +25,7 @@ import {
   REQUIRED_PARAMS,
 } from "@batonsh/protocol"
 import { ensureA2A, stopA2A } from "./a2a-server.ts"
+import { askBtw, closeBtw } from "./btw.ts"
 import { coalesceDeltas, eventLine } from "./event-batch.ts"
 import { exportRun, listRunSummaries, resumeRun, setRunMeta } from "./history.ts"
 import { handleInput } from "./input.ts"
@@ -200,6 +201,11 @@ export function startControlServer(
       return { ok: true }
     },
     "agent.sleep": (p) => sleepNow(rt, p.agentId),
+    "btw.ask": (p, conn) => {
+      const { done: _done, ...r } = askBtw(rt, { question: p.question, target: p.target, threadId: p.threadId, ...(conn.user ? { who: conn.user } : {}) })
+      return r
+    },
+    "btw.close": (p) => ({ ok: closeBtw(rt, p.threadId) }),
     "process.kill": async (p) => {
       if (!rt.agents.has(p.agentId)) throw new Error(`no agent ${p.agentId}`)
       const pid = Number(p.pid)

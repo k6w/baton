@@ -228,6 +228,8 @@ export const REMOTE_COMMANDS = [
   "skills",
   "spawn",
   "autonomy",
+  // read-only: a side question the agent never sees (the answer comes back as the command's output)
+  "btw",
 ] as const
 
 export const BatonConfig = z.object({

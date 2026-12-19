@@ -77,6 +77,7 @@ export const REMOTE_COMMANDS: Record<string, string> = {
   features: "/features [name on|off] — switch roles, skills, acceptance checks, team notes",
   new: "/new [force] — end this chat, start an empty one (the old one stays in /history)",
   kill: "/kill <name|all>",
+  btw: "/btw [@agent] <question> — ask the lead's (or an agent's) context on the side; it keeps working and never sees it (alt+b reopens)",
   interrupt: "/interrupt <name|all>",
   mode: "/mode <orchestrator|…>",
   autonomy: "/autonomy <normal|ask|auto|yolo> — how freely every agent acts (shift+tab)",
@@ -209,6 +210,10 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
       case "kill":
       case "interrupt":
         options = [{ v: "all", d: "every agent" }, ...agents()]
+        break
+      case "btw":
+        // a side question to that agent's context (default: the lead)
+        options = agents().map((a) => ({ v: `@${a.v}`, d: `ask ${a.v}'s context · ${a.d}` }))
         break
       case "features":
         options = FEATURES.map((f) => ({ v: f.key, d: `${config.features?.[f.key] ? "on" : "off"} · ${f.what}` }))

@@ -21,9 +21,11 @@ import { onBlur, onFocus, useKeyboard, useRenderer, useTerminalDimensions } from
 import { createEffect, createMemo, Match, onCleanup, Show, Switch } from "solid-js"
 import { detectedAgents } from "./agents.ts"
 import { AUTONOMY_CYCLE, AUTONOMY_INFO, type Autonomy } from "./autonomy.ts"
+import { btwStore } from "./btw-state.ts"
 import { copyText } from "./clipboard.ts"
 import { completions, LOCAL_COMMANDS } from "./completion.ts"
 import { AgentList } from "./components/AgentList.tsx"
+import { BtwOverlay } from "./components/Btw.tsx"
 import { CompareOverlay } from "./components/Compare.tsx"
 import { CostsOverlay } from "./components/Costs.tsx"
 import { DockPane } from "./components/Dock.tsx"
@@ -478,6 +480,10 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         break
       case "plandoc.open":
         ui.setOverlay("planmd")
+        break
+      case "btw.open":
+        if (btwStore(ui).thread()) ui.setOverlay("btw")
+        else ui.toast("no side answer yet — /btw [@agent] <question>")
         break
       case "result.open": {
         const a = ui.focus().kind === "agent" ? focusedAgent() : undefined
@@ -1296,6 +1302,9 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
               void applyTheme(name)
             }}
           />
+        </Match>
+        <Match when={ui.overlay() === "btw"}>
+          <BtwOverlay store={btwStore(ui)} onClose={() => ui.setOverlay(null)} />
         </Match>
         <Match when={ui.overlay() === "result" && ui.fullResult()}>
           <FullResultOverlay target={ui.fullResult()!} onClose={() => ui.setOverlay(null)} />

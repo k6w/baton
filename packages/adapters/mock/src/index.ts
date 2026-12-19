@@ -33,6 +33,8 @@ import {
   newId,
   type PromptInput,
   type SessionConfig,
+  type SideQuestionInput,
+  type SideQuestionResult,
 } from "@batonsh/protocol"
 
 type Persona = "claude" | "codex" | "generic"
@@ -167,8 +169,33 @@ class MockSession implements AgentSession {
     return this.sessionId
   }
 
+  /** What the session was told, in order (its "history"; the latest 50). */
+  readonly history: string[] = []
+  private remember(text: string) {
+    this.history.push(text)
+    if (this.history.length > 50) this.history.shift()
+  }
+
+  /**
+   * `/btw` (option `fork: false` turns it off): a fake fork answers from a copy of the history
+   * as it stands, without touching the session (its turn, queue and history stay as they are).
+   */
+  async sideQuestion(q: SideQuestionInput): Promise<SideQuestionResult> {
+    if (this.closed || this.cfg.options?.fork === false) throw new Error("mock: no session to fork")
+    const seen = [...this.history]
+    const last = seen.at(-1)
+    const text = `(fork of ${this.cfg.name}) You asked: ${q.text.split("\n").at(-1)}\n\nSo far I was told ${seen.length} thing${seen.length === 1 ? "" : "s"}${last ? `; the latest: "${last.slice(0, 120)}"` : ""}.`
+    for (const word of text.split(/(?<= )/)) {
+      if (q.signal.aborted) throw new Error("closed")
+      q.onDelta(word)
+      if (this.speed > 0) await new Promise((r) => setTimeout(r, 15 * this.speed))
+    }
+    return { text, costUsd: 0.001 }
+  }
+
   async prompt(input: PromptInput): Promise<void> {
     if (this.closed) throw new Error("mock session is closed")
+    this.remember(input.text)
     if (this.running) {
       this.queue.push(input)
       return
@@ -179,6 +206,7 @@ class MockSession implements AgentSession {
   async steer(input: PromptInput): Promise<void> {
     if (this.closed) throw new Error("mock session is closed")
     if (!this.running) return this.prompt(input)
+    this.remember(input.text)
     this.steered.push(input)
   }
 

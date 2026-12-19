@@ -50,6 +50,8 @@ export const REQUIRED_PARAMS: Partial<Record<string, string[]>> = {
   "agent.kill": ["agentId"],
   "agent.rename": ["agentId"],
   "agent.sleep": ["agentId"],
+  "btw.ask": ["question"],
+  "btw.close": ["threadId"],
   "process.kill": ["agentId", "pid"],
   "leftovers.resolve": ["batchId", "end"],
   "leftovers.end": ["pid"],
@@ -115,6 +117,8 @@ export interface AgentView extends AgentInfo {
     contextLimit?: number
     contextPct?: number
   }
+  /** Spent on `/btw` side questions to this agent (also in the run's total; not in `usage`). */
+  btwUsd?: number
   toolCalls: number
   diff: { added: number; removed: number }
   sessionId?: string
@@ -611,6 +615,12 @@ export interface ControlMethods {
   "resources.snapshot": { params: { watch?: boolean } | undefined; result: ResourcesSnapshot }
   /** Put an idle worker to sleep now (the idle-sleep path: session closed, wakes on the next message). */
   "agent.sleep": { params: { agentId: string }; result: { ok: boolean; reason?: string } }
+  /** `/btw`: a side question to an agent's context (default: the lead); the answer streams as btw.* events. */
+  "btw.ask": {
+    params: { question: string; target?: string; threadId?: string }
+    result: { btwId: string; threadId: string; agentId: string; agent: string; path: "fork" | "digest" }
+  }
+  "btw.close": { params: { threadId: string }; result: { ok: boolean } }
   /** End one helper process (and its children) in an agent's tree; never the agent's own CLI (use agent.kill). */
   "process.kill": { params: { agentId: string; pid: number }; result: { ok: true; name: string } }
   /**

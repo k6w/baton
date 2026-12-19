@@ -89,6 +89,7 @@ export const DEFAULT_COMMANDS: CommandDef[] = [
   { id: "talk.open", title: "Conversations of the focused agent", context: "grid", keys: ["b"], hidden: true },
   { id: "result.open", title: "Open the newest worker result in full (the focused worker's, if one is focused)", context: "global", keys: ["alt+o"] },
   { id: "radar.open", title: "Conflict radar: who touches which files, where worktrees collide", context: "global", keys: ["alt+r"] },
+  { id: "btw.open", title: "Reopen the last /btw side answer", context: "global", keys: ["alt+b"] },
   { id: "plandoc.open", title: "The team's PLAN: the living doc every agent reads (e edits it)", context: "global", keys: ["alt+n"] },
   { id: "mem.open", title: "Memory: RAM per agent and its processes (sleep, end, stop)", context: "global", keys: ["alt+m"] },
   { id: "pane.takeover", title: "Take the wheel: drive the focused worker in its own CLI", context: "grid", keys: ["shift+t"] },

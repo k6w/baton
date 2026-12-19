@@ -908,6 +908,16 @@ export class RunState {
       case "orch.note":
         if (aid) this.push(aid, { kind: "note", id: `n_${e.id}`, text: e.data.text, ts: e.ts })
         break
+      // `/btw` side answers never enter the agent's feed; only their cost counts (under the agent, as btw)
+      case "btw.answered": {
+        const c = e.data.costUsd ?? 0
+        const target = this.agents.get(e.data.agentId)
+        if (c > 0) {
+          this.totals.costUsd += c
+          if (target) target.btwUsd = (target.btwUsd ?? 0) + c
+        }
+        break
+      }
       default:
         break
     }

@@ -215,6 +215,16 @@ export function exportRun(rt: Runtime, runId: string, format: "md" | "jsonl" | "
       case "tool.call":
         out.push(`- \`${name(e.agentId)}\` ${e.data.title}`)
         break
+      // `/btw`: shown to the user only, never part of the agent's conversation
+      case "btw.asked":
+        out.push(`- _side question (/btw) to ${e.data.agent}${e.data.path === "digest" ? ", from a summary" : ""}:_ ${e.data.question.split("\n")[0]}`)
+        break
+      case "btw.answered":
+        out.push(
+          `  - _side answer from ${name(e.data.agentId)} (not in its context):_ ${(e.data.error ?? e.data.text).split("\n").join(" ").slice(0, 600)}`,
+          "",
+        )
+        break
       case "bus.message":
         if (e.data.kind !== "heartbeat" && e.data.kind !== "progress") out.push(`- ⇄ ${name(e.data.from)} → ${name(e.data.to)}: ${e.data.body.split("\n")[0]}`)
         break

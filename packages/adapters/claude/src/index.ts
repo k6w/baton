@@ -357,7 +357,7 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
 
   const send = (text: string, images?: PromptInput["images"]) => {
     const uuid = crypto.randomUUID()
-    forkPoint.prompted(text)
+    forkPoint.prompted(text, images)
     emit(tr.userPrompt(uuid, text))
     input.push({
       type: "user",

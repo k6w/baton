@@ -9,6 +9,7 @@ import type { KeyBinding, KeyEvent, PasteEvent, TextareaRenderable } from "@open
 import { createEffect, createSignal } from "solid-js"
 import { useUi } from "../context.ts"
 import { attachClipboardImage } from "../image-attach.ts"
+import { keyString } from "../keymap.ts"
 import { width as sw } from "../lines.ts"
 import { imagePath, type PasteStore, shouldCollapse } from "../paste.ts"
 import { type VimState, vimKey } from "../vim.ts"
@@ -96,6 +97,7 @@ export function keyChar(key: Pick<KeyEvent, "name" | "sequence" | "ctrl" | "meta
 
 export function MessageInput(props: MessageInputProps) {
   const ui = useUi()
+  const pasteImageKeys = () => ui.keymap.commands.find((c) => c.id === "input.pasteImage")?.keys ?? ["ctrl+v"]
   let ref: TextareaRenderable | undefined
   const [text, setText] = createSignal(props.initialValue ?? "")
   const rows = () => Math.min(props.maxRows ?? MESSAGE_MAX_ROWS, wrappedRows(text(), props.cols))
@@ -128,8 +130,8 @@ export function MessageInput(props: MessageInputProps) {
         return
       }
     }
-    // ctrl+v: the clipboard's image as a chip (terminals only paste text)
-    if (key.name === "v" && key.ctrl && !key.meta && !key.shift && props.paste) {
+    // ctrl+v (input.pasteImage, rebindable): the clipboard's image as a chip (terminals only paste text)
+    if (props.paste && pasteImageKeys().includes(keyString(key))) {
       key.preventDefault()
       clipboardImage(true)
       return

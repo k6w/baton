@@ -6,7 +6,7 @@ import { imageFallbackText, type PromptImage, type PromptInput, sniffImage } fro
 import { claudeUserContent } from "../../adapters/claude/src/images.ts"
 import { textInput as codexTurnInput } from "../../adapters/codex/src/session.ts"
 import { nativeUserMessage } from "../../adapters/native/src/prompt-images.ts"
-import { attachmentsDir, collectImages, imagePrompt, MAX_IMAGE_BYTES, MAX_IMAGES } from "./attachments.ts"
+import { attachmentsDir, collectImages, editedImages, imagePrompt, MAX_IMAGE_BYTES, MAX_IMAGES } from "./attachments.ts"
 import { type Daemon, startDaemon } from "./daemon.ts"
 import { inlineFileMentions } from "./file-mentions.ts"
 import { handleInput } from "./input.ts"
@@ -45,8 +45,10 @@ test("@image mentions attach (stored as a copy); the text stays as typed; files 
     expect(i.base64).toBeUndefined() // events/records never carry bytes
   }
   expect(readFileSync(join(attachmentsDir(root), ".gitignore"), "utf8")).toBe("*\n")
-  // file-mentions leaves images to attachments.ts (no "binary file" note)
+  // file-mentions leaves images to attachments.ts (no "binary file" note); a missing one gets a note
   expect(inlineFileMentions("see @docs/shot.png", root)).toBe("")
+  expect(inlineFileMentions("see @missing.png", root)).toBe('\n\n<file path="missing.png" note="not attached: image not found" />')
+  expect(inlineFileMentions("see @missing.txt", root)).toBe("")
   // the same image twice is one attachment
   expect(collectImages("@docs/shot.png again @docs/shot.png", root).images.length).toBe(1)
 })
@@ -62,7 +64,12 @@ test("TUI chip markers `[image: /abs]` attach and are shortened to `[image: name
   expect(r.images).toEqual([{ path: join(dir, "pasted.png"), name: "pasted.png", mediaType: "image/png", size: PNG.length }])
   // a bare name (already shortened, e.g. an edited message) is left alone
   expect(collectImages("[image: pasted.png]", root)).toEqual({ text: "[image: pasted.png]", images: [] })
-  expect(() => collectImages(`[image: ${join(dir, "gone.png")}]`, root)).toThrow("the file is gone")
+  // a marker naming no file is ordinary text (a pasted log): left alone, nothing attached
+  const log = `ERROR [image: ${join(dir, "gone.png")}] and [image: foo/bar] failed`
+  expect(collectImages(log, root)).toEqual({ text: log, images: [] })
+  // an existing file that isn't valid still fails the send
+  writeFileSync(join(dir, "fake.png"), "text")
+  expect(() => collectImages(`[image: ${join(dir, "fake.png")}]`, root)).toThrow("not a PNG")
 })
 
 test("refused: not an image, too big, too many, outside the project (also via a symlink)", () => {
@@ -193,4 +200,35 @@ test("an adapter without images gets the saved path and a note in the text", asy
 test("a refused image fails the send with a reason", async () => {
   writeFileSync(join(root, "fake.png"), "nope")
   await expect(handleInput(daemon.runtime, "see @fake.png", {})).rejects.toThrow("not a PNG")
+})
+
+test("editedImages: the new text decides; a shortened `[image: name]` it still has keeps its image", () => {
+  const root = tmp()
+  writeFileSync(join(root, "a.png"), PNG)
+  writeFileSync(join(root, "b.png"), JPEG)
+  const first = collectImages("look @a.png", root).images
+  const edited = editedImages("look @b.png", first, root)
+  expect(edited.images.map((i) => i.name)).toEqual(["b.png"])
+  const pasted: PromptImage = { ...first[0]!, name: "pasted.png" }
+  const kept = editedImages("now [image: pasted.png] and @b.png", [pasted], root)
+  expect(kept.images.map((i) => i.name)).toEqual(["pasted.png", "b.png"])
+  expect(editedImages("no images now", [pasted], root).images).toEqual([])
+})
+
+test("editing a held message re-reads its images (runtime.editInput)", async () => {
+  writeFileSync(join(root, "a.png"), PNG)
+  writeFileSync(join(root, "b.png"), JPEG)
+  const orch = await daemon.runtime.ensureOrchestrator()
+  const rt = daemon.runtime.agents.get(orch.info.agentId)!
+  const held = { inputId: "in_edit_test", text: "look @a.png", mode: "queue" as const, handed: false, images: collectImages("look @a.png", root).images }
+  rt.inputs.push(held)
+  try {
+    daemon.runtime.editInput("in_edit_test", "look @b.png instead")
+    expect(held.text).toBe("look @b.png instead")
+    expect(held.images?.map((i) => [i.name, i.mediaType])).toEqual([["b.png", "image/jpeg"]])
+    daemon.runtime.editInput("in_edit_test", "never mind the pictures")
+    expect(held.images).toBeUndefined()
+  } finally {
+    rt.inputs.splice(rt.inputs.indexOf(held), 1)
+  }
 })

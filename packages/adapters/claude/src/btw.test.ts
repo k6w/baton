@@ -21,6 +21,12 @@ describe("claude /btw fork", () => {
     expect(p.current).toBeUndefined()
   })
 
+  test("a mid-turn fork is told the running prompt's images (by saved path)", () => {
+    const p = new ForkPoint()
+    p.prompted("what is this", [{ path: "/p/.baton/attachments/x/shot.png" }])
+    expect(p.current).toBe("what is this\n[image attached: /p/.baton/attachments/x/shot.png]")
+  })
+
   test("forks without persisting, with no tools, and streams the answer", async () => {
     let seen: { prompt: unknown; options: Options } | undefined
     const run = ((args: { prompt: unknown; options: Options }) => {

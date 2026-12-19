@@ -50,14 +50,17 @@ export function inlineFileMentions(text: string, root: string, agentNames: Itera
   let used = 0
   for (const p of paths) {
     // already inlined by the client (ui.mentions_expand); an image is attached instead (attachments.ts)
-    if (text.includes(`<file path="${attr(p)}">`) || isImagePath(p)) continue
+    if (text.includes(`<file path="${attr(p)}">`)) continue
     const note = (why: string) => blocks.push(`<file path="${attr(p)}" note="${attr(why)}" />`)
     let real: string
     try {
       real = realpathSync(isAbsolute(p) ? p : join(root, p))
     } catch {
-      continue // not a file: just text that starts with @
+      // an image mention names a file for sure: say it isn't there; anything else is just text that starts with @
+      if (isImagePath(p)) note("not attached: image not found")
+      continue
     }
+    if (isImagePath(p)) continue // attached as an image instead (attachments.ts)
     const rel = relative(realRoot, real)
     if (rel.startsWith("..") || isAbsolute(rel)) {
       continue // outside the project: silent, like a path that doesn't exist

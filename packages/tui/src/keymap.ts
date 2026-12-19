@@ -74,6 +74,8 @@ export const DEFAULT_COMMANDS: CommandDef[] = [
   { id: "input.editor", title: "Edit the message in your $EDITOR", context: "input", keys: ["ctrl+g"] },
   { id: "input.stash", title: "Stash the draft (again to restore it)", context: "input", keys: ["ctrl+s"] },
   { id: "input.undoClear", title: "Bring back the draft you just cleared", context: "input", keys: ["ctrl+z"] },
+  // run by the message box itself (ui/MessageInput.tsx), so not in the palette
+  { id: "input.pasteImage", title: "Paste the clipboard's image (as an [image] chip)", context: "input", keys: ["ctrl+v"], hidden: true },
   { id: "zoom.toggleTool", title: "Expand / collapse the selected tool call", context: "zoom", keys: ["enter"] },
   { id: "zoom.nextTool", title: "Select the next tool call", context: "zoom", keys: ["]"] },
   { id: "zoom.prevTool", title: "Select the previous tool call", context: "zoom", keys: ["["] },

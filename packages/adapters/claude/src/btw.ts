@@ -20,8 +20,12 @@ export class ForkPoint {
   current: string | undefined
   private pending = new Set<string>()
 
-  /** A prompt was sent to the live session. */
-  prompted(text: string): void {
+  /**
+   * A prompt was sent to the live session. Its images reach a fork through the resumed transcript
+   * once the turn completes; a mid-turn fork only gets this text, so it names them (their saved paths).
+   */
+  prompted(text: string, images?: readonly { path: string }[]): void {
+    if (images?.length) text += `\n${images.map((i) => `[image attached: ${i.path}]`).join("\n")}`
     this.current = this.current ? `${this.current}\n\n${text}` : text
   }
 

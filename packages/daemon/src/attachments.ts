@@ -34,6 +34,14 @@ const inside = (dir: string, p: string) => {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))
 }
 
+const isFileAt = (p: string) => {
+  try {
+    return statSync(p).isFile()
+  } catch {
+    return false
+  }
+}
+
 const realOr = (p: string) => {
   try {
     return realpathSync(p)
@@ -93,12 +101,24 @@ export function collectImages(text: string, root: string, agentNames: Iterable<s
   const out = text.replace(MARKER, (m, raw: string) => {
     const p = raw.trim()
     if (!isAbsolute(p) && !p.includes("/") && !p.includes("\\")) return m // already just a name
-    const img = take(p, basename(p))
-    if (!img) throw new Error(`can't attach ${basename(p)}: the file is gone`)
-    return `[image: ${img.name}]`
+    // only a path that exists is an attachment: `[image: foo/bar]` in a pasted log is just text
+    const img = isFileAt(isAbsolute(p) ? p : join(realRoot, p)) ? take(p, basename(p)) : undefined
+    return img ? `[image: ${img.name}]` : m
   })
   for (const p of mentionedPaths(out, agentNames)) if (isImagePath(p)) take(p, `@${p}`)
   return { text: out, images }
+}
+
+/**
+ * The images of an edited held message: what the new text attaches, plus earlier ones it still
+ * names as `[image: name]` (a pasted image's marker was shortened when it was first sent).
+ */
+export function editedImages(text: string, before: readonly PromptImage[] | undefined, root: string, agentNames: Iterable<string> = []): ImageCollect {
+  const now = collectImages(text, root, agentNames)
+  const kept = (before ?? []).filter((i) => now.text.includes(`[image: ${i.name}]`) && !now.images.some((n) => n.path === i.path))
+  const images = [...kept, ...now.images]
+  if (images.length > MAX_IMAGES) throw new Error(`too many images: at most ${MAX_IMAGES} per message`)
+  return { text: now.text, images }
 }
 
 /**

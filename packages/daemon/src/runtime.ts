@@ -59,7 +59,7 @@ import {
   type ToolKind,
   terminateProcess,
 } from "@batonsh/protocol"
-import { imagePrompt } from "./attachments.ts"
+import { editedImages, imagePrompt } from "./attachments.ts"
 import { BackgroundJobs, NUDGE, pendingWork } from "./background.ts"
 import { Checkpoints } from "./checkpoints.ts"
 import { CheckQueue, type CheckResult, type CheckState, inconclusive } from "./checks.ts"
@@ -2079,14 +2079,12 @@ export class Runtime {
     const t = text.trim()
     if (!t) throw new Error("message is empty")
     const { rt, input } = this.heldInput(inputId)
-    input.text = t
-    input.attach =
-      inlineFileMentions(
-        t,
-        this.projectRoot,
-        [...this.agents.values()].map((a) => a.info.name),
-      ) || undefined
-    this.emit({ type: "input.updated", data: { inputId, text: t } }, rt.info.agentId)
+    const names = [...this.agents.values()].map((a) => a.info.name)
+    const img = editedImages(t, input.images, this.projectRoot, names)
+    input.text = img.text
+    input.images = img.images.length ? img.images : undefined
+    input.attach = inlineFileMentions(img.text, this.projectRoot, names) || undefined
+    this.emit({ type: "input.updated", data: { inputId, text: img.text } }, rt.info.agentId)
   }
 
   private heldInput(inputId: string): { rt: AgentRuntime; input: UserInput } {

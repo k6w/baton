@@ -57,3 +57,22 @@ test("ui.markdown = false shows the raw text in the feed", () => {
   expect(flat()).toEqual(["• a bold move"])
   expect(flat(false)).toEqual(["• a **bold** move"])
 })
+
+test("cached blocks: the same text renders the same lines across width and theme switches, and while streaming", () => {
+  const dark = loadTheme("github-dark")
+  const light = loadTheme("github-light")
+  const md = "# Title\n\nSome **bold** prose that wraps over a few rows at a narrow width.\n\n- one `code`\n- two\n\n> quoted"
+  const plain = (ls: { segs: { text: string; fg?: string }[] }[]) => ls.map((l) => l.segs.map((s) => `${s.text}|${s.fg}`).join(""))
+  const a40 = plain(renderMarkdown(md, 40, dark))
+  const a20 = plain(renderMarkdown(md, 20, dark))
+  const l40 = plain(renderMarkdown(md, 40, light))
+  expect(a20).not.toEqual(a40)
+  expect(l40).not.toEqual(a40)
+  expect(plain(renderMarkdown(md, 40, dark))).toEqual(a40)
+  expect(plain(renderMarkdown(md, 20, dark))).toEqual(a20)
+  expect(plain(renderMarkdown(md, 40, light))).toEqual(l40)
+  // a growing last paragraph re-renders, earlier ones come from the cache
+  const grown = plain(renderMarkdown(`${md}\n\nand more`, 40, dark))
+  expect(grown.slice(0, a40.length)).toEqual(a40)
+  expect(text(`${md}\n\nand more`, 40).at(-1)).toBe("and more")
+})

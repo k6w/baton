@@ -215,6 +215,32 @@ export function codeBlock(body: string[], lang: string | undefined, w: number, t
   return out
 }
 
+// ───────────────────────────── block cache ─────────────────────────────
+// A streaming message is re-rendered on every chunk, but only its last block grows: the
+// inline-parse + wrap of every other paragraph, list item, heading and quote is served from
+// here. Keyed per theme by the block's text, width, base style and prefixes. The returned
+// lines are shared: callers copy them into new lines (renderItem prefixes them), never mutate.
+
+const blockCaches = new WeakMap<ResolvedTheme, Map<string, Line[]>>()
+const MAX_BLOCKS = 4000
+const segKey = (p: Seg[]) =>
+  p.map((s) => `${s.text}\u0001${s.fg ?? ""}\u0001${s.bg ?? ""}\u0001${+!!s.bold}${+!!s.italic}${+!!s.dim}${+!!s.underline}`).join("\u0002")
+
+function wrapInline(text: string, t: ResolvedTheme, base: Style, w: number, first: Seg[] = [], hang: Seg[] = []): Line[] {
+  let cache = blockCaches.get(t)
+  if (!cache) {
+    cache = new Map()
+    blockCaches.set(t, cache)
+  }
+  const key = `${w}\u0003${segKey([{ ...base, text: "" }])}\u0003${segKey(first)}\u0003${segKey(hang)}\u0003${text}`
+  const hit = cache.get(key)
+  if (hit) return hit
+  const lines = wrapSegs(inline(text, t, base), w, first, hang)
+  if (cache.size >= MAX_BLOCKS) cache.clear()
+  cache.set(key, lines)
+  return lines
+}
+
 /**
  * Render Markdown to lines of at most `w` columns. Agent text is sanitized (no escape codes)
  * line by line first.
@@ -251,7 +277,7 @@ export function renderMarkdown(src: string, w: number, t: ResolvedTheme, base: S
     if (h) {
       blank()
       const level = h[1]?.length ?? 1
-      out.push(...wrapSegs(inline(h[2] ?? "", t, { fg: level <= 2 ? t.primary : t.text, bold: true, underline: level === 1 }), w))
+      out.push(...wrapInline(h[2] ?? "", t, { fg: level <= 2 ? t.primary : t.text, bold: true, underline: level === 1 }, w))
       continue
     }
     if (RULE.test(line)) {
@@ -271,7 +297,7 @@ export function renderMarkdown(src: string, w: number, t: ResolvedTheme, base: S
     const q = QUOTE.exec(line)
     if (q) {
       const bar = { text: "▎ ", fg: t.borderActive }
-      out.push(...wrapSegs(inline(q[1] ?? "", t, { fg: t.textMuted, italic: true }), w, [bar], [bar]))
+      out.push(...wrapInline(q[1] ?? "", t, { fg: t.textMuted, italic: true }, w, [bar], [bar]))
       continue
     }
     const li = LIST.exec(line)
@@ -287,7 +313,7 @@ export function renderMarkdown(src: string, w: number, t: ResolvedTheme, base: S
       let body = li[4] ?? ""
       while (i + 1 < text.length && /^\s{2,}\S/.test(text[i + 1] ?? "") && !LIST.exec(text[i + 1] ?? "") && !FENCE.test(text[i + 1] ?? ""))
         body += ` ${(text[++i] ?? "").trim()}`
-      out.push(...wrapSegs(inline(body, t, base), w, lead, hang))
+      out.push(...wrapInline(body, t, base, w, lead, hang))
       continue
     }
     // paragraph: consecutive plain lines join (Markdown soft breaks)
@@ -301,7 +327,7 @@ export function renderMarkdown(src: string, w: number, t: ResolvedTheme, base: S
       para += ` ${next.trim()}`
       i++
     }
-    out.push(...wrapSegs(inline(para.replace(/\\$/, ""), t, base), w))
+    out.push(...wrapInline(para.replace(/\\$/, ""), t, base, w))
   }
   while (out.length && !out[out.length - 1]?.segs.length) out.pop()
   return out

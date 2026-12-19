@@ -49,3 +49,60 @@ test("C1 controls and escape codes in agent text never reach the terminal (toSty
   }
   expect(text(segs({ text: "two\nlines" }))).toBe("two\nlines")
 })
+
+const text = (s: { chunks: { text: string; fg?: unknown; bg?: unknown; attributes?: number }[] }) => s.chunks.map((c) => [c.text, c.fg, c.bg, c.attributes])
+
+test("toStyled: cached rows and results match a fresh conversion, and change with width, height and rows", () => {
+  const rows = [
+    L("hello"),
+    { segs: [{ text: "a very long row that will be clipped", fg: "#ff0000", bold: true }] },
+    { bg: "#112233", segs: [{ text: "diff" }] },
+  ]
+  const a = toStyled(rows, 12)
+  expect(toStyled(rows, 12)).toBe(a) // same rows, same size: the same StyledText (no repaint)
+  const fresh = toStyled(rows.slice(), 12)
+  expect(text(fresh)).toEqual(text(a))
+  expect(toStyled(rows, 20)).not.toBe(a)
+  expect(text(toStyled(rows, 20)).length).toBeGreaterThan(0)
+  expect(toStyled(rows, 12, 5)).not.toBe(toStyled(rows, 12))
+  // an array changed in place must not be served stale
+  rows.push(L("more"))
+  expect(text(toStyled(rows, 12)).map((c) => c[0])).toContain("more")
+  // narrower then wider again: rows re-clip correctly both ways
+  const w6 = text(toStyled([rows[1]!], 6))
+    .map((c) => c[0])
+    .join("")
+  const w40 = text(toStyled([rows[1]!], 40))
+    .map((c) => c[0])
+    .join("")
+  expect(w6.length).toBe(6)
+  expect(w40.startsWith("a very long row that will be clipped")).toBe(true)
+})
+
+test("BlockTxt draws the same frame as one Txt while the tail grows and shrinks", async () => {
+  const { BlockTxt, BLOCK_ROWS } = await import("./BlockTxt.tsx")
+  const make = (n: number) => Array.from({ length: n }, (_, i) => L(`row ${i}`))
+  const [lines, setLines] = createSignal(make(BLOCK_ROWS * 2 + 5))
+  const H = BLOCK_ROWS * 3
+  const one = await testRender(() => <Txt value={toStyled(lines(), 12)} />, { width: 14, height: H })
+  const blocks = await testRender(() => <BlockTxt lines={lines()} width={12} />, { width: 14, height: H })
+  const frames = async () => {
+    await one.renderOnce()
+    await blocks.renderOnce()
+    return [one.captureCharFrame(), blocks.captureCharFrame()]
+  }
+  let [a, b] = await frames()
+  expect(b).toBe(a)
+  // stream: the tail grows, then shrinks below a block boundary
+  const kept = lines()
+  setLines([...kept, L("new row")])
+  ;[a, b] = await frames()
+  expect(b).toBe(a)
+  expect(b).toContain("new row")
+  setLines(make(BLOCK_ROWS - 3))
+  ;[a, b] = await frames()
+  expect(b).toBe(a)
+  expect(b).not.toContain(`row ${BLOCK_ROWS}`)
+  one.renderer.destroy()
+  blocks.renderer.destroy()
+})

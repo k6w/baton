@@ -296,6 +296,10 @@ export function itemStamp(it: FeedItem): string {
       return `${it.resolved ?? ""}|${Object.keys(it.answers ?? {}).length}`
     case "permission":
       return it.resolved ?? ""
+    case "user":
+      return `${it.text.length}:${hashOf(it, "text", it.text)}|${it.from ?? ""}|${it.to ?? ""}`
+    case "bus":
+      return `${it.from}|${it.to}|${it.body.length}:${hashOf(it, "body", it.body)}`
     case "todo":
       return it.entries.map((e) => `${e.status[0]}${e.content.length}:${hashOf(e, "content", e.content)}`).join(",")
     default:

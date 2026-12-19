@@ -21,9 +21,10 @@ import { editInEditor } from "../editor.ts"
 import { expandMentions } from "../file-index.ts"
 import { highlightRuns } from "../fuzzy.ts"
 import { composerConfig, HistoryCursor, historyFor } from "../input-history.ts"
-import { clip, type Line, renderFeed, type Seg, statusLine, width as sw } from "../lines.ts"
+import { clip, FeedRenderer, type Line, type Seg, statusLine, width as sw } from "../lines.ts"
 import { busyTargets, directMessages, lastQueued, pendingSends, type SendView, sentLines } from "../outbox.ts"
 import { PasteStore } from "../paste.ts"
+import { BlockTxt } from "../ui/BlockTxt.tsx"
 import { Frame, innerSize } from "../ui/Frame.tsx"
 import { watermark } from "../ui/logo.ts"
 import { keyChar, MessageInput, setMessage } from "../ui/MessageInput.tsx"
@@ -264,6 +265,8 @@ export function Orchestrator(props: OrchestratorProps) {
     return true
   }
 
+  // per-item line cache: a streamed chunk re-renders only the item it changed
+  const feedRenderer = new FeedRenderer()
   const body = createMemo(() => {
     const t = ui.theme()
     const { width } = inner()
@@ -282,7 +285,11 @@ export function Orchestrator(props: OrchestratorProps) {
       me: ui.me,
     }
     // delivered messages are part of the thread; pending ones sit below it until the agent has them
-    lines.push(...renderFeed(thread().slice(-400), ctx))
+    // bus lines and DMs show agent names: a rename or spawn must re-render them
+    let who = ""
+    for (const a of ui.run.agents.values()) who += `${a.agentId}=${a.name}:${agentLook(ui, a).color},`
+    const ctxKey = `${t.name}|${t.background}|${width}|${look}|${ctx.showThoughts}|${ctx.markdown}|${ui.prefs.syntax}|${ui.me ?? ""}|${who}`
+    for (const l of feedRenderer.render(thread().slice(-400), ctx, ctxKey).lines) lines.push(l)
     const mine = sent()
     const last = lastQueued(mine)
     for (const v of mine) lines.push(...sentLines(v, width, t, { last: v === last, me: ui.me }))
@@ -919,7 +926,7 @@ export function Orchestrator(props: OrchestratorProps) {
           stickyStart="bottom"
           scrollY
         >
-          <Txt value={toStyled(body(), inner().width - 1)} />
+          <BlockTxt lines={body()} width={inner().width - 1} />
         </scrollbox>
         <Show when={status().length > 0}>
           <Txt height={status().length} wrapMode="none" value={toStyled(status(), inner().width)} />

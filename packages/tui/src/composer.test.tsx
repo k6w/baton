@@ -271,6 +271,8 @@ describe("composer", () => {
     hold("first queued")
     hold("second queued")
     hold("third queued")
+    // the events reach this client through the daemon socket: wait for them, not a fixed sleep
+    await until(() => live.state.pending().filter((p) => p.text.endsWith(" queued")).length >= 3)
     let f = await m.frame()
     expect(f).toContain("alt+↑ list")
     m.t.mockInput.pressArrow("up", { meta: true })

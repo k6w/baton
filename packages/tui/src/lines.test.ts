@@ -347,3 +347,36 @@ test("checkpoint age on cards: nothing before the first one, then a short age (a
       .join(""),
   ).toBe("ckpt 1m auto")
 })
+
+test("FeedRenderer gives the same lines as uncached renderFeed across mutations, theme and width changes", () => {
+  const r = new FeedRenderer()
+  const msg: Extract<FeedItem, { kind: "message" }> = { kind: "message", id: "m", role: "assistant", text: "## Plan\n\nI'll **fix** it", done: false, ts: 0 }
+  const tool = bash() as Extract<FeedItem, { kind: "tool" }>
+  const dm: Extract<FeedItem, { kind: "user" }> = { kind: "user", id: "u", text: "hi there", to: "w1", ts: 2 }
+  const bus: FeedItem = { kind: "bus", id: "b", from: "w1", to: "lead", body: "done", direction: "in", ts: 3 }
+  const relay: FeedItem = { kind: "user", id: "r", text: "[baton] Message from w2:\nready", ts: 4 }
+  const items: FeedItem[] = [msg, tool, dm, bus, relay]
+  const light = loadTheme("github-light")
+  let names: Record<string, string> = { w1: "alice", w2: "bob" }
+  const check = (over: Partial<RenderCtx>, key: string) => {
+    const c = ctx({ who: (n: string) => ({ name: names[n] ?? n, color: t.text }), ...over })
+    expect(r.render(items, c, key).lines).toEqual(renderFeed(items, c))
+  }
+  check({}, "a")
+  msg.text += "\n\n- one\n- two"
+  check({}, "a")
+  tool.status = "completed"
+  tool.output = "line 1\nline 2"
+  check({}, "a")
+  dm.to = "w9"
+  check({}, "a")
+  ;(bus as { body: string }).body = "done, merged"
+  check({}, "a")
+  // contexts: the caller's key changes with them
+  check({ theme: light }, "light")
+  check({ width: 30 }, "w30")
+  check({ width: 30, look: "codex" }, "w30codex")
+  // names feed bus lines: the caller keys on them too
+  names = { w1: "carol", w2: "dave" }
+  check({}, "renamed")
+})

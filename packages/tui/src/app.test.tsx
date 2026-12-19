@@ -682,7 +682,8 @@ describe("TUI", () => {
     m.t.mockInput.pressKey("w")
     f = await m.frame()
     expect(f).toContain("saved")
-    expect(f).toContain(join(".baton", "transcripts"))
+    // the toast wraps a long path (a Windows temp folder) anywhere, so read its text, not the frame
+    expect(m.ui.toasts().some((x) => x.text.includes(join(".baton", "transcripts")))).toBe(true)
     m.t.mockInput.pressEscape()
     m.dispose()
   })

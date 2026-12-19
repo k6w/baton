@@ -16,8 +16,12 @@ const whole = () => REDACTED
 const keepFirst = (_m: string, a?: string) => `${a}${REDACTED}`
 
 /** Words that make a key look secret; the key may carry a short prefix (`my_api_key`, `GITHUB_TOKEN`). */
-const SECRET_KEY =
-  "[A-Za-z0-9_.-]{0,40}?(?:secret|token|passwd|password|(?<![A-Za-z])(?:pass|pwd)|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credentials?|auth[_-]?key|session[_-]?key|signing[_-]?key)"
+const KEY_WORDS =
+  "(?:secret|token|passwd|password|(?<![A-Za-z])(?:pass|pwd)|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credentials?|auth[_-]?key|session[_-]?key|signing[_-]?key)"
+const SECRET_KEY = `[A-Za-z0-9_.-]{0,40}?${KEY_WORDS}`
+/** Unquoted keys start at a word boundary, and `.` and `-` are boundaries: the prefix needs only word characters
+ *  (same matches, but a long `a.b.c…` run no longer retries a 40-char prefix at every character). */
+const BARE_KEY = `[A-Za-z0-9_]{0,40}?${KEY_WORDS}`
 
 /**
  * Unquoted values that are code, not a literal: a call (`getToken()`, `auth.read(path`) or a member
@@ -30,6 +34,12 @@ const CODE_VALUE = new RegExp(`^${IDENT}(?:\\.${IDENT}){0,10}\\(|^${IDENT}(?:\\.
 /** Values that are not secrets even under a secret-looking key (counts, flags, placeholders). */
 const benign = (v: string) =>
   /^(?:\d{1,30}|true|false|null|none|undefined|redacted|\[REDACTED\]|x{3,}|\*{3,}|<[^>]{0,40}>|\$\{?[A-Za-z_][A-Za-z0-9_]{0,60}\}?)$/i.test(v)
+
+/** The rules keyed on SECRET_KEY can only match where one of its words appears: skip them otherwise
+ *  (they try a 40-char prefix at every word boundary, which adds up on long dotted runs). */
+const KEY_WORD =
+  /secret|token|passwd|password|pass|pwd|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credential|auth[_-]?key|session[_-]?key|signing[_-]?key/i
+const keyed = new Set<Rule>()
 
 const RULES: Rule[] = [
   // vendor tokens (most specific first)
@@ -56,7 +66,7 @@ const RULES: Rule[] = [
   },
   // key=value / key: value (env files, shell, YAML, logs); a quoted value is redacted up to its closing quote
   {
-    re: new RegExp(`(\\b${SECRET_KEY}\\s{0,5}[=:]\\s{0,5})(?:"([^"\\\\\\r\\n]{6,500})"|'([^'\\\\\\r\\n]{6,500})'|([^\\s"'\\\\,;&<>]{6,500}))`, "gi"),
+    re: new RegExp(`(\\b${BARE_KEY}\\s{0,5}[=:]\\s{0,5})(?:"([^"\\\\\\r\\n]{6,500})"|'([^'\\\\\\r\\n]{6,500})'|([^\\s"'\\\\,;&<>]{6,500}))`, "gi"),
     to: (m, a, dq, sq, bare) => {
       const v = dq ?? sq ?? bare ?? ""
       if (benign(v) || (bare !== undefined && CODE_VALUE.test(bare))) return m
@@ -64,6 +74,8 @@ const RULES: Rule[] = [
     },
   },
 ]
+
+for (const r of RULES) if (r.re.source.includes("(?:secret|token")) keyed.add(r)
 
 // also PGP's "-----BEGIN PGP PRIVATE KEY BLOCK-----"
 const PEM_BEGIN = /-----BEGIN [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----/g
@@ -109,13 +121,16 @@ export function redactSecrets(text: string): { text: string; count: number } {
   const pem = redactPem(text)
   let out = pem.text
   let count = pem.count
-  for (const r of RULES)
+  const words = KEY_WORD.test(out)
+  for (const r of RULES) {
+    if (!words && keyed.has(r)) continue
     out = out.replace(r.re, (m: string, ...g: unknown[]) => {
       // replace() passes the groups (undefined when they did not take part), then offset and input
       const next = r.to(m, ...(g.slice(0, -2) as (string | undefined)[]))
       if (next !== m) count++
       return next
     })
+  }
   return { text: out, count }
 }
 

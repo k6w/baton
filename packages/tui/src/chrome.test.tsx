@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Daemon, startDaemon } from "@batonsh/daemon"
 import { BatonConfig, projectUiOverrides } from "@batonsh/kernel"
@@ -95,6 +95,45 @@ describe("shared contract", () => {
     m.t.mockInput.pressKey("s", { ctrl: true })
     await m.frame()
     expect(m.ui.overlay()).toBe("settings")
+    m.dispose()
+  })
+
+  test("/streamer: masks the lead pane and the status bar at once, shows STREAMER, /streamer off restores", async () => {
+    const m = await mountApp({ width: 130, height: 36 })
+    // a !! shell run shows in the lead pane: its output carries an email, an IP and the home path
+    m.ui.setShellRuns([
+      {
+        kind: "tool",
+        id: "sh_test",
+        toolKind: "execute",
+        name: "Bash",
+        title: "!! cat notes",
+        status: "completed",
+        input: { command: "cat notes" },
+        output: `owner jane.doe@example.com at 10.20.30.40 in ${homedir()}/secret-project`,
+        exitCode: 0,
+        diffs: [],
+        ts: Date.now(),
+      } as never,
+    ])
+    let f = await m.frame()
+    expect(f).toContain("jane.doe@example.com")
+    expect(f).not.toContain("STREAMER")
+    await m.t.mockInput.typeText("/streamer on")
+    m.t.mockInput.pressEnter()
+    f = await m.frame()
+    expect(m.ui.prefs.streamer).toBe(true)
+    expect(f).toContain("◉ STREAMER")
+    expect(f).not.toContain("jane.doe")
+    expect(f).not.toContain("10.20.30.40")
+    expect(f).not.toContain(homedir())
+    expect(f).toContain("•••@•••")
+    await m.t.mockInput.typeText("/streamer off")
+    m.t.mockInput.pressEnter()
+    f = await m.frame()
+    expect(m.ui.prefs.streamer).toBe(false)
+    expect(f).toContain("jane.doe@example.com")
+    expect(f).not.toContain("STREAMER")
     m.dispose()
   })
 

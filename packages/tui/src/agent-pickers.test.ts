@@ -2,8 +2,8 @@ import { expect, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { SETTINGS } from "@batonsh/kernel"
 import { startDaemon } from "@batonsh/daemon"
+import { SETTINGS } from "@batonsh/kernel"
 import { BatonClient } from "@batonsh/sdk"
 import { agentOptions, detectedAgents } from "./agents.ts"
 import { completions } from "./completion.ts"
@@ -11,7 +11,12 @@ import { completions } from "./completion.ts"
 test("agent pickers and /spawn list what the daemon detects as installed, never mock", async () => {
   process.env.BATON_STATE_DIR = mkdtempSync(join(tmpdir(), "baton-state-"))
   const root = mkdtempSync(join(tmpdir(), "baton-pickers-"))
-  const d = await startDaemon({ projectRoot: root, ephemeral: true, socketPath: join(root, "s.sock"), overrides: { orchestrator: { agent: "mock" }, bus: { heartbeat_s: 0 } } })
+  const d = await startDaemon({
+    projectRoot: root,
+    ephemeral: true,
+    socketPath: join(root, "s.sock"),
+    overrides: { orchestrator: { agent: "mock" }, bus: { heartbeat_s: 0 } },
+  })
   const client = await BatonClient.open(d.socketPath)
   try {
     const live = await client.live()

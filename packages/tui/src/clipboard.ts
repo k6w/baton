@@ -3,8 +3,14 @@
  * OSC 52 through the terminal (works over SSH; tmux needs `set -g set-clipboard on`).
  */
 import type { CliRenderer } from "@opentui/core"
+import { maskText } from "./ui/mask.ts"
 
-export function copyText(renderer: CliRenderer | undefined, text: string): string {
+/**
+ * In streamer mode the copied text is masked like the screen (a paste lands on stream too); `raw`
+ * copies as is — for a link you asked for, which is never shown on screen.
+ */
+export function copyText(renderer: CliRenderer | undefined, raw: string, opts: { raw?: boolean } = {}): string {
+  const text = opts.raw ? raw : maskText(raw)
   const remote = !!(process.env.SSH_TTY || process.env.SSH_CONNECTION)
   if (!remote) {
     const tools: string[][] =

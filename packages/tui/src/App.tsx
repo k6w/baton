@@ -653,6 +653,12 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       case "toggle.bus":
         setPref("show_bus", !ui.prefs.show_bus)
         break
+      case "toggle.streamer":
+        setPref("streamer", !ui.prefs.streamer)
+        ui.toast(
+          ui.prefs.streamer ? "streamer mode on: secrets, emails, IPs, phone numbers and your paths are masked; share links hidden" : "streamer mode off",
+        )
+        break
       case "toggle.thoughts":
         setPref("show_thoughts", !ui.prefs.show_thoughts)
         ui.toast(`thoughts ${ui.prefs.show_thoughts ? "shown" : "hidden"}`)
@@ -788,6 +794,11 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       case "thoughts":
         run("toggle.thoughts")
         break
+      case "streamer":
+        if (arg && arg !== "on" && arg !== "off") ui.toast("/streamer [on|off]", "warn")
+        else if (!arg || (arg === "on") !== ui.prefs.streamer) run("toggle.streamer")
+        else ui.toast(`streamer mode is already ${arg}`)
+        break
       case "zoom": {
         const a = ui.run.findAgent(arg)
         if (a) ui.setZoomed(a.agentId)
@@ -889,7 +900,7 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         break
       case "share":
         void call(ui.client?.call("remote.share", { ...parseShareArgs(arg), sharedBy: ui.me || undefined }), (r) => {
-          const via = copyText(renderer, r.url)
+          const via = copyText(renderer, r.url, { raw: true })
           // the loud part first: a link nobody else can open, or one sent in the clear
           const risk = r.warnings.find((w) => /only works on this machine|Plain HTTP/.test(w))
           ui.toast(

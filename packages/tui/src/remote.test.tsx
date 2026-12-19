@@ -97,6 +97,7 @@ test("the /web screen shows the pairing code and the paired devices; x x signs o
   const after = await client.call("remote.devices", {})
   expect(after.devices).toEqual([])
   expect(after.legacy).toBe(false)
+  ui.dispose()
   t.renderer.destroy()
 })
 
@@ -104,4 +105,38 @@ test("last seen reads as a short age", () => {
   expect(ago(0, 30_000)).toBe("just now")
   expect(ago(0, 5 * 60_000)).toBe("5m ago")
   expect(ago(0, 3 * 3_600_000)).toBe("3h ago")
+})
+
+test("streamer mode: the /web screen hides the link, the pairing code and the QR, and shows why", async () => {
+  const config = (await client.call("config.get", {})).config as never
+  const ui = createUiState({ client, run: live.state, config, theme: loadTheme("baton"), persist: false })
+  ui.setPrefs("streamer", true)
+  const t = await testRender(
+    () => (
+      <UiContext.Provider value={ui}>
+        <RemoteOverlay onClose={() => {}} />
+      </UiContext.Provider>
+    ),
+    { width: 130, height: 40 },
+  )
+  let f = ""
+  for (let i = 0; i < 50 && !f.includes("Paired devices"); i++) {
+    await Bun.sleep(60)
+    await t.renderOnce()
+    f = t.captureCharFrame()
+  }
+  expect(f).toContain("hidden in streamer mode")
+  expect(f).not.toContain("#p=")
+  expect(f).not.toMatch(/pairing code [A-Z2-9]{4}-[A-Z2-9]{4}/)
+  expect(f).not.toMatch(/https?:\/\//)
+  // no QR: its half-block characters never appear
+  expect(f).not.toMatch(/[▀▄█]{4}/)
+  // off again: all of it is back
+  ui.setPrefs("streamer", false)
+  await Bun.sleep(60)
+  await t.renderOnce()
+  f = t.captureCharFrame()
+  expect(f).toContain("#p=")
+  ui.dispose()
+  t.renderer.destroy()
 })

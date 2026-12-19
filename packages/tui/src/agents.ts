@@ -16,10 +16,19 @@ export interface AgentOption {
   note?: string
 }
 
-const [cache, setCache] = createStore<{ list: Detected[]; asked: boolean }>({ list: [], asked: false })
+type Cache = { list: Detected[]; asked: boolean }
+// per client: each daemon answers for its own machine and config (tests run several in one process)
+const caches = new WeakMap<BatonClient, ReturnType<typeof createStore<Cache>>>()
 
 export function detectedAgents(client: BatonClient | undefined): Detected[] {
-  if (!cache.asked && client) {
+  if (!client) return []
+  let entry = caches.get(client)
+  if (!entry) {
+    entry = createStore<Cache>({ list: [], asked: false })
+    caches.set(client, entry)
+  }
+  const [cache, setCache] = entry
+  if (!cache.asked) {
     setCache("asked", true)
     client
       .call("agents.detect", undefined)

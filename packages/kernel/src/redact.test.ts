@@ -105,6 +105,10 @@ describe("redactSecrets", () => {
       "https://a:".repeat(10_000),
       "Bearer ".repeat(14_000),
       `${"x_".repeat(50_000)}token=`,
+      // dotted and dashed runs: a word boundary at every character
+      `token ${"a.".repeat(50_000)}`,
+      `password ${"a-".repeat(50_000)}`,
+      `secret ${"255.255.255.".repeat(8_000)}`,
     ]
     for (const s of inputs) {
       const t0 = performance.now()

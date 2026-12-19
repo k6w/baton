@@ -11,6 +11,7 @@ import { highlightVersion } from "../highlight.ts"
 import { checkpointSegs, clip, contextGauge, FeedRenderer, identityLines, type Line, statusLine, todoSubtitle, workspaceLine } from "../lines.ts"
 import { contextPct } from "../models.ts"
 import { Frame, innerSize } from "../ui/Frame.tsx"
+import { maskGen } from "../ui/mask.ts"
 import { toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
 import { attentionGlyph } from "./Overlays.tsx"
@@ -50,7 +51,7 @@ export function AgentCard(props: { agentId: string; width: number; height: numbe
     if (!a || !l) return []
     const v = ver()
     const { width, height } = inner()
-    const key = `${v}|${width}|${height}|${ui.theme().name}|${ui.theme().background}|${ui.prefs.render_style}|${ui.prefs.show_thoughts}|${ui.prefs.verbose}|${ui.prefs.density}|${ui.prefs.icons}|${ui.config.ui.card_fields.join(",")}|${ui.config.ui.card_fields.includes("mem") ? (ui.memory()?.at ?? 0) : 0}|${syntax()}|${highlightVersion()}`
+    const key = `${v}|${width}|${height}|${ui.theme().name}|${ui.theme().background}|${ui.prefs.render_style}|${ui.prefs.show_thoughts}|${ui.prefs.verbose}|${ui.prefs.density}|${ui.prefs.icons}|${ui.config.ui.card_fields.join(",")}|${ui.config.ui.card_fields.includes("mem") ? (ui.memory()?.at ?? 0) : 0}|${syntax()}|${highlightVersion()}|${maskGen()}`
     if (key === cacheKey) return cached
     const feed = ui.run.feed(props.agentId).items
     const compact = ui.prefs.density === "compact"

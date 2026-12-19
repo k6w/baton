@@ -5,11 +5,7 @@ const d = (id: string, installed: boolean, auth: Detected["auth"] = "ok"): Detec
 const found = [d("claude", true), d("codex", true, "missing"), d("gemini", false), d("mock", true), d("opencode", true, "unknown")]
 
 test("agent pickers offer installed agents only, signed-out ones marked, never mock", () => {
-  expect(agentOptions(found, "claude")).toEqual([
-    { id: "claude" },
-    { id: "codex", note: "signed out" },
-    { id: "opencode" },
-  ])
+  expect(agentOptions(found, "claude")).toEqual([{ id: "claude" }, { id: "codex", note: "signed out" }, { id: "opencode" }])
 })
 
 test("the configured agent stays in the list, marked not installed, so the setting is never blank", () => {

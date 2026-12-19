@@ -32,6 +32,7 @@ export const LOCAL_COMMANDS: Record<string, string> = {
   look: "/look <native|unified>",
   bus: "/bus — toggle the bus pane",
   thoughts: "/thoughts — toggle agent reasoning",
+  streamer: "/streamer [on|off] — streamer mode: mask secrets, emails, IPs, phone numbers and your paths on screen; hide share links",
   zoom: "/zoom <agent>",
   help: "/help — keyboard shortcuts",
   settings: "/settings — every setting, live",

@@ -13,6 +13,7 @@ import { UiContext } from "./context.ts"
 import { Replay, replayState } from "./replay.ts"
 import { playSound } from "./sound.ts"
 import { createUiState, notableEvent } from "./state.ts"
+import { maskText } from "./ui/mask.ts"
 
 export interface RunTuiOptions {
   client: BatonClient
@@ -126,7 +127,8 @@ export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
     if (notice) {
       const how = shouldNotify(notice, ui.config.notify, ui.termFocused(), focusMode)
       if (focusMode && !how.desktop && !how.sound && notice.kind !== "approval") ui.holdForFocus()
-      if (how.desktop) renderer.triggerNotification(notice.body, notice.title)
+      // streamer mode: a desktop notification is on screen too
+      if (how.desktop) renderer.triggerNotification(maskText(notice.body), maskText(notice.title))
       if (how.sound) playSound(notice.kind, ui.config.notify)
       else if (how.bell) process.stdout.write("\x07")
     }

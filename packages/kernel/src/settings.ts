@@ -25,6 +25,8 @@ export interface SettingDef {
   type: SettingType
   /** Applies instantly in the UI (no daemon reload needed). */
   ui?: boolean
+  /** May hold a token or a private URL: hidden on screen in streamer mode. */
+  sensitive?: boolean
 }
 
 export interface SettingSection {
@@ -217,6 +219,14 @@ export const SETTINGS: SettingDef[] = [
     section: "Layout",
     label: "Show reasoning",
     help: "Show agents' thinking text in their cards (/thoughts toggles; ctrl+o switches to the verbose view).",
+    type: { kind: "bool" },
+    ui: true,
+  },
+  {
+    key: "ui.streamer",
+    section: "Layout",
+    label: "Streamer mode",
+    help: "For streams and screen recordings: masks API keys, passwords, emails, IP addresses, phone numbers, your home folder and hostname on screen, and hides share links and QR codes. Only the display: agents and saved runs keep the real text. /streamer toggles.",
     type: { kind: "bool" },
     ui: true,
   },
@@ -684,6 +694,7 @@ export const SETTINGS: SettingDef[] = [
     label: "Webhook URL",
     help: "POST every notification here, even with no TUI attached — e.g. https://ntfy.sh/<topic> for phone push, or a Slack webhook.",
     type: { kind: "string", optional: true, placeholder: "none" },
+    sensitive: true,
   },
   {
     key: "notify.webhook_format",
@@ -698,6 +709,7 @@ export const SETTINGS: SettingDef[] = [
     label: "Notify command",
     help: "Shell command per notification (JSON on stdin, $BATON_TITLE / $BATON_BODY).",
     type: { kind: "string", optional: true, placeholder: "none" },
+    sensitive: true,
   },
   // ── Advanced
   {

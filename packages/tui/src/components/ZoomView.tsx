@@ -13,6 +13,7 @@ import { enableTreeSitter, highlightVersion } from "../highlight.ts"
 import { checkpointSegs, contextGauge, FeedRenderer, identityLines, type Line, type Seg, statusLine } from "../lines.ts"
 import { contextPct } from "../models.ts"
 import { Frame, innerSize } from "../ui/Frame.tsx"
+import { maskText } from "../ui/mask.ts"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
 import { findMatches, highlight, lineText } from "../zoom-text.ts"
@@ -247,7 +248,8 @@ export function ZoomView(props: { agentId: string; width: number; height: number
         const dir = join(ui.run.projectRoot || process.cwd(), ".baton", "transcripts")
         mkdirSync(dir, { recursive: true })
         const path = join(dir, `${a?.name ?? "agent"}-${new Date().toISOString().replace(/[:.]/g, "-")}.md`)
-        writeFileSync(path, `# ${a?.name ?? "agent"}${a?.label ? ` — ${a.label}` : ""}\n\n\`\`\`\n${transcript()}\n\`\`\`\n`)
+        // streamer mode: masked like the screen
+        writeFileSync(path, maskText(`# ${a?.name ?? "agent"}${a?.label ? ` — ${a.label}` : ""}\n\n\`\`\`\n${transcript()}\n\`\`\`\n`))
         ui.toast(`saved ${path}`)
         break
       }

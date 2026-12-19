@@ -43,6 +43,9 @@ function chunks(text: string, width: number): string[] {
   return out.length ? out : [""]
 }
 
+/** What streamer mode shows instead of a link, code or QR that grants access. */
+export const HIDDEN = "link, pairing code and QR hidden in streamer mode — c still copies the link · /streamer off to show"
+
 /** `/share [name] [2h]`: a duration anywhere sets how long it works, the rest is who it's for. */
 export function parseShareArgs(arg: string): { name?: string; expires?: string } {
   const words = arg.trim().split(/\s+/).filter(Boolean)
@@ -131,7 +134,7 @@ export function RemoteOverlay(props: { onClose: () => void }) {
     if (what === "all" || what === LEGACY) await start({ lan: info()?.lan, tls: info()?.tls })
   }
   const copy = (text: string) => {
-    const via = copyText(renderer, text)
+    const via = copyText(renderer, text, { raw: true })
     ui.toast(via.startsWith("nothing") ? `couldn't copy the link: ${via}` : "pairing link copied — it works once, for 10 minutes")
   }
   /** A new read-only link: copied, shown with its warnings. */
@@ -140,7 +143,7 @@ export function RemoteOverlay(props: { onClose: () => void }) {
       const r = await ui.client?.call("remote.share", { lan: info()?.lan, tls: info()?.tls, sharedBy: ui.me || undefined })
       if (!r) return
       setMade(r)
-      const via = copyText(renderer, r.url)
+      const via = copyText(renderer, r.url, { raw: true })
       ui.toast(
         `read-only link ${via.startsWith("nothing") ? "made" : "copied"} · works for ${r.expiresIn}`,
         r.warnings.some((w) => /only works on this machine|Plain HTTP/.test(w)) ? "warn" : undefined,
@@ -253,8 +256,11 @@ export function RemoteOverlay(props: { onClose: () => void }) {
     if (!i) return [{ segs: [{ text: "starting…", fg: t.textMuted }] }]
     const out: Line[] = []
     const link = i.pairUrl ?? i.openUrl
-    for (const row of chunks(link, inner())) out.push({ segs: [{ text: row, fg: t.accent, bold: true }] })
-    if (i.pairCode && i.pairExpiresAt) {
+    // streamer mode: the link, the pairing code and the QR grant access — never on screen
+    const hidden = ui.prefs.streamer
+    if (hidden) out.push({ segs: [{ text: HIDDEN, fg: t.warning, bold: true }] })
+    else for (const row of chunks(link, inner())) out.push({ segs: [{ text: row, fg: t.accent, bold: true }] })
+    if (!hidden && i.pairCode && i.pairExpiresAt) {
       const left = i.pairExpiresAt - now()
       out.push({
         segs:
@@ -273,7 +279,7 @@ export function RemoteOverlay(props: { onClose: () => void }) {
         { text: i.lan ? "scan it with your phone" : "press l to allow your phone (same Wi-Fi)", fg: i.lan ? t.success : t.warning },
       ],
     })
-    const more = others(i)
+    const more = hidden ? [] : others(i)
     if (more.length) {
       out.push({ segs: [{ text: "also at:", fg: t.textMuted }] })
       for (const u of more) for (const row of chunks(u, inner() - 2)) out.push({ segs: [{ text: `  ${row}`, fg: t.textMuted }] })
@@ -285,7 +291,8 @@ export function RemoteOverlay(props: { onClose: () => void }) {
     const m = made()
     if (m) {
       out.push({ segs: [] }, { segs: [{ text: `Read-only link for ${m.share.name} · works for ${m.expiresIn}`, fg: t.text, bold: true }] })
-      for (const row of chunks(m.url, inner())) out.push({ segs: [{ text: row, fg: t.info }] })
+      if (hidden) out.push({ segs: [{ text: "  link hidden in streamer mode (it was copied)", fg: t.warning }] })
+      else for (const row of chunks(m.url, inner())) out.push({ segs: [{ text: row, fg: t.info }] })
       for (const w of m.warnings) out.push({ segs: [{ text: `! ${w}`, fg: t.warning, bold: true }] })
     }
     out.push({ segs: [] }, ...deviceLines(), { segs: [] })
@@ -327,11 +334,14 @@ export function RemoteOverlay(props: { onClose: () => void }) {
     const i = info()
     const body = text()
     // the code is always black on white, whatever the theme: phones need the contrast
-    if (!i || error() || i.qr.length + body.length + 4 > dims().height - 2) return body
+    if (!i || error() || ui.prefs.streamer || i.qr.length + body.length + 4 > dims().height - 2) return body
     return [...i.qr.map((q): Line => ({ segs: [{ text: "  " }, { text: q, fg: "#ffffff", bg: "#000000" }] })), { segs: [] }, ...body]
   }
   // wide enough for the whole link when the terminal is
-  const W = () => Math.min(Math.max(96, (info()?.qr[0]?.length ?? 40) + 8, (info()?.pairUrl ?? info()?.openUrl ?? "").length + 4), dims().width - 4)
+  const W = () =>
+    ui.prefs.streamer
+      ? Math.min(96, dims().width - 4)
+      : Math.min(Math.max(96, (info()?.qr[0]?.length ?? 40) + 8, (info()?.pairUrl ?? info()?.openUrl ?? "").length + 4), dims().width - 4)
   return (
     <Modal
       title="Phone & web"

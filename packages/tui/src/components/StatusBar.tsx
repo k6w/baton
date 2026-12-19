@@ -317,19 +317,21 @@ export function StatusBar(props: { width: number }) {
     }
     const style = ui.prefs.status_style ?? "plain"
     const noBranch = (segs: Seg[]) => (run.branch ? segs : segs.filter((s) => s.text !== "@"))
+    // streamer mode: always visible, so nobody forgets it is on (or thinks it is on when it is not)
+    const streamer: Seg | undefined = ui.prefs.streamer ? { text: " ◉ STREAMER ", fg: t.background, bg: t.warning, bold: true } : undefined
     const line = renderStatusRow(
       templateChips(ui.config.ui.status_left, vars, t.statusText),
       templateChips(ui.config.ui.status_right, vars, t.statusText).map((c) => ({ ...c, segs: noBranch(c.segs) })),
       {
         style,
-        width: props.width,
+        width: props.width - (streamer ? streamer.text.length + 1 : 0),
         theme: t,
         // plain keeps the template's own punctuation exactly
         plainLeft: renderTemplate(ui.config.ui.status_left, vars, t.statusText),
         plainRight: noBranch(renderTemplate(ui.config.ui.status_right, vars, t.statusText)),
       },
     )
-    return toStyled([line], props.width)
+    return toStyled([streamer ? { ...line, segs: [streamer, { text: " " }, ...line.segs] } : line], props.width)
   })
   const bg = () => (ui.prefs.status_style === "plain" || ui.prefs.status_style === "powerline" ? ui.theme().statusBar : ui.theme().background)
   return (

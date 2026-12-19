@@ -310,7 +310,8 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
       if (k.name === "escape") setEditing(null)
       return
     }
-    if (filter() !== null && k.name !== "escape" && k.name !== "up" && k.name !== "down" && k.name !== "return" && k.name !== "enter") return
+    // searching: the box takes the typing, and its onSubmit acts on Enter (handling it here too stepped twice)
+    if (filter() !== null && k.name !== "escape" && k.name !== "up" && k.name !== "down") return
     const ks = keyString(k)
     const n = visible().length
     if (k.name === "escape") {
@@ -432,6 +433,8 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
     const t = ui.theme()
     const v = value(s)
     const ty = s.type
+    // streamer mode: a webhook URL or a command can carry a token
+    if (s.sensitive && ui.prefs.streamer && v) return [{ text: "hidden in streamer mode", fg: t.warning }]
     switch (ty.kind) {
       case "bool":
         return toggle(t, !!v, active)

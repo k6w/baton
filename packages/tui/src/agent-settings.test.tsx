@@ -69,9 +69,11 @@ test("settings: Default worker and Reviewer cycle only through agents installed 
   expect(f).toContain("not installed")
   t.mockInput.pressEnter() // jump to the row (this first press also cycles once)
   await frame()
+  // walk the whole cycle (until a choice comes round again): the daemon lists agents in no fixed order
   const seen = new Set<string>()
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 30; i++) {
     const m = /worker = "([^"]*)"/.exec(cfg())
+    if (m && seen.has(m[1]!)) break
     if (m) seen.add(m[1]!)
     const before = cfg()
     t.mockInput.pressEnter() // enter on a picker row steps to the next choice
@@ -83,6 +85,8 @@ test("settings: Default worker and Reviewer cycle only through agents installed 
   // Claude is offered when installed, and nothing uninstalled or mock is
   if (installed.includes("claude")) expect(seen.has("claude")).toBe(true)
   expect([...seen].every((id) => installed.includes(id))).toBe(true)
+  // one Enter is one step: the cycle visits every installed agent (Enter in the search box once stepped twice)
+  expect(installed.filter((id) => !seen.has(id))).toEqual([])
   t.mockInput.pressEscape()
   await frame()
 

@@ -160,6 +160,8 @@ const UiConfigObject = z.object({
   status_command_interval_ms: z.number().int().min(250).default(2000),
   timestamp_format: z.enum(["ss.mmm", "hh:mm:ss", "relative"]).default("ss.mmm"),
   mouse: z.boolean().default(true),
+  /** Streamer mode: mask secrets, emails, IPs, phone numbers, your home path and hostname on screen, and hide share links (/streamer). */
+  streamer: z.boolean().default(false),
   /** Leader key for chords: with "ctrl+x", a [keys] binding "<leader> m" means ctrl+x then m. Empty = none. */
   leader: z.string().default(""),
   /** Where runtime tweaks (ctrl+t, ctrl+l, …) are saved: global = for you everywhere · project = this project only (.baton/ui.json). */

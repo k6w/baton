@@ -12,6 +12,7 @@ import type { AgentView } from "@batonsh/protocol"
 import { mix, type ResolvedTheme } from "@batonsh/themes"
 import { highlightCode, langFromPath } from "./highlight.ts"
 import { renderMarkdown } from "./markdown.ts"
+import { maskDeep, maskGen } from "./ui/mask.ts"
 import { pairChangedLines, type WordSpan, wordDiff } from "./word-diff.ts"
 
 export interface Seg {
@@ -328,7 +329,7 @@ export class FeedRenderer {
       const m = mark?.(it)
       const expanded = it.kind === "tool" && ctx.expanded?.has(it.id) ? "x" : ""
       // a thought still streaming shows a live duration: never reuse it
-      const key = `${ctxKey}|${itemStamp(it)}|${m ? `${m.text}${m.fg}` : ""}|${expanded}|${it.kind === "message" && it.role === "thought" ? nextTs : ""}`
+      const key = `${ctxKey}|${maskGen()}|${itemStamp(it)}|${m ? `${m.text}${m.fg}` : ""}|${expanded}|${it.kind === "message" && it.role === "thought" ? nextTs : ""}`
       let hit = this.cache.get(it.id)
       if (!hit || hit.key !== key) {
         const out: Line[] = []
@@ -353,7 +354,7 @@ export class FeedRenderer {
     for (let i = items.length - 1; i >= 0 && count < rows; i--) {
       const it = items[i] as FeedItem
       const nextTs = items[i + 1]?.ts
-      const key = `${ctxKey}|${itemStamp(it)}|${it.kind === "message" && it.role === "thought" ? nextTs : ""}`
+      const key = `${ctxKey}|${maskGen()}|${itemStamp(it)}|${it.kind === "message" && it.role === "thought" ? nextTs : ""}`
       let hit = this.cache.get(it.id)
       if (!hit || hit.key !== key) {
         const out: Line[] = []
@@ -372,7 +373,9 @@ export class FeedRenderer {
 }
 
 /** `nextTs`: when the item after this one started (how long a thought took). */
-export function renderItem(it: FeedItem, ctx: RenderCtx, out: Line[], nextTs?: number): void {
+export function renderItem(item: FeedItem, ctx: RenderCtx, out: Line[], nextTs?: number): void {
+  // streamer mode: mask the item's text before it is wrapped (a key split over two rows is still caught)
+  const it = maskDeep(item)
   const t = ctx.theme
   const w = Math.max(8, ctx.width)
   const claude = ctx.look === "claude"

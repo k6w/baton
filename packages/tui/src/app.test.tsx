@@ -820,6 +820,8 @@ describe("the user's messages in the orchestrator pane: pending until delivered 
     const m = await mount(120, 40)
     hold("wait your turn please")
     hold("and then this one")
+    // the events reach this client through the daemon socket: wait for them, not a fixed sleep
+    await until(() => ["wait your turn please", "and then this one"].every((x) => live.state.pending().some((p) => p.text === x)))
     let f = await m.frame()
     expect(f).toContain("wait your turn please")
     expect(f).toContain("◌ queued")
@@ -848,6 +850,7 @@ describe("the user's messages in the orchestrator pane: pending until delivered 
     const m = await mount(120, 40)
     const inputId = "in_test_steer"
     rt.emit({ type: "input.pending", data: { inputId, text: "change course now", mode: "steer" } }, id)
+    await until(() => live.state.pending(id).some((p) => p.inputId === inputId))
     let f = await m.frame()
     expect(f).toContain("change course now")
     expect(f).toContain("↳ steering")

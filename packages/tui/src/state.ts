@@ -24,6 +24,7 @@ import { createStore, type SetStoreFunction } from "solid-js/store"
 import { Keymap } from "./keymap.ts"
 import { loadOnboarding, saveOnboarding } from "./onboarding.ts"
 import type { Replay } from "./replay.ts"
+import { bindStreamer } from "./ui/mask.ts"
 
 /** UI preferences that can change at runtime (persisted to the state dir, never to config files). */
 export type Prefs = Pick<
@@ -49,6 +50,7 @@ export type Prefs = Pick<
   | "verbose"
   | "vim"
   | "syntax"
+  | "streamer"
 >
 
 export const PREF_KEYS: (keyof Prefs)[] = [
@@ -73,6 +75,7 @@ export const PREF_KEYS: (keyof Prefs)[] = [
   "verbose",
   "vim",
   "syntax",
+  "streamer",
 ]
 
 /**
@@ -401,11 +404,14 @@ export function createUiState(opts: {
     verbose: opts.config.ui.verbose,
     vim: opts.config.ui.vim,
     syntax: opts.config.ui.syntax,
+    // older configs (and test fixtures) may not have it
+    streamer: opts.config.ui.streamer ?? false,
   }
   const projectRoot = opts.run.projectRoot || undefined
   const layered =
     opts.persist === false ? { prefs: base, source: {} } : layerPrefs(base, loadPrefs(projectRoot), projectRoot ? projectUiOverrides(projectRoot) : {})
   const [prefs, setPrefs] = createStore<Prefs>(layered.prefs)
+  bindStreamer(() => prefs.streamer)
   const prefSource = { ...layered.source }
   const [rawTheme, setTheme] = createSignal(opts.theme)
   // cached: theme() is read hundreds of times per frame

@@ -30,6 +30,30 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 **Side questions**
 - `/btw [@agent] <question>`: ask the lead's (or a worker's) context a side question while it keeps working. It never sees the question, nothing reaches its inbox or session, and the answer streams into a panel only you see (alt+b reopens it; follow-ups continue the thread; x closes it). Claude agents answer from a discarded fork of their own session; other agents, and sleeping or stopped ones, answer from a summary Baton builds of their work.
 
+**Files, images and shell in the prompt**
+- `@file` mentions are inlined by the daemon (path + content, 100 KB per file, 400 KB per message; binary, oversized and outside-project files are left out; directories list their entries), so the web view and SDK get them too. The `@` file index handles up to 100k files.
+- Images in prompts: paste a screenshot with ctrl+v (macOS, Windows, Linux wl-paste/xclip), drag an image file in, or type `@path/to/shot.png`. It shows as `[image 1: shot.png 240 KB]`; backspace removes it. Claude, Codex and the native agent (on vision models) receive real images; other agents get the saved file's path. Images are checked (real PNG/JPEG/GIF/WebP, 5 MB each, at most 8, inside the project) and stored under `.baton/attachments/`; history and export show `[image: name]`, never the bytes.
+- `$ <command>` (dollar + space) runs a shell command in the project and shows the output without going to an agent; ctrl+c cancels it (also for `!!`). The web view needs `"shell"` in `[remote] commands`.
+- Vim mode (`ui.vim`): `gg`, `G`, `yy`, `yw`, `p`, `P`, `u`, and the mode is shown in the orchestrator's border.
+
+**Context, forks and rewind**
+- `/compact <agent> [instructions]` and `/clear <agent>`: free an agent's context, or start it fresh with the same agent, worktree and task (Claude, Codex, native; other agents say "not supported").
+- Agent cards show `ctx 42%` when the agent reports its context window (warning above 80%); the window is no longer guessed from the model name. Codex agents now report theirs.
+- `/costs` shows each vendor's rate limits when the agent reports them ("Codex: 62% of 5 h window, resets 18:27").
+- `/fork <agent> [task…]` starts a new agent from another agent's conversation and current files; the original keeps working (Claude, Codex and native; others say so). `/revive <agent>` brings an exited or sleeping agent of this run back with its session and worktree, including work saved on its `baton wip:` branch.
+- `/rewind <agent> [turn|undo] [force]`: Baton snapshots each agent's files before every turn (private git refs, skipped when nothing changed) and can restore them to before any turn; `undo` reverses it. The lead gets a confirm step and files it didn't create are left alone. Only files are rewound, not the conversation. Settings: `workspace.rewind` (on), `workspace.rewind_keep` (50). Disk clean-up removes the snapshots with their run.
+- `/ps [agent]` (alias `/processes`, and `p` in an agent's zoom view) lists what each agent has running: pid, command, memory, cpu, age and port; `k` ends one after confirming.
+
+**Hooks, custom commands and in-app tools**
+- Hooks: `[[hooks]]` in config run a command on `pre_tool`, `post_tool`, `agent_stop`, `session_start`, `user_prompt` and `merge`, with a JSON payload on stdin. A `pre_tool` hook that exits 2 (or prints `{"decision":"block"}`) blocks the tool and sends its reason to the agent. Project hooks need `baton trust`; every hook has a timeout (default 30 s). `hooks_import = true` reads the hooks of `.claude/settings.json`. `/hooks` lists them with their last result.
+- Custom slash commands: Markdown files in `.baton/commands/`, `~/.config/baton/commands/` and `.claude/commands/` (read-only) become `/name`, with `$ARGUMENTS`/`$1..$9`, `description` and `agent` frontmatter; built-ins win; project files need `baton trust`; `/commands` lists them.
+- `/memory`: shows the instruction files agents read, `/memory add <text>` appends to AGENTS.md, `/memory edit` opens it in `$EDITOR`.
+- `/doctor`, `/init` and `/login <agent>` run inside the app; the app steps aside for the interactive sign-in.
+- Output styles: `/style <name> [agent|all]`, `/style off`, `/style list`; built-ins concise, explanatory, review-only; `[styles.<name>]` in config; `orchestrator.style` and `defaults.style` settings.
+
+**Editors**
+- `baton acp`: Baton as an Agent Client Protocol agent on stdio. Add it to Zed (or any ACP editor) and drive the whole team from the agent panel: streamed messages, tool calls with status, the task plan, approvals and questions, and cancel. Closing the editor stops what the session started. See docs/acp-server.md.
+
 **Closing Baton, and the web view as the interface**
 - Closing Baton (ctrl+c twice, `/quit`, closing the window) now stops the team and everything it started. `/detach` leaves it running once; `daemon.background = true` does so every time.
 - `baton web` (also `baton --web`, or `ui.start = "web"`) runs Baton with the web view as its interface and no TUI, opens your browser (`--no-open` to skip) and stops everything on ctrl+c. `baton web --stop`, `--share`, `--devices` and `--revoke` still manage a running web view.

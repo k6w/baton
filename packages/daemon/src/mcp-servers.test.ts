@@ -335,7 +335,8 @@ describe("trust", () => {
     expect(existsSync(marker2)).toBe(false)
     expect(r2.servers.find((x) => x.name === "proj")).toMatchObject({ env: {} })
     // your own config may use them
-    const own = await resolveSpec({ name: "o", type: "stdio", command: "x", env: { X: `cmd:touch ${marker}` } })
+    // forward slashes: the command goes through a shell (bash on Windows), where a backslash is an escape
+    const own = await resolveSpec({ name: "o", type: "stdio", command: "x", env: { X: `cmd:touch ${marker.replaceAll("\\", "/")}` } })
     expect(existsSync(marker)).toBe(true)
     expect(own.type === "stdio" && own.env).toEqual({}) // it printed nothing: left out, not sent empty
   })

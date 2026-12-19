@@ -96,7 +96,8 @@ describe("defaultUser", () => {
     const slashes = (p: string) => p.replaceAll("\\", "/")
     writeFileSync(
       join(home, ".gitconfig"),
-      `[user]\n\tname = Home Name\n[includeIf "gitdir/i:${slashes(realpathSync(work))}/"]\n\tpath = ${slashes(join(home, "work.inc"))}\n`,
+      // Windows: a plain include; whether git's gitdir: pattern matches a temp path with 8.3 short names isn't ours to test
+      `[user]\n\tname = Home Name\n[${process.platform === "win32" ? "include" : `includeIf "gitdir/i:${slashes(realpathSync(work))}/"`}]\n\tpath = ${slashes(join(home, "work.inc"))}\n`,
     )
     const gitBin = Bun.which("git") as string
     expect(userIn(home, { PATH: dirname(gitBin) }, work)).toBe("Work Name")

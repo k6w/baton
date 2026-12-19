@@ -25,6 +25,7 @@ import {
   redactSecrets,
   removeTomlTable,
   resolveSecret,
+  SecretTimeoutError,
   setTomlValue,
   trustEntries,
   trustedIds,
@@ -221,6 +222,19 @@ export function expandVars(s: string, env: Record<string, string | undefined> = 
   })
 }
 
+/** cmd: / keychain: lookups on an agent's start path give up after this (the value counts as missing). */
+export const SECRET_TIMEOUT = { ms: 8_000 }
+
+/** A secret reference, never waiting longer than SECRET_TIMEOUT. `timedOut` says so when it gave up. */
+async function secret(ref: string): Promise<{ value?: string; timedOut?: string }> {
+  try {
+    const value = await resolveSecret(ref, { timeoutMs: SECRET_TIMEOUT.ms })
+    return value === undefined ? {} : { value }
+  } catch (e) {
+    return e instanceof SecretTimeoutError ? { timedOut: e.message } : {}
+  }
+}
+
 /**
  * One env / header value: `${VAR}` expanded, then a whole-value reference (env:VAR, keychain:…,
  * cmd:…) or a trailing `env:VAR` after a prefix (`Bearer env:TOKEN`) resolved. `undefined` when a
@@ -236,17 +250,17 @@ async function resolveValue(v: string, missing: string[], exec = true): Promise<
     return undefined
   }
   if (/^(env|cmd|keychain):/.test(x)) {
-    const r = await resolveSecret(x).catch(() => undefined)
+    const { value: r, timedOut } = await secret(x)
     if (r === undefined || r === "")
-      missing.push(x.startsWith("env:") ? x : `${x.split(":")[0]}:… (${x.startsWith("keychain:") ? "keychain lookup failed" : "command failed"})`)
+      missing.push(x.startsWith("env:") ? x : `${x.split(":")[0]}:… (${timedOut ?? (x.startsWith("keychain:") ? "keychain lookup failed" : "command failed")})`)
     return r || undefined
   }
   // `Bearer env:TOKEN`, `Token keychain:svc`: a reference after a prefix
   const tail = /^(.*\s)(env|keychain):(\S+)$/.exec(x)
   if (tail) {
     const ref = `${tail[2]}:${tail[3]}`
-    const r = await resolveSecret(ref).catch(() => undefined)
-    if (!r) missing.push(tail[2] === "env" ? ref : `${ref} (keychain lookup failed)`)
+    const { value: r, timedOut } = await secret(ref)
+    if (!r) missing.push(tail[2] === "env" ? ref : `${ref} (${timedOut ?? "keychain lookup failed"})`)
     return r ? `${tail[1]}${r}` : undefined
   }
   return x

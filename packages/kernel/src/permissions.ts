@@ -341,3 +341,32 @@ export function parseRuleSpec(text: string): { rule: PolicyRule; source: RuleSou
 export function regexLiteral(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
+
+/** What an approval request offers "always allow" for (PendingApproval's fields it needs). */
+export interface AlwaysAllowRequest {
+  title: string
+  kind?: string
+  rule?: { kinds?: string[]; match?: string }
+}
+
+/**
+ * The rule "always allow" (A, p, `/permissions allow`) saves for a request — the agent's own
+ * suggestion when it made one, otherwise exactly this request (its kind and full title) — and
+ * whether it allows more than this exact request (`Bash(git:*)` for one git command): the
+ * approval card shows the rule, and a broader one is confirmed once more before it's saved.
+ * No rule when the title was cut (a rule from part of a command could allow more than you saw).
+ */
+export function alwaysAllowRule(p: AlwaysAllowRequest): { rule?: PolicyRule; broader: boolean } {
+  const exact = /…\(\+\d+ chars\)|\(\+\d+ lines?\)/.test(p.title)
+    ? undefined
+    : ({ kinds: [p.kind ?? "other"], match: `^${regexLiteral(p.title)}(\\n|$)`, action: "allow" } as PolicyRule)
+  if (p.rule?.match || p.rule?.kinds?.length) {
+    const rule = {
+      ...(p.rule.kinds?.length ? { kinds: p.rule.kinds } : {}),
+      ...(p.rule.match ? { match: p.rule.match } : {}),
+      action: "allow",
+    } as PolicyRule
+    return { rule, broader: !exact || JSON.stringify(rule) !== JSON.stringify(exact) }
+  }
+  return exact ? { rule: exact, broader: false } : { broader: false }
+}

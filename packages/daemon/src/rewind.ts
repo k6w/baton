@@ -506,6 +506,22 @@ function enabled(rt: Runtime): boolean {
   return (rt.config.workspace as { rewind?: boolean }).rewind !== false
 }
 
+/** The folder an agent works in: its worktree, else its cwd or the project. */
+function agentDir(rt: Runtime, a: AgentRuntime) {
+  const ws = rt.collab.workspaces.byAgent.get(a.info.agentId)
+  const worktree = ws?.mode === "worktree"
+  return { dir: worktree ? ws.path : (a.info.cwd ?? rt.projectRoot), ws, worktree }
+}
+
+/** `dir` or a folder above it has a `.git` (a synchronous check: no git process, no watcher). */
+export function inGitRepo(dir: string): boolean {
+  if (process.env.GIT_DIR) return true
+  for (let d = resolve(dir); ; d = dirname(d)) {
+    if (existsSync(join(d, ".git"))) return true
+    if (dirname(d) === d) return false
+  }
+}
+
 /** The agent's Rewinder (made on first use); agents that are gone have theirs closed. */
 export function rewinderFor(rt: Runtime, a: AgentRuntime): Rewinder | undefined {
   let m = perRuntime.get(rt)
@@ -520,9 +536,7 @@ export function rewinderFor(rt: Runtime, a: AgentRuntime): Rewinder | undefined 
       m.delete(id)
     }
   }
-  const ws = rt.collab.workspaces.byAgent.get(a.info.agentId)
-  const worktree = ws?.mode === "worktree"
-  const dir = worktree ? ws.path : (a.info.cwd ?? rt.projectRoot)
+  const { dir, ws, worktree } = agentDir(rt, a)
   if (!dir || !existsSync(dir)) return undefined
   const cur = m.get(a.info.agentId)
   if (cur && cur.dir === dir) return cur.r
@@ -533,7 +547,7 @@ export function rewinderFor(rt: Runtime, a: AgentRuntime): Rewinder | undefined 
     agentId: a.info.agentId,
     name: a.info.name,
     dir,
-    exclude: worktree ? ws.exclude : rt.config.workspace.link,
+    exclude: worktree ? ws?.exclude : rt.config.workspace.link,
     keep,
     shared: !worktree,
   })
@@ -548,9 +562,16 @@ const notGit = new Set<string>()
  * Called by Runtime.promptAgent before a prompt goes out: a new turn is starting, snapshot first.
  * A steer (or a queued prompt) into a running turn is not a new turn. Never throws.
  */
-export async function rewindBeforeTurn(rt: Runtime, a: AgentRuntime, text: string, delivery: string): Promise<void> {
+export function rewindBeforeTurn(rt: Runtime, a: AgentRuntime, text: string, delivery: string): Promise<void> | undefined {
   if (!enabled(rt) || a.closing) return
   if (a.busy && delivery !== "interrupt") return
+  // not a git repository (or no folder): nothing to snapshot, and the prompt goes out without waiting
+  const dir = agentDir(rt, a).dir
+  if (!dir || notGit.has(dir) || !inGitRepo(dir)) return
+  return snapshotBeforeTurn(rt, a, text)
+}
+
+async function snapshotBeforeTurn(rt: Runtime, a: AgentRuntime, text: string): Promise<void> {
   const r = rewinderFor(rt, a)
   if (!r || notGit.has(r.dir)) return
   let late = false

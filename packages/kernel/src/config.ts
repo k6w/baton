@@ -115,7 +115,7 @@ const UiConfigObject = z.object({
   /** Layout preset at startup: default · review · watch · focus, or one of your [ui.layouts.<name>]. alt+p cycles, /layout <name> switches. */
   layout_preset: z.string().default("default"),
   /** Your layout presets (/layout save <name> writes them): base, lead, body, bus, dock, dock_side, dock_size. */
-  layouts: z.record(z.string(), LayoutPreset).default({}),
+  layouts: z.record(z.string(), LayoutPreset).prefault({}),
   icons: z.enum(["auto", "unicode", "nerd", "ascii"]).default("auto"),
   border: z.enum(["rounded", "single", "heavy", "double", "ascii", "none"]).default("rounded"),
   density: z.enum(["comfy", "compact"]).default("comfy"),
@@ -154,7 +154,7 @@ const UiConfigObject = z.object({
   /** Composer: inline small @file mentions into the message when sending. */
   mentions_expand: z.boolean().default(false),
   /** Shown on a card before its agent has output: adapter version model dir approval role session context cost todo branch elapsed files. */
-  card_fields: z.array(z.string()).default(["adapter", "version", "model", "dir", "approval"]),
+  card_fields: z.array(z.string()).prefault(["adapter", "version", "model", "dir", "approval"]),
   /** Card title as a format string, e.g. "{name} · {model}" ({name} {role} {label} {adapter} {model} {status} {ctx} {context} {cost} {todo} {branch} {elapsed} {files} {progress}). Empty = name and role. */
   card_header: z.string().default(""),
   /** An extra line at the bottom of every card, same variables, e.g. "{context} · {cost} · {elapsed}". Empty = none. */
@@ -236,7 +236,7 @@ export const REMOTE_COMMANDS = [
 ] as const
 
 export const BatonConfig = z.object({
-  project: z.object({ name: z.string().optional() }).default({}),
+  project: z.object({ name: z.string().optional() }).prefault({}),
   orchestrator: z
     .object({
       enabled: z.boolean().default(true),
@@ -258,7 +258,7 @@ export const BatonConfig = z.object({
       /** Output style for the lead (a built-in or a [styles.<name>]; /style changes it live). */
       style: z.string().optional(),
     })
-    .default({ enabled: true, agent: "claude", approval: "auto-edit", mode: "orchestrator", plan_approval: false, spec_first: false }),
+    .prefault({ enabled: true, agent: "claude", approval: "auto-edit", mode: "orchestrator", plan_approval: false, spec_first: false }),
   defaults: z
     .object({
       approval: Approval.default("ask"),
@@ -272,21 +272,21 @@ export const BatonConfig = z.object({
       /** Output style for workers (a built-in or a [styles.<name>]). */
       style: z.string().optional(),
     })
-    .default({ approval: "ask", worker: "codex", mode: "normal" }),
+    .prefault({ approval: "ask", worker: "codex", mode: "normal" }),
   /** Output styles: `[styles.<name>] instructions = "…"` adds instructions to an agent's turns (/style). */
-  styles: z.record(z.string(), z.object({ instructions: z.string().optional(), description: z.string().optional() })).default({}),
-  agents: z.record(z.string(), AgentConfig).default({}),
-  providers: z.record(z.string(), ProviderConfig).default({}),
+  styles: z.record(z.string(), z.object({ instructions: z.string().optional(), description: z.string().optional() })).prefault({}),
+  agents: z.record(z.string(), AgentConfig).prefault({}),
+  providers: z.record(z.string(), ProviderConfig).prefault({}),
   /**
    * Roles for workers ("tester", "security", …): built-in ones, plus .baton/roles/*.md,
    * ~/.config/baton/roles/*.md and these entries (later wins, field by field).
    */
-  roles: z.record(z.string(), RoleConfig).default({}),
+  roles: z.record(z.string(), RoleConfig).prefault({}),
   /** Skills: folders with a SKILL.md that workers can load on demand (load_skill). */
   skills: z
     .object({
       /** Extra skill folders (each containing <skill>/SKILL.md). */
-      dirs: z.array(z.string()).default([]),
+      dirs: z.array(z.string()).prefault([]),
       /** Also offer the project's .claude/skills. */
       claude: z.boolean().default(true),
       /** Also offer your personal ~/.claude/skills. */
@@ -294,7 +294,7 @@ export const BatonConfig = z.object({
       /** Offer the skills that ship with Baton (engineering, UI and planning know-how; `baton skills` lists them). */
       builtin: z.boolean().default(true),
     })
-    .default({ dirs: [], claude: true, claude_user: false, builtin: true }),
+    .prefault({ dirs: [], claude: true, claude_user: false, builtin: true }),
   /**
    * Team features, each on its own switch. Off means the agents never hear of it: no tools, no
    * prompt text, and the matching spawn fields are ignored.
@@ -312,7 +312,7 @@ export const BatonConfig = z.object({
       /** UI evidence: frontend / visual-qa workers (or tasks with evidence: "screenshots") must list screenshots that exist. */
       ui_evidence: z.boolean().default(true),
     })
-    .default({ roles: true, skills: true, acceptance: true, notes: false, ui_evidence: true }),
+    .prefault({ roles: true, skills: true, acceptance: true, notes: false, ui_evidence: true }),
   /** Learning from corrections: when the user corrects the team, offer to turn it into a rule. */
   learn: z
     .object({
@@ -321,7 +321,7 @@ export const BatonConfig = z.object({
       /** Tell the lead about each offer, so it can refine the wording with propose_rule. */
       lead: z.boolean().default(true),
     })
-    .default({ offer: true, lead: true }),
+    .prefault({ offer: true, lead: true }),
   /** Team notes settings (turn them on with features.notes). */
   notes: z
     .object({
@@ -330,9 +330,9 @@ export const BatonConfig = z.object({
       /** Save review findings (changes requested) as notes. */
       reviews: z.boolean().default(true),
     })
-    .default({ max: 30, reviews: true }),
+    .prefault({ max: 30, reviews: true }),
   /** Saved teams for /team <name>: who to start. */
-  teams: z.record(z.string(), z.array(TeamMember)).default({}),
+  teams: z.record(z.string(), z.array(TeamMember)).prefault({}),
   budget: z
     .object({
       run_usd: z.number().positive().optional(),
@@ -343,7 +343,7 @@ export const BatonConfig = z.object({
       max_depth: z.number().int().nonnegative().default(2),
       warn_at: z.number().min(0).max(1).default(0.8),
     })
-    .default({ max_agents: 16, soft_max_agents: 4, max_depth: 2, warn_at: 0.8 }),
+    .prefault({ max_agents: 16, soft_max_agents: 4, max_depth: 2, warn_at: 0.8 }),
   policy: z
     .object({
       preset: z.enum(["strict", "balanced", "yolo"]).default("balanced"),
@@ -354,11 +354,11 @@ export const BatonConfig = z.object({
        * Switch live with shift+tab or /autonomy.
        */
       autonomy: z.enum(["normal", "ask", "auto", "yolo"]).default("normal"),
-      rules: z.array(PolicyRule).default([]),
+      rules: z.array(PolicyRule).prefault([]),
       /** Seconds before an unanswered approval is auto-denied (0 = never). */
       timeout_s: z.number().int().nonnegative().default(0),
     })
-    .default({ preset: "balanced", autonomy: "normal", rules: [], timeout_s: 0 }),
+    .prefault({ preset: "balanced", autonomy: "normal", rules: [], timeout_s: 0 }),
   bus: z
     .object({
       heartbeat_s: z.number().int().nonnegative().default(15),
@@ -366,16 +366,16 @@ export const BatonConfig = z.object({
       contact: z.enum(["open", "tree"]).default("open"),
       max_body: z.number().int().positive().default(8000),
     })
-    .default({ heartbeat_s: 15, contact: "open", max_body: 8000 }),
+    .prefault({ heartbeat_s: 15, contact: "open", max_body: 8000 }),
   ui: UiConfig.default(UiConfig.parse({})),
-  agent_style: z.record(z.string(), AgentStyle).default({}),
-  keys: z.record(z.string(), z.union([z.string(), z.array(z.string())])).default({}),
+  agent_style: z.record(z.string(), AgentStyle).prefault({}),
+  keys: z.record(z.string(), z.union([z.string(), z.array(z.string())])).prefault({}),
   /**
    * Plugin modules (paths relative to the config file that lists them, or package names).
    * A plugin default-exports an adapter, an array of adapters, or `definePlugin({ adapters })`.
    * Project-level plugins only load after `baton trust` (they run code from the repo).
    */
-  plugins: z.array(z.string()).default([]),
+  plugins: z.array(z.string()).prefault([]),
   /**
    * Model per difficulty tier, per adapter: spawn_agent(tier: "small") picks routing.<adapter>.small.
    * Scalar keys next to the adapter tables (min_success, min_samples, auto_escalate, default_tier,
@@ -386,7 +386,7 @@ export const BatonConfig = z.object({
       (v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([, x]) => x && typeof x === "object")) : v),
       z.record(z.string(), z.object({ small: z.string().optional(), medium: z.string().optional(), large: z.string().optional() })),
     )
-    .default({
+    .prefault({
       claude: { small: "haiku", medium: "sonnet", large: "opus" },
     }),
   /** `baton update --local`: the Baton source checkout to build from (when not run inside it). */
@@ -394,15 +394,15 @@ export const BatonConfig = z.object({
     .object({
       source: z.string().optional(),
     })
-    .default({}),
+    .prefault({}),
   telemetry: z
     .object({
       /** OTLP/HTTP base URL (e.g. http://localhost:4318). Empty = off. */
       otlp_endpoint: z.string().optional(),
-      headers: z.record(z.string(), z.string()).default({}),
+      headers: z.record(z.string(), z.string()).prefault({}),
       service_name: z.string().default("baton"),
     })
-    .default({ headers: {}, service_name: "baton" }),
+    .prefault({ headers: {}, service_name: "baton" }),
   watchdog: z
     .object({
       /** Flag a busy agent with no activity for this long (seconds, 0 = off). */
@@ -410,7 +410,7 @@ export const BatonConfig = z.object({
       /** Flag an agent repeating the same tool call this many times in a row (0 = off). */
       loop_repeats: z.number().int().nonnegative().default(4),
     })
-    .default({ stall_s: 300, loop_repeats: 4 }),
+    .prefault({ stall_s: 300, loop_repeats: 4 }),
   /** Memory hygiene: idle workers sleep (session closed, worktree kept) and spawns stop when RAM runs low. */
   resources: z
     .object({
@@ -433,14 +433,14 @@ export const BatonConfig = z.object({
        */
       leftovers: z.enum(["ask", "end", "keep"]).default("ask"),
       /** Per program, by name (blender, node, python…): what to do without asking, e.g. { blender = "keep" }. */
-      leftover_rules: z.record(z.string(), z.enum(["end", "keep"])).default({}),
+      leftover_rules: z.record(z.string(), z.enum(["end", "keep"])).prefault({}),
       /**
        * Acceptance checks, house-rule checks and merge verifies run at once in this project; the
        * rest wait in a queue (several test suites at once starve each other into false timeouts).
        */
       max_checks: z.number().int().min(1).default(1),
     })
-    .default({ idle_sleep_s: 120, warm_per_gib: 8, warm_min: 2, min_free_gib: 1.5, leftovers: "ask", leftover_rules: {}, max_checks: 1 }),
+    .prefault({ idle_sleep_s: 120, warm_per_gib: 8, warm_min: 2, min_free_gib: 1.5, leftovers: "ask", leftover_rules: {}, max_checks: 1 }),
   notify: z
     .object({
       /** Desktop notifications (OSC 9/777 via the terminal). */
@@ -450,11 +450,11 @@ export const BatonConfig = z.object({
       /** Play a sound: system = a different system sound per kind · builtin = Baton's own short chimes · off. */
       sound: z.enum(["off", "system", "builtin"]).default("off"),
       /** Your own sound files per kind, e.g. { approval = "~/sounds/ding.wav" }. */
-      sounds: z.record(z.string(), z.string()).default({}),
+      sounds: z.record(z.string(), z.string()).prefault({}),
       /** Also notify while the Baton window has focus. */
       when_focused: z.boolean().default(false),
       /** approval = an agent needs your OK · question = an agent asked you something · done = the orchestrator finished · error = an agent failed · merge = a merge landed or failed */
-      events: z.array(z.enum(["approval", "question", "done", "error", "merge"])).default(["approval", "question", "done", "error"]),
+      events: z.array(z.enum(["approval", "question", "done", "error", "merge"])).prefault(["approval", "question", "done", "error"]),
       /** POST notifications here even when no TUI is attached (phone, chat). */
       webhook: z.string().optional(),
       /** json: {title, body, kind, …} · ntfy: ntfy.sh-style text + headers · slack: {text} */
@@ -462,7 +462,7 @@ export const BatonConfig = z.object({
       /** Shell command run per notification; receives JSON on stdin and BATON_TITLE/BATON_BODY env vars. */
       command: z.string().optional(),
     })
-    .default({
+    .prefault({
       desktop: true,
       bell: false,
       sound: "off",
@@ -478,15 +478,15 @@ export const BatonConfig = z.object({
       /** Where worktrees live (default: ~/.local/state/baton/worktrees/<project>). Outside the repo so test runners never see them. */
       dir: z.string().optional(),
       /** Symlinked from the project into each worktree when present (dependency folders). */
-      link: z.array(z.string()).default(["node_modules", ".venv", "vendor"]),
+      link: z.array(z.string()).prefault(["node_modules", ".venv", "vendor"]),
       /**
        * Linked paths that get a real per-worktree copy instead of a symlink (bundlers like Turbopack
        * reject a node_modules symlink; `bun add` in a worker must not change your checkout):
        * copy-on-write clone, else the package manager's install, else the symlink after all.
        */
-      clone: z.array(z.string()).default(["node_modules"]),
+      clone: z.array(z.string()).prefault(["node_modules"]),
       /** Copied into each worktree when present (usually git-ignored secrets). */
-      copy: z.array(z.string()).default([".env", ".env.local", ".env.development.local"]),
+      copy: z.array(z.string()).prefault([".env", ".env.local", ".env.development.local"]),
       /** Command run once in each new worktree (e.g. "bun install"). */
       setup: z.string().optional(),
       /** Command that must pass in the worktree before its changes are merged. */
@@ -526,7 +526,7 @@ export const BatonConfig = z.object({
       /** Adapters that can't take a steer mid-turn: interrupt the yielding worker's turn (else the message waits for it). */
       conflict_interrupt: z.boolean().default(false),
       /** Who wins an overlap, highest first: role or agent names (unlisted = lowest). Ahead of edit order, after the lead and claims. */
-      conflict_priority: z.array(z.string()).default([]),
+      conflict_priority: z.array(z.string()).prefault([]),
       /**
        * Every this many seconds of busy time Baton asks a worker to save a checkpoint ("where I
        * am": goal, done, files, next steps), so a crash or a fresh session continues instead of
@@ -538,7 +538,7 @@ export const BatonConfig = z.object({
       /** Turn snapshots kept per agent (older ones are dropped). */
       rewind_keep: z.number().int().min(1).default(50),
     })
-    .default({
+    .prefault({
       isolation: "worktree",
       link: ["node_modules", ".venv", "vendor"],
       clone: ["node_modules"],
@@ -567,17 +567,17 @@ export const BatonConfig = z.object({
       /** Formatter run in the worker's worktree before the checks (its changes are kept), e.g. "bunx biome check --write .". */
       format: z.string().optional(),
       /** Commands that must pass in the worker's worktree, on top of the task's acceptance check. */
-      checks: z.array(z.string()).default([]),
+      checks: z.array(z.string()).prefault([]),
       /** Regexes (multiline) no commit message may match: the worker's own commits and the merge commit Baton writes. */
-      commit_forbid: z.array(z.string()).default([]),
+      commit_forbid: z.array(z.string()).prefault([]),
       /** Regexes (multiline) every commit the worker created must match. */
-      commit_require: z.array(z.string()).default([]),
+      commit_require: z.array(z.string()).prefault([]),
       /** Most lines (added + removed) one worker's change may have. */
       max_diff_lines: z.number().int().positive().optional(),
       /** Globs of paths workers must not change (e.g. lockfiles). */
-      forbid_paths: z.array(z.string()).default([]),
+      forbid_paths: z.array(z.string()).prefault([]),
     })
-    .default({ checks: [], commit_forbid: [], commit_require: [], forbid_paths: [] }),
+    .prefault({ checks: [], commit_forbid: [], commit_require: [], forbid_paths: [] }),
   github: z
     .object({
       /** API base (GitHub Enterprise: https://ghe.example.com/api/v3). */
@@ -589,7 +589,7 @@ export const BatonConfig = z.object({
       /** Open pull requests as drafts. */
       draft: z.boolean().default(true),
     })
-    .default({ api_url: "https://api.github.com", remote: "origin", draft: true }),
+    .prefault({ api_url: "https://api.github.com", remote: "origin", draft: true }),
   a2a: z
     .object({
       /** Serve the A2A endpoint with the daemon (otherwise: \`baton a2a\`). */
@@ -607,7 +607,7 @@ export const BatonConfig = z.object({
       /** A lead's final message that asks the requester something becomes input-required instead of completed. */
       questions_as_input: z.boolean().default(true),
     })
-    .default({ autostart: false, host: "127.0.0.1", port: 0, token: true, idle_ms: 2000, allow_private_push: false, questions_as_input: true }),
+    .prefault({ autostart: false, host: "127.0.0.1", port: 0, token: true, idle_ms: 2000, allow_private_push: false, questions_as_input: true }),
   /** Disk hygiene: what Baton keeps on disk and for how long (`baton clean`, the daemon's periodic sweep). */
   storage: z
     .object({
@@ -626,7 +626,7 @@ export const BatonConfig = z.object({
       /** Minutes between the daemon's clean-up sweeps (also at start and shutdown); 0 = only at start and shutdown. */
       sweep_every_min: z.number().int().min(0).default(60),
     })
-    .default({ run_days: 30, artifact_days: 14, artifact_max_mb: 500, stray_days: 7, sweep_every_min: 60 }),
+    .prefault({ run_days: 30, artifact_days: 14, artifact_max_mb: 500, stray_days: 7, sweep_every_min: 60 }),
   remote: z
     .object({
       /** Start the web view with the daemon (otherwise: `baton web` / `/web`). */
@@ -645,13 +645,13 @@ export const BatonConfig = z.object({
        * Slash commands a phone (the web view) may run. Replaces the default list; add "yolo", "features",
        * "spawn:any" (raw adapters), "autonomy:any" (auto), "mode", "model", "pr", … to allow more.
        */
-      commands: z.array(z.string().toLowerCase()).default([...REMOTE_COMMANDS]),
+      commands: z.array(z.string().toLowerCase()).prefault([...REMOTE_COMMANDS]),
       /** How long a read-only share link (`baton web --share`, `/share`) works: "2h", "30m", "1d". */
       share_ttl: z.string().default("2h"),
       /** Browsers that may watch through one share link at the same time. */
       share_max_viewers: z.number().int().min(1).max(50).default(5),
     })
-    .default({
+    .prefault({
       autostart: false,
       lan: false,
       port: 0,
@@ -672,18 +672,18 @@ export const BatonConfig = z.object({
       background: z.boolean().default(false),
       mcp_port: z.number().int().nonnegative().default(0),
     })
-    .default({ persist: true, background: false, mcp_port: 0 }),
+    .prefault({ persist: true, background: false, mcp_port: 0 }),
   /** Your own MCP servers for every agent (see mcp-config.ts). */
   mcp: McpConfig,
   /** Workers' sandboxed screen tools (browser_* / term_*): headless browser and off-screen terminal. */
   screen: z
     .object({
       /** Hosts browser_open may load besides localhost / 127.0.0.1 / ::1 (e.g. ["example.com", "*.internal.dev"]). */
-      allow_hosts: z.array(z.string()).default([]),
+      allow_hosts: z.array(z.string()).prefault([]),
       /** Browser executable to use (default: playwright's Chromium if installed, else system Edge / Chrome / Chromium). */
       browser: z.string().optional(),
     })
-    .default({ allow_hosts: [] }),
+    .prefault({ allow_hosts: [] }),
 })
 export type BatonConfig = z.infer<typeof BatonConfig>
 export type BatonConfigInput = z.input<typeof BatonConfig>
@@ -785,15 +785,15 @@ function mergeInto(target: Record<string, unknown>, src: Record<string, unknown>
   }
 }
 
-export function loadConfig(
-  opts: {
-    projectRoot?: string
-    overrides?: Record<string, unknown>
-    env?: Record<string, string | undefined>
-    /** Apply project entries that need trust without asking (tests, explicit opt-in). */
-    trustAll?: boolean
-  } = {},
-): LoadedConfig {
+export interface LoadConfigOptions {
+  projectRoot?: string
+  overrides?: Record<string, unknown>
+  env?: Record<string, string | undefined>
+  /** Apply project entries that need trust without asking (tests, explicit opt-in). */
+  trustAll?: boolean
+}
+
+export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
   const errors: string[] = []
   const untrusted: TrustEntry[] = []
   const failed: string[] = []
@@ -906,19 +906,43 @@ export function configJsonSchema(): unknown {
   return z.toJSONSchema(BatonConfig, { io: "input" })
 }
 
-/** Resolve "env:VAR", "cmd:<shell>", "keychain:<service>" secret references. */
-export async function resolveSecret(ref: string | undefined): Promise<string | undefined> {
+/**
+ * Resolve "env:VAR", "cmd:<shell>", "keychain:<service>" secret references. With `timeoutMs`, a
+ * command / keychain lookup still running by then is killed and the call throws SecretTimeoutError.
+ */
+export async function resolveSecret(ref: string | undefined, opts: { timeoutMs?: number } = {}): Promise<string | undefined> {
   if (!ref) return undefined
   if (ref.startsWith("env:")) return process.env[ref.slice(4)]
-  if (ref.startsWith("cmd:")) {
-    const p = Bun.spawn(shellCommand(ref.slice(4)), { windowsHide: true, stdout: "pipe", stderr: "ignore" })
-    const out = (await new Response(p.stdout).text()).trim()
-    return (await p.exited) === 0 ? out : undefined
-  }
-  if (ref.startsWith("keychain:")) {
-    const p = Bun.spawn(["security", "find-generic-password", "-s", ref.slice(9), "-w"], { windowsHide: true, stdout: "pipe", stderr: "ignore" })
-    const out = (await new Response(p.stdout).text()).trim()
-    return (await p.exited) === 0 ? out : undefined
-  }
+  if (ref.startsWith("cmd:")) return secretOutput(shellCommand(ref.slice(4)), opts.timeoutMs)
+  if (ref.startsWith("keychain:")) return secretOutput(["security", "find-generic-password", "-s", ref.slice(9), "-w"], opts.timeoutMs)
   return ref
+}
+
+export class SecretTimeoutError extends Error {
+  constructor(ms: number) {
+    super(`timed out after ${Math.round(ms / 1000)} s`)
+  }
+}
+
+async function secretOutput(cmd: string[], timeoutMs?: number): Promise<string | undefined> {
+  const p = Bun.spawn(cmd, { windowsHide: true, stdout: "pipe", stderr: "ignore" })
+  const work = (async () => {
+    const out = (await new Response(p.stdout).text()).trim()
+    return (await p.exited) === 0 ? out : undefined
+  })()
+  if (!timeoutMs) return work
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      p.kill("SIGKILL")
+      reject(new SecretTimeoutError(timeoutMs))
+    }, timeoutMs)
+  })
+  // not waiting for its output to close: a child it started may still hold the pipe
+  work.catch(() => {})
+  try {
+    return await Promise.race([work, late])
+  } finally {
+    clearTimeout(timer)
+  }
 }

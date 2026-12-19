@@ -302,7 +302,7 @@ export const EventSchemas = {
   "question.answered": z.object({
     requestId: z.string(),
     /** question text → chosen label(s) joined with ", ", or the user's own text. Empty when not answered. */
-    answers: z.record(z.string(), z.string()).default({}),
+    answers: z.record(z.string(), z.string()).prefault({}),
     by: z.enum(["user", "cancelled", "timeout"]),
     who: z.string().optional(),
   }),
@@ -330,7 +330,7 @@ export const EventSchemas = {
     taskId: z.string(),
     title: z.string(),
     description: z.string().optional(),
-    deps: z.array(z.string()).default([]),
+    deps: z.array(z.string()).prefault([]),
     files: z.array(z.string()).optional(),
     acceptance: z.string().optional(),
     owner: z.string().optional(),
@@ -440,7 +440,7 @@ export const EventSchemas = {
   }),
   "workspace.removed": z.object({ kept: z.boolean(), reason: z.string().optional() }),
   /** The user rejected one hunk of the agent's diff (reverted in its worktree). `lines`: the hunk's "+…" / "-…" lines. */
-  "workspace.reverted": z.object({ file: z.string(), lines: z.array(z.string()).default([]) }),
+  "workspace.reverted": z.object({ file: z.string(), lines: z.array(z.string()).prefault([]) }),
 
   // file leases
   "lease.claimed": z.object({ leaseId: z.string(), globs: z.array(z.string()), exclusive: z.boolean(), expiresAt: z.number() }),

@@ -21,6 +21,7 @@ import {
   parseMcpAdd,
   probeMcpServer,
   resolveSpec,
+  SECRET_TIMEOUT,
   sessionMcpServers,
   splitWords,
   userMcpServers,
@@ -206,6 +207,26 @@ env = { T = "keychain:baton-test-no-such-item-${Date.now()}", U = "cmd:exit 1" }
     expect(notes).toHaveLength(2)
     expect(notes[0]).toContain("MCP server web: env:MCP_TEST_TOKEN not set")
     expect(notes[1]).toContain("MCP server kc:")
+  })
+
+  test("a cmd: secret that hangs is given up after SECRET_TIMEOUT: the server starts without it, one warning", async () => {
+    const saved = SECRET_TIMEOUT.ms
+    SECRET_TIMEOUT.ms = 200
+    try {
+      userToml(`[mcp.servers.slow]\ncommand = "srv"\nenv = { T = "cmd:sleep 20", K = "kept" }\n`)
+      const notes: string[] = []
+      const rt = { projectRoot: root, config: cfg().config, emit: (e: { data: { text: string } }) => notes.push(e.data.text) }
+      const caps = { mcp: true, mcpTransports: ["stdio"] as "stdio"[] }
+      const t = Date.now()
+      const servers = await userMcpServers(rt, { name: "w1", adapter: "claude" }, caps)
+      expect(Date.now() - t).toBeLessThan(5000)
+      const slow = servers.find((x) => x.name === "slow")
+      expect(slow?.type === "stdio" && slow.env).toEqual({ K: "kept" })
+      expect(notes).toHaveLength(1)
+      expect(notes[0]).toContain("timed out")
+    } finally {
+      SECRET_TIMEOUT.ms = saved
+    }
   })
 
   test("a server waiting for trust doesn't hide a same-named one from ~/.claude.json meanwhile", async () => {

@@ -1,6 +1,16 @@
 /** Modal overlays: command palette, approvals inbox, help. */
 
-import { type AttentionItem, type AttentionKind, attentionItems, guardApprove, mechanicalRule, resolveSelection } from "@batonsh/kernel"
+import {
+  type AlwaysAllowRequest,
+  type AttentionItem,
+  type AttentionKind,
+  alwaysAllowRule,
+  attentionItems,
+  formatRule,
+  guardApprove,
+  mechanicalRule,
+  resolveSelection,
+} from "@batonsh/kernel"
 import type { InputRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
@@ -309,6 +319,23 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     // only close if the inbox is still what's open (the user may have moved on meanwhile)
     if (items().length <= 1 && ui.overlay() === "inbox") props.onClose()
   }
+  /**
+   * A / p save a rule: one broader than the exact request (the agent's `Bash(git:*)` for one git
+   * command) is confirmed by pressing the same key once more. True when this press only asked.
+   */
+  const [confirming, setConfirming] = createSignal<{ id: string; key: string }>()
+  const askFirst = (requestId: string, key: "A" | "p"): boolean => {
+    const p = ui.run.approvals.get(requestId)
+    const { rule, broader } = p ? alwaysAllowRule(p) : { rule: undefined, broader: false }
+    const c = confirming()
+    if (!rule || !broader || (c?.id === requestId && c.key === key)) {
+      setConfirming(undefined)
+      return false
+    }
+    setConfirming({ id: requestId, key })
+    ui.toast(`${key} again to save "${formatRule(rule).replace(/\s+/g, " ")}" — it allows more than this request`, "warn")
+    return true
+  }
   /** p: allow it and save a rule in the project's config (.baton/config.toml) so ones like it are allowed. */
   const allowForProject = async (requestId: string) => {
     const p = ui.run.approvals.get(requestId)
@@ -322,6 +349,12 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
       ui.toast(e instanceof Error ? e.message : String(e), "error")
     }
     if (items().length <= 1 && ui.overlay() === "inbox") props.onClose()
+  }
+  /** A (always, this session) or p (always, the project's config), once a broader rule is confirmed. */
+  const always = (requestId: string, key: "A" | "p") => {
+    if (askFirst(requestId, key)) return
+    if (key === "A") void respond("allow_always")
+    else void allowForProject(requestId)
   }
   /** Stop that agent's turn and deny the request (it stops instead of trying another way). */
   const stopTurn = async () => {
@@ -603,11 +636,11 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
     else if (k.name === "up" || k.name === "k") move(-1)
     else if (!it) return
     else if (it.kind === "approval" && (ks === "a" || ks === "y")) void respond("allow_once")
-    else if (it.kind === "approval" && ks === "shift+a") void respond("allow_always")
+    else if (it.kind === "approval" && ks === "shift+a" && it.requestId) always(it.requestId, "A")
     else if (it.kind === "approval" && (ks === "d" || ks === "n")) void respond("reject_once")
     else if (it.kind === "approval" && ks === "shift+d") void respond("reject_always")
     else if (it.kind === "approval" && ks === "s") void stopTurn()
-    else if (it.kind === "approval" && ks === "p" && it.requestId) void allowForProject(it.requestId)
+    else if (it.kind === "approval" && ks === "p" && it.requestId) always(it.requestId, "p")
     else if (it.kind === "approval" && ks === "r" && it.requestId) setTyping({ id: it.requestId, kind: "reason", text: "" })
     else if (it.kind === "learn" && it.requestId && ks === "n") void learn(it.requestId, "note")
     else if (it.kind === "learn" && it.requestId && ks === "s") void toSkill(it.requestId)
@@ -700,6 +733,7 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
         if (p.cwd) lines.push([{ text: `in ${p.cwd}`, fg: t.textMuted }])
       }
       if (p) lines.push([{ text: `options: ${p.options.map((o) => o.name).join(" · ")}`, fg: t.textSubtle }])
+      if (p) lines.push(...alwaysRuleLines(p, confirming()?.id === p.requestId ? confirming()?.key : undefined, t))
       if (typed && typed.id === it.requestId) {
         lines.push([{ text: "why? (the agent is told; Baton may offer to make it a rule)", fg: t.textMuted }])
         lines.push([
@@ -783,6 +817,27 @@ export function Inbox(props: { onClose: () => void; onJump: (item: AttentionItem
 }
 
 type Theme = ReturnType<ReturnType<typeof useUi>["theme"]>
+
+/**
+ * The rule "always allow" (A, p) will save, on the approval card before you press it; a broader one
+ * than the exact request says it asks once more (`confirmKey`: the key pressed once already).
+ */
+export function alwaysRuleLines(p: AlwaysAllowRequest, confirmKey: string | undefined, t: Theme, keys = "A / p"): Seg[][] {
+  const { rule, broader } = alwaysAllowRule(p)
+  const save = keys.includes("/") ? "save" : "saves"
+  if (!rule) return [[{ text: `${keys} ${save} no rule: the request was cut short (a part of it could allow more than you saw)`, fg: t.textMuted }]]
+  const text = formatRule(rule).replace(/\s+/g, " ")
+  const out: Seg[][] = [
+    [
+      { text: `${keys} ${save}: `, fg: t.textMuted },
+      { text, fg: broader ? t.warning : t.text },
+    ],
+  ]
+  if (confirmKey) out.push([{ text: `allows more than this request — press ${confirmKey} again to save it`, fg: t.warning, bold: true }])
+  else if (broader)
+    out.push([{ text: `broader than this request (the agent suggested it): ${keys} ${keys.includes("/") ? "ask" : "asks"} once more`, fg: t.textMuted }])
+  return out
+}
 
 /**
  * A learn card: "Turn this into a rule?", the proposed rule (or the text being edited), where it

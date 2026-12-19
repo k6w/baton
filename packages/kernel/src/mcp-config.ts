@@ -30,9 +30,9 @@ export const McpConfig = z
   .object({
     /** Also hand agents the servers from the project's .mcp.json (once trusted) and ~/.claude.json. */
     import: z.boolean().default(true),
-    servers: z.record(z.string(), McpServerConfig).default({}),
+    servers: z.record(z.string(), McpServerConfig).prefault({}),
   })
-  .default({ import: true, servers: {} })
+  .prefault({ import: true, servers: {} })
 export type McpConfig = z.infer<typeof McpConfig>
 
 /** Keys of a server entry that run something or send something somewhere: a project's entry needs `baton trust`. */

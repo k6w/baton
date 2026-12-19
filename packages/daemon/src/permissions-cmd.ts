@@ -13,6 +13,7 @@
  */
 import {
   addRuleToFile,
+  alwaysAllowRule,
   formatRule,
   type ListedRule,
   loadConfig,
@@ -20,7 +21,6 @@ import {
   parseRuleSpec,
   type RuleSource,
   readFileRules,
-  regexLiteral,
   removeRuleFromFile,
 } from "@batonsh/kernel"
 import type { PendingApproval } from "@batonsh/protocol"
@@ -50,7 +50,8 @@ export function listRules(rt: Runtime): ListedRuleView[] {
 
 /** Re-read the files' rules into the running policy. */
 export function reloadRules(rt: Runtime): void {
-  const fresh = loadConfig({ projectRoot: rt.projectRoot })
+  // loaded the way the runtime's config was (its overrides …), so only the rules change
+  const fresh = loadConfig(rt.configLoad)
   if (fresh.failed.length) throw new Error(`config not reloaded: ${fresh.errors.join("; ")}`)
   rt.config.policy.rules = fresh.config.policy.rules
   rt.policy.configure(rt.config.policy.preset, fresh.config.policy.rules)
@@ -79,16 +80,9 @@ export function removeRule(rt: Runtime, id: string): PolicyRule {
   return removed
 }
 
-/**
- * The rule "always allow" saves for a request: the agent's own suggestion when it made one,
- * otherwise exactly this request (its kind and full title). Undefined when the title was cut
- * (a rule from part of a command could allow more than you saw).
- */
+/** The rule "always allow" saves for a request (see alwaysAllowRule); undefined when the request was cut short. */
 export function proposeRule(p: Pick<PendingApproval, "title" | "kind" | "rule">): PolicyRule | undefined {
-  if (p.rule?.match || p.rule?.kinds?.length)
-    return { ...(p.rule.kinds?.length ? { kinds: p.rule.kinds } : {}), ...(p.rule.match ? { match: p.rule.match } : {}), action: "allow" }
-  if (/…\(\+\d+ chars\)|\(\+\d+ lines?\)/.test(p.title)) return undefined
-  return { kinds: [p.kind ?? "other"], match: `^${regexLiteral(p.title)}(\\n|$)`, action: "allow" }
+  return alwaysAllowRule(p).rule
 }
 
 /** "Always allow" on a prompt: save the proposed rule (session, or the project's config file). */

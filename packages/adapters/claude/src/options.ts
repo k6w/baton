@@ -136,6 +136,21 @@ export function baseOptions(cfg: SessionConfig, binary: string): Options {
 }
 
 /** ["--foo", "bar", "--flag"] → [["foo","bar"],["flag",null]] for Options.extraArgs. */
+const overrideWarned = new Set<string>()
+
+/**
+ * The profile's own `--mcp-config` arg replaces the private file with the user's MCP servers
+ * (one extra arg per flag): the warning for it, once per process and arg list; undefined otherwise.
+ */
+export function mcpConfigOverrideWarning(cfg: Pick<SessionConfig, "args" | "mcpServers">): string | undefined {
+  if (!cfg.mcpServers?.some((s) => s.name !== "baton")) return undefined
+  if (!argsToExtra(cfg.args ?? []).some(([k]) => k === "mcp-config")) return undefined
+  const key = (cfg.args ?? []).join("\0")
+  if (overrideWarned.has(key)) return undefined
+  overrideWarned.add(key)
+  return "claude: this profile's own --mcp-config arg replaces the file Baton writes with your MCP servers ([mcp.servers], .mcp.json, ~/.claude.json): its agents run without them. Remove the arg, or add those servers to its file."
+}
+
 function argsToExtra(args: string[]): [string, string | null][] {
   const out: [string, string | null][] = []
   for (let i = 0; i < args.length; i++) {

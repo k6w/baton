@@ -118,6 +118,22 @@ describe("/style", () => {
     expect(texts[0]).toEndWith("status?")
   })
 
+  test("the user_prompt hook gets what the user typed, not the style note in front of it", async () => {
+    const rt = d.runtime
+    await handleInput(rt, "hello")
+    const lead = rt.orchestrator()!
+    for (const t = Date.now(); lead.busy && Date.now() - t < 5000; ) await Bun.sleep(25)
+    const prompts: (string | undefined)[] = []
+    const fire = rt.hooks.fire.bind(rt.hooks)
+    rt.hooks.fire = (ctx) => {
+      if (ctx.event === "user_prompt") prompts.push(ctx.prompt)
+      fire(ctx)
+    }
+    await handleInput(rt, "/style pirate")
+    await rt.promptAgent(lead.info.agentId, "status?", { from: "user" })
+    expect(prompts).toEqual(["status?"])
+  })
+
   test("a restarted or resumed session (a new session object) is told its style again", async () => {
     const rt = d.runtime
     await handleInput(rt, "hello")

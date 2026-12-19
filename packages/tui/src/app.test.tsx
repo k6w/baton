@@ -512,6 +512,47 @@ describe("TUI", () => {
     m.dispose()
   })
 
+  test("always allow shows the rule it saves; one broader than the request takes a second A", async () => {
+    const g = await client.spawn({ adapter: "mock", name: "ruley", approval: "ask", options: { speed: 0 } })
+    await until(() => live.state.agents.get(g.agentId)?.status === "ready")
+    // earlier tests' requests would be selected first (the inbox starts at the oldest)
+    for (const p of [...daemon.runtime.state.approvals.values()]) await daemon.runtime.resolvePermission(p.agentId, p.requestId, null, "user")
+    daemon.runtime.emit(
+      {
+        type: "permission.requested",
+        data: {
+          requestId: "perm_rule1",
+          title: "git status",
+          kind: "execute",
+          options: [
+            { optionId: "once", name: "Allow", kind: "allow_once" },
+            { optionId: "always", name: "Always", kind: "allow_always" },
+            { optionId: "no", name: "Deny", kind: "reject_once" },
+          ],
+          rule: { kinds: ["execute"], match: "^git( |$)" },
+        },
+      },
+      g.agentId,
+    )
+    await until(() => live.state.approvals.has("perm_rule1"))
+    const m = await mount(140, 44)
+    await m.frame()
+    m.t.mockInput.pressKey("n", { ctrl: true })
+    let f = await m.frame()
+    expect(m.ui.overlay()).toBe("inbox")
+    expect(f).toContain("A / p save: allow execute ~ ^git( |$)")
+    expect(f).toContain("broader than this request")
+    await Bun.sleep(700) // the approve keys wait a moment after the list changes
+    m.t.mockInput.pressKey("A", { shift: true })
+    f = await m.frame()
+    expect(f).toContain("press A again to save it")
+    await Bun.sleep(100)
+    expect(live.state.approvals.has("perm_rule1")).toBe(true)
+    m.t.mockInput.pressKey("A", { shift: true })
+    await until(() => !live.state.approvals.has("perm_rule1"))
+    m.dispose()
+  })
+
   test("m on a focused card prefills '@name ' in the input (without typing the m)", async () => {
     const m = await mount(140, 44)
     await m.frame()

@@ -135,6 +135,7 @@ export const BUILTIN_COMMAND_NAMES: ReadonlySet<string> = new Set([
   "detach",
   "shutdown",
   "verbose",
+  "todos",
 ])
 
 const NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/i

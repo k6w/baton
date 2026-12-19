@@ -7,14 +7,14 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { appendRuleText, loadConfig, parseRuleSpec, removeRuleText } from "@batonsh/kernel"
+import { alwaysAllowRule, appendRuleText, loadConfig, parseRuleSpec, removeRuleText } from "@batonsh/kernel"
 import type { PermissionOption } from "@batonsh/protocol"
 
 const parse = (s: string) => Bun.TOML.parse(s) as Record<string, unknown>
 
 import { handleInput } from "./input.ts"
 import { listRules, proposeRule } from "./permissions-cmd.ts"
-import type { Runtime } from "./runtime.ts"
+import { Runtime } from "./runtime.ts"
 import { type FakeSession, harness } from "./testing.ts"
 
 const runtimes: Runtime[] = []
@@ -127,6 +127,16 @@ describe("/permissions", () => {
     runtimes.push(h.rt)
     return h
   }
+
+  test("saving a rule re-reads the config the way the runtime loaded it (its overrides' rules stay)", async () => {
+    const root = mkdtempSync(join(tmpdir(), "baton-perm-load-"))
+    const configLoad = { projectRoot: root, overrides: { policy: { rules: [{ action: "deny", match: "^rm " }] } } }
+    const rt = new Runtime({ projectRoot: root, config: loadConfig(configLoad).config, configLoad })
+    runtimes.push(rt)
+    await handleInput(rt, "/permissions add --project allow edit ^Edit\\(docs/")
+    expect(rt.config.policy.rules.map((r) => r.match)).toEqual(["^Edit\\(docs/", "^rm "])
+    expect(rt.policy.decide({ agentId: "a", agentName: "a", adapter: "fake", title: "rm -rf x", kind: "execute" })).toBe("deny")
+  })
 
   test("lists every rule with its source and an id, in the order they're tried (deny rules from files first)", async () => {
     const h = setup(PROJECT)
@@ -248,5 +258,17 @@ describe("always allow from a prompt", () => {
     await h.rt.resolvePermission(info.agentId, "r1", "allow_always", "user")
     expect(listRules(h.rt)).toHaveLength(0)
     expect(proposeRule({ title: "Edit(src/a.ts)", kind: "edit" })).toEqual({ kinds: ["edit"], match: "^Edit\\(src/a\\.ts\\)(\\n|$)", action: "allow" })
+  })
+
+  test("always allow says when its rule allows more than the exact request (the card asks once more then)", () => {
+    expect(alwaysAllowRule({ title: "git status", kind: "execute" })).toEqual({
+      rule: { kinds: ["execute"], match: "^git status(\\n|$)", action: "allow" },
+      broader: false,
+    })
+    const suggested = alwaysAllowRule({ title: "git status", kind: "execute", rule: { kinds: ["execute"], match: "^git( |$)" } })
+    expect(suggested).toEqual({ rule: { kinds: ["execute"], match: "^git( |$)", action: "allow" }, broader: true })
+    // the agent suggesting exactly this request is not broader
+    expect(alwaysAllowRule({ title: "git status", kind: "execute", rule: { kinds: ["execute"], match: "^git status(\\n|$)" } }).broader).toBe(false)
+    expect(alwaysAllowRule({ title: "Bash(npm test …(+40 chars))", kind: "execute" })).toEqual({ broader: false })
   })
 })

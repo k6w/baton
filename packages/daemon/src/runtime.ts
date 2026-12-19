@@ -14,6 +14,7 @@ import {
   EventStore,
   gitBranch,
   HOUSE_STYLE,
+  type LoadConfigOptions,
   loadRoles,
   loadSkills,
   nextTier,
@@ -353,6 +354,8 @@ export interface RuntimeOptions {
   readProcessTable?: () => Promise<ProcRow[]>
   /** Leftover-program tracking overrides (tests inject process lists, a fake job, a fake end). */
   leftovers?: Partial<LeftoverDeps>
+  /** How `config` was loaded (its overrides …): re-reading a config file (rules) loads it the same way. */
+  configLoad?: LoadConfigOptions
 }
 
 const GIB = 1024 ** 3
@@ -432,6 +435,8 @@ export class Runtime {
   autonomy: Autonomy = "normal"
   private closed = false
   readonly projectRoot: string
+  /** How the config was loaded (see RuntimeOptions.configLoad). */
+  readonly configLoad: LoadConfigOptions
   readonly collab: Collaboration
   /** Learning from the user's corrections ("turn this into a rule?"). */
   readonly learning: Learning
@@ -501,6 +506,7 @@ export class Runtime {
       note: (text) => this.emit({ type: "orch.note", data: { level: "warn", text } }, this.orchestrator()?.info.agentId),
     })
     this.projectRoot = opts.projectRoot
+    this.configLoad = opts.configLoad ?? { projectRoot: opts.projectRoot }
     this.config = opts.config
     this.mcpBaseUrl = opts.mcpBaseUrl
     this.store = new EventStore(opts.storePath ?? ":memory:")
@@ -1462,6 +1468,8 @@ export class Runtime {
     const fromAgent = opts.from ? this.agents.get(opts.from) : undefined
     const dispatcher = !!fromAgent && (fromAgent.info.isOrchestrator || rt.info.parentId === fromAgent.info.agentId)
     if (fromAgent && (opts.expectResult ?? dispatcher)) rt.resultTo.add(fromAgent.info.agentId)
+    // what the user typed: hooks get this, not the brief / style / plan notes Baton puts in front of it
+    const typed = text
     // images: as images to an adapter that takes them, else their saved paths in the text
     const pics = imagePrompt(text, opts.images, rt.caps)
     text = pics.text
@@ -1476,7 +1484,7 @@ export class Runtime {
     const styled = prepareStyle(this, rt, text)
     text = styled.text
     const input = { text: planPrompt(this, agentId, text), from: fromAgent?.info.name ?? opts.from }
-    if (!fromAgent && opts.from !== "baton") this.hooks.fire({ event: "user_prompt", agent: this.hookAgent(rt), prompt: text })
+    if (!fromAgent && opts.from !== "baton") this.hooks.fire({ event: "user_prompt", agent: this.hookAgent(rt), prompt: typed })
     const delivery = opts.delivery ?? "queue"
     if (!rt.session || rt.closing) {
       styled.rollback()
@@ -1485,7 +1493,9 @@ export class Runtime {
     const session = rt.session
     rt.prompting = (rt.prompting ?? 0) + 1
     try {
-      await rewindBeforeTurn(this, rt, text, delivery)
+      // only awaited when a snapshot is really taken: a prompt is otherwise delivered in the same tick
+      const snap = rewindBeforeTurn(this, rt, text, delivery)
+      if (snap) await snap
       if (delivery === "interrupt" && rt.busy) {
         await session.interrupt()
         await session.prompt(withPics(input))
@@ -2666,8 +2676,9 @@ export class Runtime {
       const timeout = this.config.policy.timeout_s
       if (timeout > 0) {
         setTimeout(() => {
-          if (this.state.approvals.has(requestId))
-            void this.resolvePermission(rt.info.agentId, requestId, pickOption(options, "deny")?.optionId ?? null, "timeout")
+          const pending = this.state.approvals.get(requestId)
+          // a plan waits for the user however long it takes: denied by a timer, the agent would idle in plan mode
+          if (pending && !pending.plan) void this.resolvePermission(rt.info.agentId, requestId, pickOption(options, "deny")?.optionId ?? null, "timeout")
         }, timeout * 1000).unref?.()
       }
       return

@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test"
-import { existsSync, readFileSync, statSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { query } from "@anthropic-ai/claude-agent-sdk"
 import type { SessionConfig } from "@batonsh/protocol"
 import { LIVE } from "../../testkit/src/index.ts"
 import claudeAdapter from "./index.ts"
-import { baseOptions, buildMcpServers, resolveBinary } from "./options.ts"
-import { removePrivateMcpFile } from "./private-mcp.ts"
+import { baseOptions, buildMcpServers, mcpConfigOverrideWarning, resolveBinary } from "./options.ts"
+import { privateMcpFile, removePrivateMcpFile, sweepStaleMcpDirs } from "./private-mcp.ts"
 
 const cfg = (mcpServers: SessionConfig["mcpServers"]): SessionConfig => ({ agentId: "a", name: "w", cwd: "/tmp", mcpServers, approval: "ask" })
 
@@ -48,6 +48,32 @@ test("baseOptions: user servers go by file path (0600), never as JSON on the com
   expect(baseOptions({ ...cfg([]), mcpServers: undefined as unknown as SessionConfig["mcpServers"] }, "claude").mcpServers).toBeUndefined()
   // the user's own extra args still come through
   expect(baseOptions({ ...cfg([]), args: ["--foo", "bar"] }, "claude").extraArgs).toEqual({ foo: "bar" })
+})
+
+test("a profile's own --mcp-config is warned about once (it replaces the user's servers)", () => {
+  const user = [{ name: "fs", type: "stdio" as const, command: "srv" }]
+  expect(mcpConfigOverrideWarning({ args: ["--mcp-config", "/x.json"], mcpServers: [{ name: "baton", url: "http://b" }] })).toBeUndefined()
+  expect(mcpConfigOverrideWarning({ args: ["--verbose"], mcpServers: user })).toBeUndefined()
+  expect(mcpConfigOverrideWarning({ args: ["--mcp-config=/x.json"], mcpServers: user })).toContain("--mcp-config")
+  expect(mcpConfigOverrideWarning({ args: ["--mcp-config=/x.json"], mcpServers: user })).toBeUndefined()
+})
+
+test("stale private MCP folders are swept: a dead process's and old unowned ones, never a live one's", () => {
+  const root = mkdtempSync(join(tmpdir(), "baton-sweep-"))
+  const dead = join(root, "baton-claude-mcp-999999999-abc")
+  const live = join(root, `baton-claude-mcp-${process.pid}-abc`)
+  const oldUnowned = join(root, "baton-claude-mcp-xyz")
+  const newUnowned = join(root, "baton-claude-mcp-qrs")
+  const other = join(root, "something-else")
+  for (const d of [dead, live, oldUnowned, newUnowned, other]) mkdirSync(d)
+  const twoDaysAgo = (Date.now() - 48 * 3600_000) / 1000
+  utimesSync(oldUnowned, twoDaysAgo, twoDaysAgo)
+  expect(sweepStaleMcpDirs(root)).toBe(2)
+  expect([dead, live, oldUnowned, newUnowned, other].map(existsSync)).toEqual([false, true, false, true, true])
+  // the folder this process writes carries its pid, so another daemon's sweep leaves it alone
+  const file = privateMcpFile("sweep-test", { fs: { command: "srv" } })
+  expect(file).toContain(`baton-claude-mcp-${process.pid}-`)
+  removePrivateMcpFile("sweep-test")
 })
 
 test("Claude says which transports it takes", () => {

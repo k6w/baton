@@ -15,10 +15,12 @@
  * The server talks to the daemon through the SDK client; the caller decides how a project's daemon
  * is opened (and, when the connection closes, what to stop: see packages/cli/src/acp-server.ts).
  */
+import { existsSync, mkdirSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import * as acp from "@agentclientprotocol/sdk"
 import { BATON_VERSION, type BatonEvent, type EventData } from "@batonsh/protocol"
 import type { BatonClient, LiveRun } from "../../../../sdk/src/client.ts"
-import { acpKind, acpPermissionOptions, acpPlan, acpToolContent, acpToolId, promptText } from "./map.ts"
+import { acpKind, acpPermissionOptions, acpPlan, acpToolContent, acpToolId, hasAudio, imageExt, promptText } from "./map.ts"
 
 export interface OpenedProject {
   client: BatonClient
@@ -83,6 +85,8 @@ export class BatonAcpServer {
   private readonly settleMs: number
   private readonly permissionDelayMs: number
   private readonly startTimeoutMs: number
+  /** Permission asks waiting out permissionDelayMs (cleared on close). */
+  private permissionTimers = new Set<ReturnType<typeof setTimeout>>()
 
   constructor(private opts: BatonAcpOptions) {
     this.settleMs = opts.settleMs ?? 2500
@@ -120,6 +124,8 @@ export class BatonAcpServer {
 
   /** The editor is gone: end open turns, interrupt the work this server's prompts started. */
   async close(): Promise<void> {
+    for (const t of this.permissionTimers) clearTimeout(t)
+    this.permissionTimers.clear()
     for (const s of this.sessions.values()) if (s.turn) s.turn.finish("cancelled")
     for (const p of await this.opened()) {
       if (p.prompted && !p.client.closed) await this.interruptAll(p)
@@ -139,7 +145,7 @@ export class BatonAcpServer {
       protocolVersion: Math.min(params.protocolVersion, acp.PROTOCOL_VERSION),
       agentCapabilities: {
         loadSession: true,
-        promptCapabilities: { image: false, audio: false, embeddedContext: true },
+        promptCapabilities: { image: true, audio: false, embeddedContext: true },
       },
       authMethods: [],
       agentInfo: { name: "baton", title: "Baton", version: BATON_VERSION },
@@ -189,9 +195,14 @@ export class BatonAcpServer {
   private async prompt(params: acp.PromptRequest): Promise<acp.PromptResponse> {
     const s = this.session(params.sessionId)
     if (s.turn) throw acp.RequestError.invalidRequest(undefined, "a prompt is already running in this session")
-    const text = promptText(params.prompt)
-    if (!text) return { stopReason: "end_turn" }
     const p = s.project
+    const text = promptText(params.prompt, (data, mimeType, n) => saveImage(p.root, data, mimeType, n))
+    if (hasAudio(params.prompt))
+      await this.update(s, {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "(audio isn't supported: Baton passed on the rest of your message)\n\n" },
+      })
+    if (!text) return { stopReason: "end_turn" }
     p.prompted = true
     let resolveTurn!: (r: acp.StopReason) => void
     let rejectTurn!: (e: Error) => void
@@ -411,9 +422,11 @@ export class BatonAcpServer {
       case "permission.requested": {
         const d = e.data as EventData<"permission.requested">
         // the policy settles most (Baton's own tools, allow rules) at once: ask only about what's left
-        setTimeout(() => {
+        const t = setTimeout(() => {
+          this.permissionTimers.delete(t)
           if (state.approvals.has(d.requestId)) void this.askPermission(s, agentId, name, lead, d)
         }, this.permissionDelayMs)
+        this.permissionTimers.add(t)
         return
       }
       case "permission.resolved":
@@ -569,4 +582,21 @@ async function until(cond: () => boolean, timeoutMs: number): Promise<boolean> {
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
+}
+
+let imageSeq = 0
+
+/** An ACP image's bytes, saved where the daemon attaches images from (.baton/attachments). */
+function saveImage(root: string, data: string, mimeType: string, n: number): string | undefined {
+  try {
+    const base = join(root, ".baton", "attachments")
+    const dir = join(base, `acp-${Date.now().toString(36)}-${++imageSeq}`)
+    mkdirSync(dir, { recursive: true })
+    if (!existsSync(join(base, ".gitignore"))) writeFileSync(join(base, ".gitignore"), "*\n")
+    const file = join(dir, `image-${n}.${imageExt(mimeType)}`)
+    writeFileSync(file, Buffer.from(data, "base64"))
+    return file
+  } catch {
+    return undefined
+  }
 }

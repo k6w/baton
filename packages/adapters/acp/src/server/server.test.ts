@@ -3,7 +3,7 @@
  * drives a Baton daemon whose lead is the mock adapter.
  */
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
-import { mkdirSync, mkdtempSync, realpathSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as acp from "@agentclientprotocol/sdk"
@@ -29,7 +29,7 @@ afterEach(async () => {
 async function setup(
   worker: Record<string, unknown>,
   policy = "yolo",
-  opt: { lead?: Record<string, unknown>; sub?: string; startTimeoutMs?: number; planApproval?: boolean } = {},
+  opt: { lead?: Record<string, unknown>; sub?: string; startTimeoutMs?: number; planApproval?: boolean; permissionDelayMs?: number } = {},
 ) {
   process.env.BATON_CONFIG_DIR = mkdtempSync(join(tmpdir(), "baton-cfg-"))
   process.env.BATON_STATE_DIR = mkdtempSync(join(tmpdir(), "baton-state-"))
@@ -59,7 +59,7 @@ async function setup(
     },
     ...(opt.sub ? { defaultRoot: root } : {}),
     settleMs: 300,
-    permissionDelayMs: 20,
+    permissionDelayMs: opt.permissionDelayMs ?? 20,
     ...(opt.startTimeoutMs ? { startTimeoutMs: opt.startTimeoutMs } : {}),
   })
   // two pipes: editor → agent and agent → editor, newline-delimited JSON on the wire
@@ -151,6 +151,39 @@ test("an approval goes to the editor as session/request_permission and its answe
     expect(update.status).toBe("completed")
   }
   expect(daemon!.runtime.state.approvals.size).toBe(0)
+})
+
+// a 1×1 PNG
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+test("an image in a prompt reaches the lead as an attached image; audio gets a short note instead of silence", async () => {
+  const t = await setup({ steps: ["read"] })
+  expect(t.init.agentCapabilities?.promptCapabilities?.image).toBe(true)
+  const res = await t.agent.request("session/prompt", {
+    sessionId: t.sessionId,
+    prompt: [
+      { type: "text", text: "what is in this picture?" },
+      { type: "image", data: PNG, mimeType: "image/png" },
+      { type: "audio", data: "AAAA", mimeType: "audio/wav" },
+    ],
+  })
+  expect(res.stopReason).toBe("end_turn")
+  expect(text(t.updates, "agent_message_chunk")).toContain("audio isn't supported")
+  const lead = daemon!.runtime.state.orchestratorId!
+  const said = daemon!.runtime.state.feed(lead).items.find((i) => i.kind === "user")
+  expect(said?.kind === "user" && said.text).toBe("what is in this picture? [image: image-1.png]")
+  const dir = join(t.root, ".baton", "attachments")
+  expect(readdirSync(dir).some((d) => d.startsWith("acp-") && existsSync(join(dir, d, "image-1.png")))).toBe(true)
+})
+
+test("closing the server drops the permission asks still waiting out their delay", async () => {
+  const t = await setup({ steps: ["edit"] }, "strict", { permissionDelayMs: 60_000 })
+  void t.prompt("change the button color").catch(() => {})
+  const timers = (server as unknown as { permissionTimers: Set<unknown> }).permissionTimers
+  for (let i = 0; i < 400 && !timers.size; i++) await Bun.sleep(10)
+  expect(timers.size).toBeGreaterThan(0)
+  await server!.close()
+  expect(timers.size).toBe(0)
 })
 
 test("a denied approval fails the tool call", async () => {

@@ -179,6 +179,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     config,
     storePath,
     continueRunId,
+    configLoad: { projectRoot: opts.projectRoot, overrides: opts.overrides },
     // agent detection survives daemon restarts (keyed by each CLI binary)
     ...(opts.ephemeral ? {} : { detectCachePath: defaultDetectCache() }),
   })
@@ -229,6 +230,11 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   }
   // disk hygiene (gc.ts): worktrees, branches, artifacts, old history — after startup settles, then periodically
   const sweeper = opts.ephemeral ? undefined : attachSweeper(runtime, opts.projectRoot, { delayMs: GC_DELAY_MS })
+  // Claude sessions' private MCP files (they hold tokens) left behind by a daemon that died
+  if (!opts.ephemeral) {
+    const t = setTimeout(() => void import("@batonsh/adapter-claude").then((m) => m.sweepStaleMcpDirs()).catch(() => {}), GC_DELAY_MS)
+    t.unref?.()
+  }
   const telemetry = config.telemetry.otlp_endpoint ? new TelemetryExporter(runtime, config.telemetry.otlp_endpoint) : undefined
 
   const mcp = startMcpServer(runtime, config.daemon.mcp_port)

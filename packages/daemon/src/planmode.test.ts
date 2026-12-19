@@ -397,6 +397,20 @@ describe("native plan mode (Claude-family)", () => {
     expect(h.spy.planCalls).toEqual([])
   })
 
+  test("policy.timeout_s denies a waiting request, never a plan: the plan stays in the inbox", async () => {
+    const h = setup({ policy: { preset: "balanced", timeout_s: 1 } })
+    const info = await h.rt.spawn({ adapter: "nat", name: "c", mode: "plan" })
+    const f = h.fake("c")
+    ask(f, "x1", "ExitPlanMode", "switch_mode", { plan: true, detail: "1. do it" }, PLAN_OPTIONS)
+    ask(f, "x2", "Bash(curl example.com)", "fetch")
+    await waitFor(() => h.rt.state.approvals.has("x1") && h.rt.state.approvals.has("x2"))
+    await waitFor(() => !h.rt.state.approvals.has("x2"), 4000)
+    await Bun.sleep(200)
+    expect(h.rt.state.approvals.has("x1")).toBe(true)
+    expect(h.spy.answers.some((a) => a.requestId === "x1")).toBe(false)
+    expect(h.rt.state.agents.get(info.agentId)?.mode).toBe("plan")
+  })
+
   test("if the session can't leave its own plan mode, Baton keeps holding it there and says why", async () => {
     const h = setup()
     const info = await h.rt.spawn({ adapter: "nat", name: "c", mode: "plan" })

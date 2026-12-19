@@ -29,7 +29,7 @@ import {
 import { ForkPoint, forkAnswer } from "./btw.ts"
 import { claudeUserContent } from "./images.ts"
 import { cachedModels, FALLBACK_MODELS, probeModels, readModels } from "./models.ts"
-import { baseOptions, buildEnv, permissionModeFor, resolveBinary } from "./options.ts"
+import { baseOptions, buildEnv, mcpConfigOverrideWarning, permissionModeFor, resolveBinary } from "./options.ts"
 import { PLAN_CHANGES_MESSAGE, PLAN_OPTIONS, PLAN_TOOL, planText, ruleFromSuggestions } from "./plan.ts"
 import { removePrivateMcpFile } from "./private-mcp.ts"
 import { ASK_TOOL, askUser, cancelQuestions, type QuestionHost } from "./questions.ts"
@@ -40,6 +40,7 @@ import { ClaudeTranslator } from "./translator.ts"
 export { cachedModels, FALLBACK_MODELS, probeModels, readModels, resetModelCache, toDetails } from "./models.ts"
 export { baseOptions, buildEnv, permissionModeFor } from "./options.ts"
 export { PLAN_OPTIONS as CLAUDE_PLAN_OPTIONS, ruleFromSuggestions } from "./plan.ts"
+export { sweepStaleMcpDirs } from "./private-mcp.ts"
 export { askUser, cleanAnswers, parseQuestions } from "./questions.ts"
 export { ClaudeTranslator } from "./translator.ts"
 
@@ -301,6 +302,11 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
   }
 
   const base = baseOptions(cfg, binary)
+  const overridden = mcpConfigOverrideWarning(cfg)
+  if (overridden) {
+    ctx.log("warn", overridden)
+    ctx.emit({ type: "log", data: { level: "warn", message: overridden } })
+  }
   /** Where a `/btw` fork branches off (the latest entry with no tool call in flight). */
   const forkPoint = new ForkPoint()
   /** The CLI's pid (the memory view walks its tree). */
@@ -545,6 +551,7 @@ async function startOnce(cfg: SessionConfig, ctx: AdapterContextLike): Promise<A
     if (tail && !msg.includes(tail)) msg += `\n${tail}`
     ctx.log("error", `claude failed to start: ${msg}`)
     closing = true
+    removePrivateMcpFile(cfg.agentId)
     input.close()
     abort.abort()
     try {

@@ -62,9 +62,17 @@ export function acpPermissionOptions(options: readonly PermissionOption[]): acp.
   ]
 }
 
-/** A prompt's content blocks as the text Baton's lead gets (files and resources by reference or inline). */
-export function promptText(blocks: readonly acp.ContentBlock[]): string {
+/** Saves an image block's bytes where Baton can attach them; returns the file's absolute path. */
+export type SaveImage = (data: string, mimeType: string, n: number) => string | undefined
+
+/**
+ * A prompt's content blocks as the text Baton's lead gets (files and resources by reference or
+ * inline). Images become `[image: /abs/path]` — saved by `saveImage` when they come as data — which
+ * the daemon attaches to the prompt like a pasted image. Audio has no way in (see `hasAudio`).
+ */
+export function promptText(blocks: readonly acp.ContentBlock[], saveImage?: SaveImage): string {
   const parts: string[] = []
+  let n = 0
   for (const b of blocks) {
     if (b.type === "text") parts.push(b.text)
     else if (b.type === "resource_link") parts.push(`@${uriPath(b.uri)}`)
@@ -72,10 +80,24 @@ export function promptText(blocks: readonly acp.ContentBlock[]): string {
       const r = b.resource as { uri: string; text?: string; mimeType?: string | null }
       if (typeof r.text === "string") parts.push(`\n${uriPath(r.uri)}:\n\`\`\`\n${r.text}\n\`\`\`\n`)
       else parts.push(`@${uriPath(r.uri)}`)
+    } else if (b.type === "image") {
+      const path = b.data ? saveImage?.(b.data, b.mimeType, ++n) : b.uri?.startsWith("file://") ? uriPath(b.uri) : undefined
+      if (path) parts.push(`[image: ${path}]`)
     }
-    // images and audio: the lead is reached through text (Baton's input line), so they are left out
   }
   return parts.join(" ").trim()
+}
+
+/** The prompt has audio (Baton can't pass it on: the client is told so instead of silence). */
+export function hasAudio(blocks: readonly acp.ContentBlock[]): boolean {
+  return blocks.some((b) => b.type === "audio")
+}
+
+const IMAGE_EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/jpg": "jpg", "image/gif": "gif", "image/webp": "webp" }
+
+/** File extension for an image's MIME type ("png" when unknown: the daemon checks the bytes anyway). */
+export function imageExt(mimeType: string): string {
+  return IMAGE_EXT[mimeType.toLowerCase()] ?? "png"
 }
 
 function uriPath(uri: string): string {

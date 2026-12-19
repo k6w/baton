@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { chmodSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { AgentEvent, SessionConfig } from "@batonsh/protocol"
 import { contractSuite, LIVE, startHarness, tempWorkspace } from "../../testkit/src/index.ts"
@@ -76,6 +77,25 @@ describe("claude adapter lifecycle (fake CLI)", () => {
     },
     20_000,
   )
+
+  test("a failed start removes the private file with the user's MCP servers", async () => {
+    const mine = () => readdirSync(tmpdir()).filter((n) => n.startsWith(`baton-claude-mcp-${process.pid}-`))
+    const before = new Set(mine())
+    const cfg = {
+      agentId: "mcp-fail",
+      name: "a",
+      cwd: tempWorkspace(),
+      mcpServers: [{ name: "fs", type: "stdio", command: "srv", env: { TOKEN: "tok" } }],
+      approval: "ask",
+      command: fakeClaude(),
+      env: { FAKE_DIALECT: "claude", FAKE_EXIT_ON_START: "3" },
+    }
+    await expect(claudeAdapter.start(cfg as unknown as SessionConfig, { emit: () => {}, log: () => {}, signal: new AbortController().signal })).rejects.toThrow(
+      "failed to start",
+    )
+    const left = mine().filter((n) => !before.has(n))
+    expect(left.filter((n) => existsSync(join(tmpdir(), n)))).toEqual([])
+  }, 20_000)
 
   test("CLI dying during initialize fails start() without ready/exit events", async () => {
     const events: AgentEvent[] = []

@@ -264,7 +264,7 @@ export function StatusBar(props: { width: number }) {
         const text = presenceText(run.viewers, ui.me, 2)
         return text ? { text: `◎ ${text}`, fg: t.info } : undefined
       })(),
-      model: lead?.model ? { text: lead.model, fg: t.statusText } : undefined,
+      model: lead?.model || run.leadModel ? { text: (lead?.model ?? run.leadModel)!, fg: t.statusText } : undefined,
       ctx: ctx !== undefined ? { text: `ctx ${ctx}%`, fg: ctxTone(ctx, t), bold: ctx >= 80 } : undefined,
       ctx_bar:
         ctx !== undefined

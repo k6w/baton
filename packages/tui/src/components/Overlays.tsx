@@ -889,6 +889,7 @@ export function HelpOverlay(props: { onClose: () => void }) {
       row("@name text", "talk to one agent directly (@all, @role:x)"),
       row("!name", "interrupt an agent (!all)"),
       row("/command", "/spawn /style /autonomy /merge … (tab completes)"),
+      row("/new", "end this chat and start an empty one (/history keeps the old)"),
     ]
     const conflicts = ui.keymap.conflicts()
     if (conflicts.length) {

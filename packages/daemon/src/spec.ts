@@ -152,6 +152,12 @@ export class SpecFlow {
 
   constructor(private rt: Runtime) {}
 
+  /** A new chat (/new): the earlier run's approved spec no longer binds anything. */
+  forget() {
+    this.approved = undefined
+    this.approvedTests = new Map()
+  }
+
   /** Paths workers may not change: the approved spec's tests and SPEC.md. */
   protectedPaths(): string[] {
     return this.approved?.paths ?? []

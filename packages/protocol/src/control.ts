@@ -199,6 +199,8 @@ export interface Snapshot {
   projectName: string
   branch?: string
   mode: string
+  /** The lead model chosen before the lead exists (applies when it starts). */
+  leadModel?: string
   autonomy?: "normal" | "ask" | "auto" | "yolo"
   /** The run budget set for this run (budget.set), when one was. */
   budgetUsd?: number

@@ -144,6 +144,8 @@ export class RunState {
   /** What the run is about (run.title): from the first task, the lead or the user. */
   title = ""
   titleBy?: "auto" | "lead" | "resume" | "user"
+  /** The model the lead will start with, chosen before it exists. */
+  leadModel: string | undefined
   /** Run-wide autonomy level (normal = per-agent settings). */
   autonomy: "normal" | "ask" | "auto" | "yolo" = "normal"
   /** The run budget set for this run (`/budget`, an approved raise); undefined: the config's. */
@@ -223,6 +225,7 @@ export class RunState {
     r.mode = s.mode
     if (s.budgetUsd) r.budgetUsd = s.budgetUsd
     if (s.title) r.title = s.title
+    r.leadModel = s.leadModel
     r.orchestratorId = s.orchestratorId
     for (const a of s.agents) r.agents.set(a.agentId, { ...a })
     for (const t of s.tasks) r.tasks.set(t.taskId, { ...t })
@@ -293,6 +296,12 @@ export class RunState {
   }
 
   private fold(e: BatonEvent): void {
+    // a new run in the same daemon (/new): start from an empty chat, keeping what belongs to the project
+    if (e.type === "run.started" && this.runId && this.runId !== e.runId) {
+      const { lastSeq, projectName, branch, autonomy, viewers, version, trimExited, budgetUsd } = this
+      this.reset()
+      Object.assign(this, { lastSeq, projectName, branch, autonomy, viewers, version: version + 1, trimExited, budgetUsd })
+    }
     if (!this.runId) this.runId = e.runId
     const aid = e.agentId
     const agent = aid ? this.agents.get(aid) : undefined
@@ -311,6 +320,9 @@ export class RunState {
       case "run.started":
         this.projectRoot = e.data.cwd
         this.mode = e.data.mode
+        break
+      case "orch.model":
+        this.leadModel = e.data.model
         break
       case "orch.mode":
         this.mode = e.data.mode
@@ -903,6 +915,7 @@ export class RunState {
       projectName: this.projectName,
       branch: this.branch,
       mode: this.mode,
+      leadModel: this.leadModel,
       autonomy: this.autonomy,
       ...(this.budgetUsd ? { budgetUsd: this.budgetUsd } : {}),
       ...(this.title ? { title: this.title } : {}),

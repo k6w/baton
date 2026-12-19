@@ -1,21 +1,39 @@
 import { createHash } from "node:crypto"
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
-import { basename, dirname, join, resolve } from "node:path"
+import { homedir } from "node:os"
+import { basename, dirname, join, posix, resolve, win32 } from "node:path"
+
+/** True when two paths name the same place (case-insensitive and slash-agnostic on Windows). */
+export function isSamePath(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
+  const p = platform === "win32" ? win32 : posix
+  const norm = (x: string) => (platform === "win32" ? p.resolve(x).toLowerCase() : p.resolve(x))
+  return norm(a) === norm(b)
+}
+
+function hasProjectMarker(dir: string): boolean {
+  return (
+    existsSync(join(dir, ".baton", "config.toml")) || existsSync(join(dir, ".baton", "state.db")) || existsSync(join(dir, ".git")) // a directory, or a file in worktrees and submodules
+  )
+}
 
 /**
- * Walk up from `start` to the nearest project: a folder with .baton/config.toml or a git repo (.git dir or file).
- * The nearest one wins, so a stray .baton/ in a parent folder (e.g. the home folder) never swallows a repo below it.
- * Falls back to `start`.
+ * The project folder for `start`: the NEAREST ancestor (or `start` itself) holding a `.git` (dir or file) or a
+ * `.baton/config.toml` / `.baton/state.db`. The home directory and the filesystem root are never picked by
+ * walking up (a stray ~/.baton or a dotfiles repo must not capture every project below it). With no marker
+ * anywhere, `start` itself is the project.
  */
-export function findProjectRoot(start: string = process.cwd()): string {
-  let dir = resolve(start)
+export function findProjectRoot(start: string = process.cwd(), opts: { home?: string } = {}): string {
+  const origin = resolve(start)
+  const home = opts.home ?? homedir()
+  let dir = origin
   while (true) {
-    if (existsSync(join(dir, ".baton", "config.toml")) || existsSync(join(dir, ".git"))) return dir
     const parent = dirname(dir)
-    if (parent === dir) break
+    if (parent === dir) break // filesystem root: never a project by walking up
+    const skip = dir !== origin && !!home && isSamePath(dir, home)
+    if (!skip && hasProjectMarker(dir)) return dir
     dir = parent
   }
-  return resolve(start)
+  return origin
 }
 
 export interface GitInfo {

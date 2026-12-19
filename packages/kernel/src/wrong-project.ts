@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 import { stateDir } from "./config.ts"
+import { isSamePath } from "./project.ts"
 
 export interface WrongProject {
   /** The folder Baton runs in. */
@@ -50,7 +51,7 @@ const norm = (p: string) => {
   const r = resolve(p)
   return process.platform === "win32" ? r.toLowerCase() : r
 }
-const samePath = (a: string, b: string) => norm(a) === norm(b)
+const samePath = (a: string, b: string) => isSamePath(a, b)
 
 /** `dir` is strictly below `root`. */
 function below(root: string, dir: string): boolean {

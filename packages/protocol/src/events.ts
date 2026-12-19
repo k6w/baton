@@ -498,6 +498,8 @@ export const EventSchemas = {
 
   // orchestrator / misc
   "orch.mode": z.object({ mode: z.string() }),
+  /** The model the lead will start with (chosen before it exists); empty once the lead has started. */
+  "orch.model": z.object({ model: z.string().optional() }),
   /** Run-wide autonomy level (applies to every agent, including ones already running). */
   "run.autonomy": z.object({ mode: z.enum(["normal", "ask", "auto", "yolo"]) }),
   /**

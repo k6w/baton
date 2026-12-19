@@ -1543,11 +1543,17 @@ export class Runtime {
       if (!this.leadStarting) break
       await this.leadStarting.catch(() => {})
     }
-    const starting = this.spawn({ ...params, isOrchestrator: true })
+    // a model chosen before the lead existed (/model orchestrator <model>) is used once, then forgotten
+    const pending = this.state.leadModel
+    if (pending) this.emit({ type: "orch.model", data: {} })
+    const starting = this.spawn({ ...params, model: params.model ?? pending, isOrchestrator: true })
     this.leadStarting = starting
     try {
       const info = await starting
       return this.agents.get(info.agentId) as AgentRuntime
+    } catch (e) {
+      if (pending) this.emit({ type: "orch.model", data: { model: pending } }) // the choice survives a failed start
+      throw e
     } finally {
       if (this.leadStarting === starting) this.leadStarting = undefined
     }

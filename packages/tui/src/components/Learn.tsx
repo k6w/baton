@@ -3,6 +3,8 @@
  * try out on the spot), and the Recipes gallery.
  */
 import { existsSync } from "node:fs"
+import { homedir } from "node:os"
+import { sep } from "node:path"
 import { loadConfig, projectPaths } from "@batonsh/kernel"
 import { STYLES } from "@batonsh/themes"
 import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
@@ -770,6 +772,14 @@ export function emptyPaneLines(ui: ReturnType<typeof useUi>, width: number, tipI
     out.push({ segs: [{ text: l, fg: t.text }] })
   for (const l of wrap("@name talks to one agent directly · /spawn codex 3 starts agents yourself · nothing touches your files until you merge", width))
     out.push({ segs: [{ text: l, fg: t.textMuted }] })
+  // the folder this chat works in, and the lead's model before it exists (/model orchestrator <model>)
+  const root = ui.run.projectRoot
+  if (root) {
+    const home = homedir()
+    const shown = root === home || root.startsWith(home + sep) ? `~${root.slice(home.length)}` : root
+    const lead = ui.run.orchestratorId ? undefined : (ui.run.leadModel ?? ui.config.orchestrator.model)
+    for (const l of wrap(`in ${shown}${lead ? ` · lead ${lead}` : ""}`, width)) out.push({ segs: [{ text: l, fg: t.textMuted }] })
+  }
   const tip = TIPS[tipIndex % TIPS.length]!
   const k = tip.key ? ui.keymap.keysFor(tip.key)[0] : undefined
   out.push({ segs: [{ text: "" }] })

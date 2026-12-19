@@ -2986,6 +2986,7 @@ export function webClient(mdToHtml, lib) {
   // ── composer ──
   const COMMANDS = [
     ["/spawn", "start agents — /spawn codex 2"],
+    ["/new", "end this chat and start an empty one"],
     ["/kill", "stop an agent"],
     ["/interrupt", "interrupt an agent (or all)"],
     ["/merge", "merge an agent's work"],

@@ -73,12 +73,13 @@ export const REMOTE_COMMANDS: Record<string, string> = {
   notes: "/notes [add <text>] — what the team learned about this project",
   team: "/team <name> [task] — start a saved team ([teams] in the config)",
   features: "/features [name on|off] — switch roles, skills, acceptance checks, team notes",
+  new: "/new [force] — end this chat, start an empty one (the old one stays in /history)",
   kill: "/kill <name|all>",
   interrupt: "/interrupt <name|all>",
   mode: "/mode <orchestrator|…>",
   autonomy: "/autonomy <normal|ask|auto|yolo> — how freely every agent acts (shift+tab)",
   yolo: "/yolo — toggle YOLO: no prompts, no sandbox, every agent",
-  model: "/model <agent> <model> — the agent's models are suggested",
+  model: "/model <agent|orchestrator> <model> — the agent's models are suggested (the lead can be set before its first prompt)",
   label: "/label <agent> <text>",
   rename: "/rename <agent> <new-name>",
   agents: "/agents — installed adapters + auth",
@@ -143,19 +144,22 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
   if (mdl) {
     const [, who = "", q = ""] = mdl
     const a = [...run.agents.values()].find((x) => x.name.toLowerCase() === who.toLowerCase())
-    const current = a?.model
+    // before the first prompt there is no lead yet: offer the configured lead's models, the pending pick as current
+    const lead = !a && /^(orchestrator|lead)$/i.test(who)
+    const adapter = lead ? config.orchestrator.agent : a?.adapter
+    const current = lead ? (run.leadModel ?? config.orchestrator.model) : a?.model
     return ranked(
-      modelsFor(client, a?.adapter).map((v) => ({ v })),
+      modelsFor(client, adapter).map((v) => ({ v })),
       q,
     )
       .filter((o) => o.v !== q)
       .slice(0, 12)
       .map(({ v: m, hits }) => {
-        const d = modelDetailFor(client, a?.adapter, m)
+        const d = modelDetailFor(client, adapter, m)
         const about = [d?.displayName && d.displayName !== m ? d.displayName : "", d?.efforts?.length ? `effort ${d.efforts.join("/")}` : ""]
           .filter(Boolean)
           .join(" · ")
-        return { replace: `/model ${who} ${m}`, label: m, detail: m === current ? "current" : about || (a?.adapter ?? ""), hits }
+        return { replace: `/model ${who} ${m}`, label: m, detail: m === current ? "current" : about || (adapter ?? ""), hits }
       })
   }
   // /command
@@ -190,6 +194,8 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
         options = FEATURES.map((f) => ({ v: f.key, d: `${config.features?.[f.key] ? "on" : "off"} · ${f.what}` }))
         break
       case "model":
+        options = [...(run.orchestratorId ? [] : [{ v: "orchestrator", d: `the lead, before its first prompt · ${config.orchestrator.agent}` }]), ...agents()]
+        break
       case "label":
       case "rename":
       case "zoom":
@@ -276,6 +282,9 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
           { v: "auto", d: "agents act; destructive commands ask" },
           { v: "yolo", d: "no prompts, no sandbox" },
         ]
+        break
+      case "new":
+        options = [{ v: "force", d: "leave even though agents have unmerged changes" }]
         break
       case "pr":
         options = [{ v: "confirm", d: "push a baton/… branch and open the pull request" }]

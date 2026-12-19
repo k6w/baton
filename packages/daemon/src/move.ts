@@ -13,7 +13,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
-import { ensureBatonGitignore, type FeedItem, ignoreWrongProject, projectPaths, wrongProjectText, wrongProjectWarning } from "@batonsh/kernel"
+import { ensureBatonGitignore, type FeedItem, ignoreWrongProject, isSamePath, projectPaths, wrongProjectText, wrongProjectWarning } from "@batonsh/kernel"
 import type { BusKind, ControlResult, TaskView, WrongProjectView } from "@batonsh/protocol"
 import { slimItem } from "./history.ts"
 import type { Runtime } from "./runtime.ts"
@@ -41,8 +41,6 @@ export interface MoveBundle {
 }
 
 export const moveBundlePath = (root: string) => resolve(projectPaths(root).run, "moved-in.json")
-
-const norm = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p))
 
 // ── the warning (banner) ──
 
@@ -118,7 +116,7 @@ export async function prepareMove(rt: Runtime, p: { to: string; workers?: "merge
     dir = statSync(to).isDirectory()
   } catch {}
   if (!dir) return fail(`${to} is not a folder`)
-  if (norm(to) === norm(rt.projectRoot)) return fail(`Baton already runs in ${to}`)
+  if (isSamePath(to, rt.projectRoot)) return fail(`Baton already runs in ${to}`)
   if (daemonRunningIn(to)) return fail(`Baton is already running in ${to} — stop it there first (baton stop)`)
   const workers = [...rt.agents.values()].filter((a) => !a.closing && !a.info.isOrchestrator)
   if (workers.length && !p.workers)

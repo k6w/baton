@@ -13,6 +13,7 @@ import { runCapture, shellCommand } from "@batonsh/protocol"
 import { forgetRawConfig } from "./extra-config.ts"
 import { fetchIssue, issueTask, openPr, planPr } from "./github.ts"
 import { moveSession, projectWarning } from "./move.ts"
+import { isStartingNewChat, startNewChat } from "./newchat.ts"
 import { formatPoll, startPoll } from "./poll.ts"
 import { listRecipes, renderRecipe } from "./recipes.ts"
 import { remoteInputRefusal } from "./remote-allow.ts"
@@ -82,6 +83,7 @@ export async function runUserShell(rt: Runtime, command: string, opts: { who?: s
 
 export const DAEMON_COMMANDS: Record<string, string> = {
   spawn: "/spawn <adapter|profile> [count] [label…] — start agents (e.g. /spawn codex 5 typo hunt)",
+  new: "/new [force] — end this chat and start an empty one (the old one stays in /history)",
   kill: "/kill <name|all> — stop agents",
   interrupt: "/interrupt <name|all> — interrupt current turns",
   mode: "/mode <orchestrator|solo|…> — switch orchestrator playbook",
@@ -132,6 +134,7 @@ export async function handleInput(
     plain?: boolean
   } = {},
 ): Promise<InputResult> {
+  if (isStartingNewChat(rt)) throw new Error("starting a new chat — try again in a moment")
   const text = raw.trim()
   const mode = opts.delivery === "steer" || opts.delivery === "queue" ? opts.delivery : undefined
   if (!text) return { routedTo: [] }
@@ -400,6 +403,10 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
       if (recipe) noteRecipe(rt, recipe.name)
       return { routedTo: names, command: "team", output: `team ${team.name}: ${names.join(", ")}${recipe ? ` · recipe ${recipe.name}` : ""}` }
     }
+    case "new": {
+      if (args[0] && args[0] !== "force") throw new Error(DAEMON_COMMANDS.new!)
+      return { routedTo: [], command: cmd, output: await startNewChat(rt, args[0] === "force") }
+    }
     case "kill": {
       const targets = args[0] === "all" ? [...rt.agents.values()].filter((a) => !a.info.isOrchestrator && !a.closing) : [byName(args[0])]
       await Promise.all(targets.map((t) => rt.kill(t.info.agentId)))
@@ -464,6 +471,12 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
       return { routedTo: [], command: cmd, output: `mode: ${args[0]}` }
     }
     case "model": {
+      // the lead doesn't exist until the first prompt: the choice is kept and the lead starts with it
+      if (args[0] && /^(orchestrator|lead)$/i.test(args[0]) && args[1] && !rt.orchestrator()) {
+        if (!rt.config.orchestrator.enabled) throw new Error("orchestrator is disabled (orchestrator.enabled = false)")
+        rt.emit({ type: "orch.model", data: { model: args[1] } })
+        return { routedTo: [], command: cmd, output: `the orchestrator will start with ${args[1]}` }
+      }
       const a = byName(args[0])
       if (!args[1]) throw new Error("usage: /model <name> <model>")
       if (!a.session?.setModel) throw new Error(`${a.info.name} can't switch models at runtime`)

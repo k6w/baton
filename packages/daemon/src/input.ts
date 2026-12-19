@@ -496,7 +496,8 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
       return { routedTo: [a.info.name], command: cmd }
     }
     case "agents": {
-      const detected = await rt.registry.detectAll()
+      // asked for explicitly: probe again (a probe that times out keeps the last good answer)
+      const detected = await rt.registry.detectAll(true)
       const lines = detected
         .sort((a, b) => Number(b.installed) - Number(a.installed))
         .map(

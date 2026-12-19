@@ -12,7 +12,7 @@ import {
   cleanTitle,
   configDir,
   EventStore,
-  gitInfo,
+  gitBranch,
   HOUSE_STYLE,
   loadRoles,
   loadSkills,
@@ -323,6 +323,8 @@ export interface RuntimeOptions {
   projectRoot: string
   config: BatonConfig
   storePath?: string
+  /** Where agent detection results persist between daemon starts (the daemon passes it; tests don't). */
+  detectCachePath?: string
   /** Continue an existing run instead of creating a new one. */
   continueRunId?: string
   /** Base URL of the MCP server (set by the daemon once it's listening). */
@@ -381,7 +383,9 @@ export type SpawnArgs = SpawnParams & {
 export class Runtime {
   readonly store: EventStore
   readonly state = new RunState()
-  readonly registry = new AdapterRegistry()
+  readonly registry: AdapterRegistry
+  /** The background detect after startup. */
+  private warmTimer?: ReturnType<typeof setTimeout>
   readonly agents = new Map<string, AgentRuntime>()
   readonly policy: PolicyEngine
   runId: string
@@ -432,6 +436,7 @@ export class Runtime {
   readonly planDoc: SharedPlan
 
   constructor(opts: RuntimeOptions) {
+    this.registry = new AdapterRegistry(opts.detectCachePath ? { cachePath: opts.detectCachePath } : {})
     this.freemem = opts.freemem ?? availableMemory
     this.totalmem = opts.totalmem ?? osTotalmem
     // one cached process listing for the memory view and the leftover sweep (an OS call each)
@@ -488,10 +493,10 @@ export class Runtime {
     this.checkpoints = new Checkpoints(this)
     this.spec = new SpecFlow(this)
     this.planDoc = new SharedPlan(this)
-    const git = gitInfo(opts.projectRoot)
     this.state.projectRoot = opts.projectRoot
     this.state.projectName = opts.config.project.name ?? projectName(opts.projectRoot)
-    this.state.branch = git.branch
+    // read from .git/HEAD: five git processes here held up every daemon start
+    this.state.branch = gitBranch(opts.projectRoot)
     this.store.subscribe((e) => this.state.apply(e))
     this.learning = new Learning(this)
     this.store.subscribe((e) => this.learning.observe(e))
@@ -528,8 +533,10 @@ export class Runtime {
 
   async init(): Promise<void> {
     await this.registry.loadBuiltins()
-    // warm the detect cache in the background (welcome screen, /agents, spawn defaults)
-    void this.registry.detectAll().catch(() => {})
+    // warm the detect cache in the background (welcome screen, /agents, spawn defaults) — after
+    // startup: cached adapters cost nothing, the others spawn their CLIs
+    this.warmTimer = setTimeout(() => void this.registry.detectAll().catch(() => {}), 1500)
+    this.warmTimer.unref?.()
     for (const err of this.registry.loadErrors) this.emit({ type: "log", data: { level: "warn", message: `adapter load: ${err}` } })
   }
 
@@ -2196,7 +2203,11 @@ export class Runtime {
   }
 
   /** One house-rule command in the agent's workspace, shown as a tool call (through the policy, like the acceptance check). */
-  private async runRuleCommand(rt: AgentRuntime, cmd: string, what: string): Promise<{ ok: boolean; skipped?: boolean; code: number | null; output: string }> {
+  private async runRuleCommand(
+    rt: AgentRuntime,
+    cmd: string,
+    what: string,
+  ): Promise<{ ok: boolean; skipped?: boolean; aborted?: boolean; code: number | null; output: string }> {
     const id = rt.info.agentId
     let d = this.policy.decide({ agentId: id, agentName: rt.info.name, adapter: rt.info.adapter, title: `Bash(${cmd})`, kind: "execute", detail: cmd })
     if (d === "ask") d = (await this.askUser(id, `run ${rt.info.name}'s house-rule ${what}?`, cmd)) ? "allow" : "deny"
@@ -2205,6 +2216,8 @@ export class Runtime {
     const title = `House rules: ${cmd}`
     this.emit({ type: "tool.call", data: { toolCallId, kind: "execute", name: "house-rules", title, status: "in_progress" } }, id)
     const r = await this.runCheck(rt, cmd, toolCallId, title, "house-rule check")
+    // stopped meanwhile (killed, shutdown): that says nothing about the work, and nobody is left to tell
+    if (rt.closing || r.aborted) return { ok: false, aborted: true, code: r.code, output: "" }
     const output = r.output.trim().split("\n").slice(-40).join("\n")
     const ok = r.code === 0
     this.emit(
@@ -2236,7 +2249,7 @@ export class Runtime {
     const cmds = [...(rules.format ? [{ cmd: rules.format, what: "formatter" }] : []), ...rules.checks.map((cmd) => ({ cmd, what: "check" }))]
     for (const { cmd, what } of cmds) {
       const r = await this.runRuleCommand(rt, cmd, what)
-      if (rt.closing) return false
+      if (rt.closing || r.aborted) return false
       if (r.skipped) skipped.push(cmd)
       else if (r.ok) ran.push(what === "formatter" ? "format" : `\`${cmd}\``)
       else problems.push(`${what} \`${cmd}\` exited ${r.code ?? "(timed out)"}:\n${r.output}`)
@@ -2851,6 +2864,7 @@ export class Runtime {
     if (this.closed) return
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
     if (this.watchdogTimer) clearInterval(this.watchdogTimer)
+    clearTimeout(this.warmTimer)
     this.shuttingDown = true
     this.resources.close()
     // what was still running is what resuming this run brings back (agents killed earlier stay gone)

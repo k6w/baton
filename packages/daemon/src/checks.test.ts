@@ -178,3 +178,31 @@ describe("acceptance check on an overloaded machine", () => {
     expect(rt.agents.get(w.agentId)?.acceptanceTries ?? 0).toBe(0)
   })
 })
+
+describe("house-rule checks", () => {
+  test("an agent killed while its house-rule check runs gets no failure reported for it", async () => {
+    const root = tmp()
+    const config = BatonConfig.parse({
+      bus: { heartbeat_s: 0 },
+      workspace: { isolation: "shared" },
+      policy: { preset: "yolo" },
+      rules: { checks: ["sleep 30"] },
+    })
+    const rt = new Runtime({ projectRoot: root, config })
+    rt.registry.register(fakeAdapter())
+    runtimes.push(rt)
+    const lead = await rt.spawn({ adapter: "fake", isOrchestrator: true })
+    const w = await rt.spawn({ adapter: "fake", name: "w", parentId: lead.agentId })
+    await rt.promptAgent(w.agentId, "work", { from: lead.agentId })
+    const ruleCalls = () => rt.store.query({ runId: rt.runId, agentId: w.agentId, types: ["tool.call", "tool.update"] })
+    await until(() => ruleCalls().some((e) => e.type === "tool.call" && (e.data as { name?: string }).name === "house-rules"))
+    await until(() => rt.checks.size.running === 1)
+    await rt.kill(w.agentId)
+    await until(() => rt.checks.size.running === 0)
+    await Bun.sleep(50)
+    const failed = ruleCalls().filter((e) => e.type === "tool.update" && (e.data as { status?: string }).status === "failed")
+    expect(failed).toEqual([])
+    const told = rt.store.query({ runId: rt.runId, types: ["message.sent"] }).filter((e) => JSON.stringify(e.data).includes("House rules failed"))
+    expect(told).toEqual([])
+  })
+})

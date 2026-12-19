@@ -17,6 +17,7 @@ import { startScheduler } from "./input.ts"
 import { type McpHttpServer, startMcpServer } from "./mcp.ts"
 import { resumeMoved, setMoveHandler, takeMoveBundle } from "./move.ts"
 import { loadPlugins } from "./plugins.ts"
+import { defaultDetectCache } from "./registry.ts"
 import { ensureRemote, stopRemote } from "./remote.ts"
 import { attachRemoteNotify } from "./remote-notify.ts"
 import { Runtime } from "./runtime.ts"
@@ -173,7 +174,14 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   }
   const storePath = opts.ephemeral ? ":memory:" : paths.state
   const continueRunId = opts.ephemeral ? undefined : findUnfinishedRun(storePath)
-  const runtime = new Runtime({ projectRoot: opts.projectRoot, config, storePath, continueRunId })
+  const runtime = new Runtime({
+    projectRoot: opts.projectRoot,
+    config,
+    storePath,
+    continueRunId,
+    // agent detection survives daemon restarts (keyed by each CLI binary)
+    ...(opts.ephemeral ? {} : { detectCachePath: defaultDetectCache() }),
+  })
   for (const err of loaded.errors) runtime.emit({ type: "log", data: { level: "warn", message: err } })
   await runtime.init()
   // when continuing a run, restart the agents that were running

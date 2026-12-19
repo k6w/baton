@@ -286,7 +286,11 @@ async function cmdStart(args: Args) {
   if (!isInitialized(root)) {
     await initProject({ root, yes: !!args.flags.yes })
   }
+  // the TUI module takes as long to load as a daemon takes to start: load it meanwhile (startTui's
+  // import then finds it loaded)
+  void import("@batonsh/tui").catch(() => {})
   const upgraded = await upgradeDaemon(root, !!args.flags.yes)
+  // (before connect: compacting needs the log to itself, and connect may start a daemon on it)
   await compactLog(root)
   const client = await connect({ cwd: root, daemonCommand: sessionDaemonCommand, clientName: "tui", user: defaultUser() })
   await applyAutonomyFlag(client, args.flags)

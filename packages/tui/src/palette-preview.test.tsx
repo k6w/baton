@@ -3,7 +3,7 @@
  * daemon running mock agents in git worktrees (and nothing changed by reading), plus the palette
  * drawn with its preview pane at 120×40 and without it at 80×24.
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -18,6 +18,9 @@ import { extraPaletteItems, previewFor } from "./palette-items.ts"
 import { agentDoc, autonomyDoc, forkDoc, hunkDoc, mergeDoc, type PreviewDoc } from "./palette-preview.ts"
 import { createUiState, type UiState } from "./state.ts"
 import { teamRun } from "./team-fixture.ts"
+
+// the daemon hook starts a daemon and two worktrees (several git calls each): 5 s is too tight on a busy machine
+setDefaultTimeout(30_000)
 
 const text = (d: PreviewDoc) => [d.title, ...d.rows.map((r) => ("segs" in r ? r.segs.map((s) => s.text).join("") : r.text))].join("\n")
 const sh = (cwd: string, ...args: string[]) =>

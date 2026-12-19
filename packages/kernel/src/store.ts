@@ -2,6 +2,10 @@
  * Append-only event store (SQLite, WAL). The single source of truth: every projection
  * (agent state, bus, tasks, costs, UI feeds) is a fold over these events, so runs can be
  * resumed after a crash and replayed deterministically.
+ *
+ * Appends are written in batches (one transaction per WRITE_BATCH_MS, see `flush`): a clean exit,
+ * `close()` or a crash that still runs `process.on("exit")` writes them all, but a process killed
+ * outright (SIGKILL, power loss) can lose up to one batch interval of events.
  */
 import { Database } from "bun:sqlite"
 import { mkdirSync, renameSync, rmSync } from "node:fs"
@@ -102,6 +106,7 @@ export class EventStore {
    */
   private unwritten: Row[] = []
   private writeTimer?: ReturnType<typeof setTimeout>
+  private closed = false
 
   constructor(private readonly path: string = ":memory:") {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true })
@@ -126,7 +131,7 @@ export class EventStore {
       clearTimeout(this.writeTimer)
       this.writeTimer = undefined
     }
-    if (!this.unwritten.length) return
+    if (!this.unwritten.length || this.closed) return
     const rows = this.unwritten
     this.unwritten = []
     unflushed.delete(this)
@@ -197,7 +202,8 @@ export class EventStore {
     const ts = Date.now()
     const raw = this.keepRaw && ev.raw !== undefined ? JSON.stringify(ev.raw) : null
     let seq = this.stored
-    if (!opts.live) {
+    // closed: nothing is stored any more (a late event from a shutting-down producer is dropped)
+    if (!opts.live && !this.closed) {
       const json = stored(ev.type, data) // may throw: before the seq is taken
       seq = ++this.stored
       this.unwritten.push([seq, id, ts, runId, opts.agentId ?? null, opts.taskId ?? null, ev.type, json, raw])
@@ -479,7 +485,10 @@ export class EventStore {
   }
 
   close(): void {
+    if (this.closed) return
     this.flush()
+    this.closed = true
+    unflushed.delete(this)
     this.listeners.clear()
     this.db.close()
   }

@@ -271,11 +271,11 @@ describe("leftovers after an agent stops", () => {
     await until(() => leftoverItems(s.rt).length === 1)
     // no worktree: nothing to match command lines against
     expect(asked.every((a) => a.paths === false)).toBe(true)
-    // waits double: 250, then 500 ms… (not a look every 250 ms until the CLI is gone); sleeps never
-    // end early, so these lower bounds hold however loaded the machine is
+    // waits double: 250, then 500 ms… (not a look every 250 ms until the CLI is gone). Lower bounds
+    // only (load only makes gaps longer), with slack: Bun's timers can fire a few ms early
     const gaps = asked.slice(1, 3).map((a, i) => a.at - asked[i]!.at)
-    expect(gaps[0]!).toBeGreaterThanOrEqual(240)
-    expect(gaps[1]!).toBeGreaterThanOrEqual(490)
+    expect(gaps[0]!).toBeGreaterThanOrEqual(230)
+    expect(gaps[1]!).toBeGreaterThanOrEqual(470)
 
     const t = setup(
       {},

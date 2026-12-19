@@ -5,7 +5,7 @@
  * when the user has no git identity configured.
  */
 import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync, utimesSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { IS_WINDOWS, killProcessTree } from "@batonsh/protocol"
 
@@ -166,8 +166,7 @@ export async function snapshotTree(cwd: string, exclude: string[] = [], opts: { 
     if (head && !(opts.seed !== false && (await seedIndex(cwd, head, env.GIT_INDEX_FILE)))) await git(cwd, ["read-tree", head], { env })
     // symlinked dependency dirs are files to git (".gitignore: node_modules/" won't match) — exclude them
     // explicitly, but only where they aren't ignored already (git rejects pathspecs for ignored paths)
-    const needed: string[] = []
-    for (const e of exclude) if ((await git(cwd, ["check-ignore", "-q", e], { allowFail: true })).code !== 0) needed.push(e)
+    const needed = await notIgnored(cwd, exclude)
     const nested = (await untrackedRepos(cwd, env)).map((p) => `:(exclude,literal)${p}`)
     // reads (hashes) every changed file: a big tree may legitimately take longer than one git call usually does
     await git(cwd, ["add", "-A", "--", ".", ...needed.map((e) => `:(exclude)${e}`), ...nested, ...CACHE_PATHSPECS], { env, timeoutMs: 600_000 })
@@ -192,25 +191,100 @@ export async function snapshotTree(cwd: string, exclude: string[] = [], opts: { 
 const seedBroken = new Set<string>()
 const SEED_RESET_TIMEOUT_MS = 15_000
 
+/**
+ * What seedIndex probes per repository (by cwd), kept between snapshots: each probe is a git call,
+ * and a busy worktree is snapshotted every few seconds. Invalidation:
+ * - the index path: never changes for a repository;
+ * - the config verdict (autocrlf, splitIndex): when the repository's, the worktree's or the user's
+ *   config file changes (mtime / size), and at least every PROBE_TTL_MS (system config, includes);
+ * - the assume-unchanged / skip-worktree check: when the index file changes (mtime / ctime / size).
+ */
+interface SeedProbe {
+  index: string
+  configFiles: string[]
+  configStamp: string
+  configOk: boolean
+  configAt: number
+  indexStamp?: string
+  tagsOk?: boolean
+}
+const seedProbes = new Map<string, SeedProbe>()
+export const PROBE_TTL_MS = 60_000
+
+function stamp(files: string[]): string {
+  return files
+    .map((f) => {
+      try {
+        const st = statSync(f)
+        return `${st.mtimeMs}:${st.ctimeMs}:${st.size}`
+      } catch {
+        return "-"
+      }
+    })
+    .join("|")
+}
+
+/** Probe cache entries (tests). */
+export function forgetSeedProbes(): void {
+  seedProbes.clear()
+}
+
+async function configAllowsSeed(cwd: string): Promise<boolean> {
+  const origins = await git(cwd, ["config", "--show-origin", "-z", "--get-all", "core.autocrlf"], { allowFail: true })
+  // "origin\0value\0" per setting, last one wins; ours (`-c core.autocrlf=false`) is the "command line:" one
+  const parts = origins.stdout.split("\0")
+  let autocrlf: string | undefined
+  for (let i = 0; i + 1 < parts.length; i += 2) if (!parts[i]?.startsWith("command line:")) autocrlf = parts[i + 1]?.trim().toLowerCase()
+  if (autocrlf !== undefined && !["false", "no", "off", "0"].includes(autocrlf)) return false
+  return (await git(cwd, ["config", "--type=bool", "core.splitIndex"], { allowFail: true })).stdout.trim() !== "true"
+}
+
+async function seedProbe(cwd: string): Promise<SeedProbe | undefined> {
+  let p = seedProbes.get(cwd)
+  if (!p) {
+    const [index, common, gitDir] = (await git(cwd, ["rev-parse", "--path-format=absolute", "--git-path", "index", "--git-common-dir", "--git-dir"])).stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+    if (!index || !common || !gitDir) return undefined
+    const xdg = process.env.XDG_CONFIG_HOME || join(homedir(), ".config")
+    const configFiles = [
+      join(common, "config"),
+      join(gitDir, "config.worktree"),
+      process.env.GIT_CONFIG_GLOBAL || join(homedir(), ".gitconfig"),
+      join(xdg, "git", "config"),
+    ]
+    p = { index, configFiles, configStamp: "", configOk: false, configAt: Number.NEGATIVE_INFINITY }
+    seedProbes.set(cwd, p)
+  }
+  const now = Date.now()
+  const cs = stamp(p.configFiles)
+  if (cs !== p.configStamp || now - p.configAt > PROBE_TTL_MS) {
+    p.configOk = await configAllowsSeed(cwd)
+    p.configStamp = cs
+    p.configAt = now
+  }
+  return p
+}
+
 export async function seedIndex(cwd: string, head: string, to: string): Promise<boolean> {
   if (seedBroken.has(cwd)) return false
   try {
-    const origins = await git(cwd, ["config", "--show-origin", "-z", "--get-all", "core.autocrlf"], { allowFail: true })
-    // "origin\0value\0" per setting, last one wins; ours (`-c core.autocrlf=false`) is the "command line:" one
-    const parts = origins.stdout.split("\0")
-    let autocrlf: string | undefined
-    for (let i = 0; i + 1 < parts.length; i += 2) if (!parts[i]?.startsWith("command line:")) autocrlf = parts[i + 1]?.trim().toLowerCase()
-    if (autocrlf !== undefined && !["false", "no", "off", "0"].includes(autocrlf)) return false
-    if ((await git(cwd, ["config", "--type=bool", "core.splitIndex"], { allowFail: true })).stdout.trim() === "true") return false
-    const index = (await git(cwd, ["rev-parse", "--path-format=absolute", "--git-path", "index"])).stdout.trim()
-    if (!index || !existsSync(index)) return false
+    const p = await seedProbe(cwd)
+    if (!p?.configOk) return false
+    const index = p.index
+    if (!existsSync(index)) return false
     const st = statSync(index)
     copyFileSync(index, to)
     utimesSync(to, st.atime, st.mtime)
     const env = { GIT_INDEX_FILE: to }
-    // `ls-files -v` tags: lowercase = assume-unchanged, S = skip-worktree
-    const tags = (await git(cwd, ["ls-files", "-v", "-z"], { env })).stdout.split("\0")
-    if (tags.some((t) => /^(?:[a-z]|S) /.test(t))) return fail(to)
+    const is = stamp([index])
+    if (p.indexStamp !== is || p.tagsOk === undefined) {
+      // `ls-files -v` tags: lowercase = assume-unchanged, S = skip-worktree
+      const tags = (await git(cwd, ["ls-files", "-v", "-z"], { env })).stdout.split("\0")
+      p.tagsOk = !tags.some((t) => /^(?:[a-z]|S) /.test(t))
+      p.indexStamp = is
+    }
+    if (!p.tagsOk) return fail(to)
     // every path back to head's version (index-only entries go), keeping the stat data of entries that
     // already match. The pathspec form only rewrites the index: HEAD and ORIG_HEAD stay untouched.
     // (`read-tree -m` would refuse any entry that isn't up to date with the working tree.)
@@ -224,6 +298,19 @@ export async function seedIndex(cwd: string, head: string, to: string): Promise<
   } catch {
     return fail(to)
   }
+}
+
+/**
+ * Which of `paths` git does not ignore (one call for all of them). A path git can't check (an
+ * error) counts as not ignored, as a failed `check-ignore -q` did.
+ */
+async function notIgnored(cwd: string, paths: string[]): Promise<string[]> {
+  if (!paths.length) return []
+  const r = await git(cwd, ["check-ignore", "-z", "--stdin"], { input: `${paths.join("\0")}\0`, allowFail: true })
+  // exit 0: some ignored (listed), 1: none ignored, anything else: an error
+  if (r.code !== 0 && r.code !== 1) return [...paths]
+  const ignored = new Set(r.stdout.split("\0").filter(Boolean))
+  return paths.filter((p) => !ignored.has(p))
 }
 
 function fail(index: string): false {
@@ -275,14 +362,28 @@ export interface FileStat {
 const NO_INDEX = { GIT_INDEX_FILE: join(tmpdir(), `baton-no-index-${process.pid}-never-written`) }
 
 export async function diffStat(cwd: string, from: string, to: string): Promise<FileStat[]> {
-  const r = await git(cwd, ["diff-tree", "-r", "-z", "--numstat", "--no-renames", "--relative", from, to], { env: NO_INDEX })
-  const out: FileStat[] = []
-  for (const rec of r.stdout.split("\0")) {
+  return (await diffStatBlobs(cwd, from, to)).files
+}
+
+/** diffStat, plus each changed path's object id in `to` (all zeros: deleted) — the same single git call. */
+export async function diffStatBlobs(cwd: string, from: string, to: string): Promise<{ files: FileStat[]; blobs: Map<string, string> }> {
+  const r = await git(cwd, ["diff-tree", "-r", "-z", "--raw", "--numstat", "--no-renames", "--relative", from, to], { env: NO_INDEX })
+  const files: FileStat[] = []
+  const blobs = new Map<string, string>()
+  const recs = r.stdout.split("\0")
+  for (let i = 0; i < recs.length; i++) {
+    const rec = recs[i] as string
+    // raw: ":<old mode> <new mode> <old id> <new id> <status>" then the path as its own record
+    if (rec.startsWith(":")) {
+      const path = recs[++i]
+      if (path !== undefined) blobs.set(path, rec.split(" ")[3] ?? "")
+      continue
+    }
     const m = /^(\S+)\t(\S+)\t([\s\S]+)$/.exec(rec)
     if (!m) continue
-    out.push({ path: m[3] as string, added: m[1] === "-" ? 1 : Number(m[1]), removed: m[2] === "-" ? 1 : Number(m[2]) })
+    files.push({ path: m[3] as string, added: m[1] === "-" ? 1 : Number(m[1]), removed: m[2] === "-" ? 1 : Number(m[2]) })
   }
-  return out
+  return { files, blobs }
 }
 
 /** Paths that exist in `to` but not in `from` (relative to `cwd`, like diffStat). */

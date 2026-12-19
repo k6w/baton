@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -10,6 +10,9 @@ import { testRender } from "@opentui/solid"
 import { App } from "./App.tsx"
 import { UiContext } from "./context.ts"
 import { createUiState } from "./state.ts"
+
+// whole-app tests against a live daemon: 5 s is too tight on a busy machine
+setDefaultTimeout(30_000)
 
 let daemon: Daemon
 let client: BatonClient
@@ -680,6 +683,8 @@ describe("TUI", () => {
       { type: "message.completed", data: { messageId: "ansi", role: "assistant", text: "progress 50%\rprogress 100% \x1b[31mred\x1b[0m done" } },
       w.agentId,
     )
+    // the daemon sends events on its next tick: wait until this client has it
+    await until(() => live.state.feed(w.agentId).index.has("ansi"))
     const m2 = await mount(140, 44)
     m2.ui.setZoomed(w.agentId)
     const f2 = await m2.frame()

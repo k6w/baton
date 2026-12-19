@@ -63,6 +63,11 @@ function vendorOf(adapter: string): string {
 }
 
 /** Identity of the reviewed content: the snapshot's git tree hash (exact bytes, not just +/- counts). */
+/** While an agent works, its workspace is refreshed this long after its last change (trailing)… */
+const REFRESH_BUSY_MS = 3000
+/** …but at least this often. */
+const REFRESH_MAX_WAIT_MS = 10_000
+
 function signature(ws: Workspace | undefined): string {
   return ws?.tree ?? `files:${(ws?.files ?? []).map((f) => `${f.path}:${f.added}:${f.removed}`).join("|")}`
 }
@@ -114,7 +119,8 @@ export class Collaboration {
       case "tool.update": {
         const touched = (e.data.content ?? []).filter((c) => c.type === "diff").map((c) => (c.type === "diff" ? c.path : ""))
         if (touched.length) this.checkLeases(agent, touched)
-        if (touched.length || e.data.status === "completed") this.scheduleRefresh(id)
+        // while the agent works: trailing, and only when its worktree actually changed (see scheduleRefresh)
+        if (touched.length || e.data.status === "completed") this.scheduleRefresh(id, REFRESH_BUSY_MS, true)
         break
       }
       case "turn.started":
@@ -153,24 +159,44 @@ export class Collaboration {
     this.taskOwners.delete(agent.info.agentId)
   }
 
-  private scheduleRefresh(agentId: string, delay = 1200) {
+  /** When the first refresh still waiting was asked for, per agent (a busy agent still gets one every REFRESH_MAX_WAIT_MS). */
+  private refreshAsked = new Map<string, number>()
+  /** A refresh still waiting is a full one (not `ifChanged`). */
+  private refreshFull = new Set<string>()
+
+  /**
+   * Refresh the agent's workspace after `delay`; a later call restarts the wait (trailing), but a
+   * busy agent is never left unrefreshed longer than REFRESH_MAX_WAIT_MS. `ifChanged`: the git
+   * snapshot is skipped when nothing in the worktree changed since the last one (the tool calls
+   * that only read). A full refresh asked for meanwhile (turn end, resume) wins.
+   */
+  private scheduleRefresh(agentId: string, delay = 1200, ifChanged = false) {
     const ws = this.workspaces.byAgent.get(agentId)
     if (ws?.mode !== "worktree") return
     const prev = this.refreshTimers.get(agentId)
     if (prev) clearTimeout(prev)
-    const t = setTimeout(() => {
-      this.refreshTimers.delete(agentId)
-      void this.refresh(agentId)
-    }, delay)
+    const now = Date.now()
+    const asked = this.refreshAsked.get(agentId) ?? now
+    this.refreshAsked.set(agentId, asked)
+    if (!ifChanged) this.refreshFull.add(agentId)
+    const t = setTimeout(
+      () => {
+        this.refreshTimers.delete(agentId)
+        this.refreshAsked.delete(agentId)
+        const full = this.refreshFull.delete(agentId)
+        void this.refresh(agentId, undefined, { ifChanged: !full })
+      },
+      Math.max(0, Math.min(delay, asked + REFRESH_MAX_WAIT_MS - now)),
+    )
     t.unref?.()
     this.refreshTimers.set(agentId, t)
   }
 
   /** `before`: the workspace's signature from before a change made outside this refresh (e.g. a hunk revert that refreshed it already). */
-  async refresh(agentId: string, before = signature(this.workspaces.byAgent.get(agentId))): Promise<Workspace | undefined> {
+  async refresh(agentId: string, before = signature(this.workspaces.byAgent.get(agentId)), opts: { ifChanged?: boolean } = {}): Promise<Workspace | undefined> {
     let ws: Workspace | undefined
     try {
-      ws = await this.workspaces.refresh(agentId)
+      ws = await this.workspaces.refresh(agentId, opts)
     } catch (e) {
       this.rt.emit({ type: "log", data: { level: "debug", message: `workspace refresh: ${e instanceof Error ? e.message : e}` } }, agentId)
       return undefined

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -9,6 +9,9 @@ import { testRender } from "@opentui/solid"
 import { App } from "./App.tsx"
 import { UiContext } from "./context.ts"
 import { createUiState } from "./state.ts"
+
+// each test creates worktrees and merges them (several git calls each): 5 s is too tight on a busy machine
+setDefaultTimeout(30_000)
 
 let d: Daemon
 let client: BatonClient
@@ -126,6 +129,8 @@ test("worktree badge, changes overlay, diff viewer, merge from the UI, task plan
   // task plan overlay
   d.runtime.emit({ type: "task.created", data: { taskId: "fix", title: "Fix greeting typo", deps: [] } })
   d.runtime.emit({ type: "task.state", data: { taskId: "fix", state: "completed", owner: w.agentId } })
+  // the daemon sends events on its next tick: wait until this client has them
+  await until(() => live.state.tasks.get("fix")?.state === "completed")
   t.mockInput.pressKey("g", { ctrl: true })
   f = await frame()
   expect(f).toContain("Task plan")

@@ -16,6 +16,7 @@ const dir = mkdtempSync(join(tmpdir(), "baton-send-"))
 let rt: Runtime
 let server: ControlServer
 let writes = 0
+let bytes = 0
 
 beforeAll(() => {
   process.env.BATON_CONFIG_DIR = mkdtempSync(join(tmpdir(), "baton-cfg-"))
@@ -25,10 +26,13 @@ beforeAll(() => {
     join(dir, "s.sock"),
     { onShutdown: () => {} },
     {
+      // the tick never fires here: queued events go out when a request is answered (deterministic)
+      eventTickMs: 3_600_000,
       wrapSocket: (s) => ({
         ...s,
         write: (b) => {
           writes++
+          bytes += b.byteLength
           return s.write(b)
         },
         end: () => s.end(),
@@ -57,9 +61,14 @@ test("a burst of tokens reaches every client as a few writes, with the same text
   )
   await Bun.sleep(50)
   writes = 0
+  bytes = 0
   const words = Array.from({ length: 500 }, (_, i) => `w${i} `)
   for (const w of words) rt.emit({ type: "message.delta", data: { messageId: "m", role: "assistant", text: w } }, "a")
   rt.emit({ type: "log", data: { level: "info", message: "end" } })
+  // queued, not written one by one
+  expect(writes).toBe(0)
+  // a request's response takes everything queued before it along
+  await Promise.all(clients.map((c) => c.call("events.query", { limit: 1 })))
   await Promise.all(done)
   for (const s of seen) {
     const deltas = s.filter((e) => e.type === "message.delta") as BatonEvent<"message.delta">[]
@@ -69,8 +78,9 @@ test("a burst of tokens reaches every client as a few writes, with the same text
     const seqs = s.map((e) => e.seq)
     expect(seqs).toEqual([...seqs].sort((a, b) => a - b))
   }
-  // 501 events × 2 clients: before batching, at least 1002 writes
-  expect(writes).toBeLessThanOrEqual(4)
+  // what went out: 2 merged deltas + the log + a small response per client, not 501 notifications
+  // (each delta alone is ~200 bytes: 501 of them would be ~100 KB per client)
+  expect(bytes).toBeLessThan(2 * 10_000)
   for (const c of clients) c.close()
 })
 

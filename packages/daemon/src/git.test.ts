@@ -132,6 +132,52 @@ describe("git call timeouts", () => {
   })
 })
 
+describe("seedIndex probes (cached per repository)", () => {
+  test("a config change between snapshots is noticed: autocrlf or splitIndex turned on stops seeding", async () => {
+    const d = mkdtempSync(join(tmpdir(), "baton-seedcfg-"))
+    try {
+      await git(d, ["init", "-q", "-b", "main"])
+      await git(d, ["config", "core.autocrlf", "false"])
+      writeFileSync(join(d, "a.txt"), "one\ntwo\n")
+      await git(d, ["add", "-A"])
+      await git(d, ["commit", "-q", "-m", "init"])
+      expect(await seeds(d)).toBe(true)
+      expect(await seeds(d)).toBe(true)
+      await git(d, ["config", "core.autocrlf", "true"])
+      expect(await seeds(d)).toBe(false)
+      await same(d)
+      await git(d, ["config", "core.autocrlf", "false"])
+      expect(await seeds(d)).toBe(true)
+      await git(d, ["config", "core.splitIndex", "true"])
+      expect(await seeds(d)).toBe(false)
+      await same(d)
+    } finally {
+      rmSync(d, { recursive: true, force: true })
+    }
+  })
+})
+
+test("excludes are checked against .gitignore in one call: ignored ones skipped, the rest left out of the snapshot", async () => {
+  const d = mkdtempSync(join(tmpdir(), "baton-excl-"))
+  try {
+    await git(d, ["init", "-q", "-b", "main"])
+    writeFileSync(join(d, ".gitignore"), "ignored/\n")
+    writeFileSync(join(d, "a.txt"), "a\n")
+    await git(d, ["add", "-A"])
+    await git(d, ["commit", "-q", "-m", "init"])
+    mkdirSync(join(d, "ignored"))
+    writeFileSync(join(d, "ignored", "x"), "x\n")
+    writeFileSync(join(d, ".env"), "SECRET=1\n")
+    mkdirSync(join(d, "deps"))
+    writeFileSync(join(d, "deps", "y"), "y\n")
+    const tree = await same(d, ["ignored", ".env", "deps"])
+    const names = (await git(d, ["ls-tree", "-r", "--name-only", tree])).stdout.trim().split("\n")
+    expect(names.sort()).toEqual([".gitignore", "a.txt"])
+  } finally {
+    rmSync(d, { recursive: true, force: true })
+  }
+})
+
 describe("seedIndex fallback", () => {
   test("a failing seeded reset disables the fast path for that repository", async () => {
     const d = mkdtempSync(join(tmpdir(), "baton-seedfail-"))

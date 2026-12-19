@@ -105,6 +105,29 @@ describe("EventStore batched writes", () => {
     s.close()
   })
 
+  test("an append after close is dropped: nothing throws, now or from the write timer", async () => {
+    const path = tmpStore()
+    const s = new EventStore(path)
+    const run = s.createRun("/tmp")
+    s.append(run, log("kept"))
+    s.close()
+    const errors: unknown[] = []
+    const onError = (e: unknown) => errors.push(e)
+    process.on("uncaughtException", onError)
+    const logged = console.error
+    console.error = (...args: unknown[]) => errors.push(args.join(" "))
+    try {
+      expect(() => s.append(run, log("late"))).not.toThrow()
+      await Bun.sleep(WRITE_BATCH_MS * 4)
+      expect(() => s.close()).not.toThrow()
+    } finally {
+      process.off("uncaughtException", onError)
+      console.error = logged
+    }
+    expect(errors).toEqual([])
+    expect(onDisk(path)).toEqual([1])
+  })
+
   test("a process that exits without closing the store still writes its events", async () => {
     const path = tmpStore()
     const script = `import { EventStore } from ${JSON.stringify(join(import.meta.dir, "store.ts"))}

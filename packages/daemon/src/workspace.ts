@@ -26,6 +26,7 @@ import {
   diffHunks,
   diffPatch,
   diffStat,
+  diffStatBlobs,
   emptyTree,
   type FileStat,
   git,
@@ -48,6 +49,7 @@ import {
   treeOf,
   userIdentity,
 } from "./git.ts"
+import { ChangeWatcher } from "./worktree-watch.ts"
 
 export interface Workspace {
   agentId: string
@@ -124,6 +126,8 @@ const excludesReady = new WeakMap<Workspace, Promise<void>>()
 
 /** The base each workspace's current `snapshot` commit was made on (its parent). */
 const snapshotBase = new WeakMap<Workspace, string>()
+/** The object id of each changed file in the snapshot (conflict checks: did the files both agents changed change?). */
+const snapshotBlobs = new WeakMap<Workspace, Map<string, string>>()
 
 export function worktreeRoot(projectRoot: string, cfg: Cfg): string {
   if (cfg.dir) return cfg.dir
@@ -310,23 +314,57 @@ export class WorkspaceManager {
     return ws
   }
 
+  /** Per agent: whether its worktree changed since the last snapshot (see refresh's `ifChanged`). */
+  private watchers = new Map<string, ChangeWatcher>()
+
+  private watcherFor(ws: Workspace): ChangeWatcher {
+    for (const [id, w] of this.watchers)
+      if (this.byAgent.get(id)?.path !== w.path) {
+        w.close()
+        this.watchers.delete(id)
+      }
+    let w = this.watchers.get(ws.agentId)
+    if (!w) {
+      w = new ChangeWatcher(ws.path)
+      this.watchers.set(ws.agentId, w)
+    }
+    return w
+  }
+
   /**
    * Recompute the agent's changes (files, +/-) and refresh its snapshot commit. `exact` skips the
    * stat-data fast path (every file is re-hashed): for snapshots whose content gets merged.
+   * `ifChanged`: skip it all when nothing in the worktree changed since the last snapshot (no git
+   * call at all) — for the refreshes that follow every tool call; merges, diffs and reviews leave
+   * it off and always look.
    */
-  async refresh(agentId: string, opts: { exact?: boolean } = {}): Promise<Workspace | undefined> {
+  async refresh(agentId: string, opts: { exact?: boolean; ifChanged?: boolean } = {}): Promise<Workspace | undefined> {
     const ws = this.byAgent.get(agentId)
     if (ws?.mode !== "worktree" || !ws.base || !existsSync(ws.path)) return ws
+    // the dependency links/copies are in place before anything is snapshotted
     await excludesReady.get(ws)
-    const tree = await snapshotTree(ws.path, ws.exclude, { seed: !opts.exact })
-    // nothing changed since the last refresh (same tree, same base): its stats and commit still hold
-    if (ws.snapshot && ws.tree === tree && snapshotBase.get(ws) === ws.base) return ws
-    ws.files = await diffStat(ws.path, ws.base, tree)
-    ws.snapshot = await commitTree(ws.path, tree, [ws.base], `baton snapshot ${ws.agentName}`)
-    snapshotBase.set(ws, ws.base)
-    ws.tree = tree
-    if (ws.files.length) ws.merged = false
-    return ws
+    const watcher = this.watcherFor(ws)
+    // reset right before reading: a change from here on counts for the next refresh
+    const changed = watcher.take()
+    if (opts.ifChanged && !changed && ws.snapshot && snapshotBase.get(ws) === ws.base) return ws
+    try {
+      const base = ws.base
+      const tree = await snapshotTree(ws.path, ws.exclude, { seed: !opts.exact })
+      // nothing changed since the last refresh (same tree, same base): its stats and commit still hold
+      if (ws.snapshot && ws.tree === tree && snapshotBase.get(ws) === base) return ws
+      const stat = await diffStatBlobs(ws.path, base, tree)
+      ws.files = stat.files
+      snapshotBlobs.set(ws, stat.blobs)
+      ws.snapshot = await commitTree(ws.path, tree, [base], `baton snapshot ${ws.agentName}`)
+      snapshotBase.set(ws, base)
+      ws.tree = tree
+      if (ws.files.length) ws.merged = false
+      return ws
+    } catch (e) {
+      // not recorded: the next refresh must look again
+      watcher.touch()
+      throw e
+    }
   }
 
   /** Which of the agent's changed files don't exist in its base (new files). */
@@ -344,18 +382,61 @@ export class WorkspaceManager {
     return ""
   }
 
+  /**
+   * Conflict checks already made, per ordered pair: a pair is predicted again only when what it
+   * depends on changed (see pairKey). A failed check isn't kept.
+   */
+  private predictions = new Map<string, { key: string; result: { with: string; files: string[] } | undefined }>()
+  private overlaps = new Map<string, { key: string; result: Overlap }>()
+
+  /**
+   * What a pair's conflict check depends on. Same base: only the files both changed can conflict,
+   * so their contents on each side are enough — an edit elsewhere doesn't redo the check. Different
+   * bases: their whole snapshots (the other side's change is replayed onto mine first).
+   */
+  private pairKey(me: Workspace, other: Workspace, overlap: string[]): string | undefined {
+    if (me.base !== other.base) return `${me.base}|${other.base}|${me.snapshot}|${other.snapshot}`
+    const a = snapshotBlobs.get(me)
+    const b = snapshotBlobs.get(other)
+    if (!a || !b) return undefined
+    return `${me.base}|${[...overlap]
+      .sort()
+      .map((p) => `${p}:${a.get(p) ?? "?"}:${b.get(p) ?? "?"}`)
+      .join("|")}`
+  }
+
+  /** Cache entries of agents that are gone. */
+  private prunePairs(): void {
+    for (const map of [this.predictions, this.overlaps])
+      for (const k of map.keys()) {
+        const [a, b] = k.split("\0")
+        if (!this.byAgent.has(a as string) || !this.byAgent.has(b as string)) map.delete(k)
+      }
+  }
+
   /** Conflicts between this agent's changes and every other worktree's (predicted with merge-tree). */
   async conflictsFor(agentId: string): Promise<{ with: string; files: string[] }[]> {
     const me = this.byAgent.get(agentId)
     if (!me?.snapshot || !me.base || !me.files.length) return []
+    this.prunePairs()
     const mine = new Set(me.files.map((f) => f.path))
     const out: { with: string; files: string[] }[] = []
     for (const other of this.byAgent.values()) {
       if (other.agentId === agentId || other.mode !== "worktree" || !other.snapshot || other.merged) continue
+      // only pairs whose changed files intersect can conflict
       const overlap = other.files.map((f) => f.path).filter((p) => mine.has(p))
       if (!overlap.length) continue
+      const pair = `${agentId}\0${other.agentId}`
+      const key = this.pairKey(me, other, overlap)
+      const known = key !== undefined ? this.predictions.get(pair) : undefined
+      if (known && known.key === key) {
+        if (known.result) out.push(known.result)
+        continue
+      }
       const r = await this.predict(me, other).catch(() => undefined)
-      if (r && !r.clean) out.push({ with: other.agentId, files: r.conflicts.length ? r.conflicts : overlap })
+      const result = r && !r.clean ? { with: other.agentId, files: r.conflicts.length ? r.conflicts : overlap } : undefined
+      if (r && key !== undefined) this.predictions.set(pair, { key, result })
+      if (result) out.push(result)
     }
     return out
   }
@@ -392,6 +473,19 @@ export class WorkspaceManager {
     const other = this.byAgent.get(otherId)
     const out: Overlap = { lines: 0, files: [] }
     if (!me?.snapshot || !me.base || !other?.snapshot) return out
+    const pair = `${agentId}\0${otherId}`
+    const pk = this.pairKey(me, other, files)
+    const key = pk === undefined ? undefined : `${pk}#${[...files].sort().join("\0")}`
+    const known = this.overlaps.get(pair)
+    if (key !== undefined && known?.key === key) return known.result
+    const result = await this.computeOverlap(me, other, files)
+    if (key !== undefined) this.overlaps.set(pair, { key, result })
+    return result
+  }
+
+  private async computeOverlap(me: Workspace, other: Workspace, files: string[]): Promise<Overlap> {
+    const out: Overlap = { lines: 0, files: [] }
+    if (!me.snapshot) return out
     const { base, theirs } = await this.sides(me, other)
     for (const path of files) {
       const [a, b] = await Promise.all([diffHunks(this.projectRoot, base, me.snapshot, path), diffHunks(this.projectRoot, base, theirs, path)])

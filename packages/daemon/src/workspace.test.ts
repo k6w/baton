@@ -552,8 +552,11 @@ describe("WorkspaceManager", () => {
     const wm = new WorkspaceManager(root, cfg(), "run_x")
     const ws = await wm.create("a1", "codex-1", "worktree")
     const nm = join(ws.path, "node_modules")
-    expect(lstatSync(nm).isSymbolicLink()).toBe(false)
     expect(readFileSync(join(nm, "dep", "index.js"), "utf8")).toBe("x")
+    // Linux without reflinks (ext4, the CI runners) and no lockfile to install from: a link by design,
+    // never a silent full copy (see deps.ts)
+    if (process.platform === "linux" && lstatSync(nm).isSymbolicLink()) return
+    expect(lstatSync(nm).isSymbolicLink()).toBe(false)
     // installing in the worker doesn't touch the user's checkout
     writeFileSync(join(nm, "dep", "added.js"), "y")
     expect(existsSync(join(root, "node_modules", "dep", "added.js"))).toBe(false)

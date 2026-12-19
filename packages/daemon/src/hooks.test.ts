@@ -55,7 +55,7 @@ describe("pre_tool", () => {
   })
 
   test("payload reaches stdin as JSON with tool, agent, cwd and run id", async () => {
-    const out = join(root, "payload.json")
+    const out = join(root, "payload.json").replace(/\\/g, "/") // a backslash would be an escape in the TOML string
     globalConfig(`[[hooks]]\nevent = "pre_tool"\ncommand = "cat > ${out}"\n`)
     await runner().preTool(pre("Bash", { command: "echo hi" }))
     const p = JSON.parse(await Bun.file(out).text())

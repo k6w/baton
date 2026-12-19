@@ -28,6 +28,9 @@ test("magic bytes decide the type, not the extension", () => {
   expect(sniffImage(Uint8Array.from([0x52, 0x49, 0x46, 0x46, 4, 0, 0, 0, 0x57, 0x41, 0x56, 0x45]))).toBeUndefined()
 })
 
+// stored paths always use forward slashes, on Windows too
+const fwd = (p: string) => p.replace(/\\/g, "/")
+
 test("@image mentions attach (stored as a copy); the text stays as typed; files aren't inlined", () => {
   const root = tmp()
   mkdirSync(join(root, "docs"))
@@ -40,7 +43,7 @@ test("@image mentions attach (stored as a copy); the text stays as typed; files 
     ["photo.JPG", "image/jpeg", JPEG.length],
   ])
   for (const i of r.images) {
-    expect(i.path.startsWith(attachmentsDir(root))).toBe(true)
+    expect(i.path.startsWith(fwd(attachmentsDir(root)))).toBe(true)
     expect(existsSync(i.path)).toBe(true)
     expect(i.base64).toBeUndefined() // events/records never carry bytes
   }
@@ -61,7 +64,7 @@ test("TUI chip markers `[image: /abs]` attach and are shortened to `[image: name
   const r = collectImages(`what's wrong here [image: ${join(dir, "pasted.png")}] ?`, root)
   expect(r.text).toBe("what's wrong here [image: pasted.png] ?")
   // already in the attachments dir: not copied again
-  expect(r.images).toEqual([{ path: join(dir, "pasted.png"), name: "pasted.png", mediaType: "image/png", size: PNG.length }])
+  expect(r.images).toEqual([{ path: fwd(join(dir, "pasted.png")), name: "pasted.png", mediaType: "image/png", size: PNG.length }])
   // a bare name (already shortened, e.g. an edited message) is left alone
   expect(collectImages("[image: pasted.png]", root)).toEqual({ text: "[image: pasted.png]", images: [] })
   // a marker naming no file is ordinary text (a pasted log): left alone, nothing attached

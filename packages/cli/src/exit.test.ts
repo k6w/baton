@@ -129,16 +129,21 @@ describe("baton web (no TUI)", () => {
     await until(() => !alive(pid), 15_000, "the daemon to stop")
   }, 60_000)
 
-  test("closing the terminal (SIGHUP) stops everything", async () => {
-    const root = project()
-    const web = cli(root, ["--web", "--root", root])
-    await waitFor(web, /#p=/)
-    const pid = lockPid(root)
-    pids.push(pid)
-    web.kill("SIGHUP")
-    await web.exited
-    await until(() => !alive(pid), 15_000, "the daemon to stop")
-  }, 60_000)
+  // Windows has no SIGHUP (kill throws ENOSYS)
+  test.skipIf(process.platform === "win32")(
+    "closing the terminal (SIGHUP) stops everything",
+    async () => {
+      const root = project()
+      const web = cli(root, ["--web", "--root", root])
+      await waitFor(web, /#p=/)
+      const pid = lockPid(root)
+      pids.push(pid)
+      web.kill("SIGHUP")
+      await web.exited
+      await until(() => !alive(pid), 15_000, "the daemon to stop")
+    },
+    60_000,
+  )
 
   test("the web process being killed outright still ends the daemon (after a short grace)", async () => {
     const root = project()

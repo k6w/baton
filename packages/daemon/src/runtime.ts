@@ -402,6 +402,8 @@ export type SpawnArgs = SpawnParams & {
   seedFrom?: string
 }
 
+export type LeadParams = SpawnParams & Pick<SpawnArgs, "resumeId" | "restore">
+
 export class Runtime {
   readonly store: EventStore
   readonly state = new RunState()
@@ -428,7 +430,7 @@ export class Runtime {
   private watchdogTimer?: ReturnType<typeof setInterval>
   private runWarned = false
   /** Run budget exceeded: no new prompts or auto-deliveries until the budget is raised. */
-  private runStopped = false
+  runStopped = false
   /** The run budget set for this run (/budget, an approved raise): survives config reloads. */
   private runBudgetOverride?: number
   /** Run-wide autonomy (normal = per-agent settings). */
@@ -536,15 +538,8 @@ export class Runtime {
     this.learning = new Learning(this)
     this.store.subscribe((e) => this.learning.observe(e))
     watchForecast(this)
-    if (opts.continueRunId) {
-      // replay existing events to restore state
-      for (const e of this.store.query({ runId: this.runId })) this.state.apply(e)
-      this.emit({ type: "run.resumed", data: { cwd: opts.projectRoot } })
-      // agents the replay brought back that never exited belonged to a daemon that died: none of
-      // them runs now (resuming the run starts them again, as new agents), so their cards go
-      for (const [id, a] of [...this.state.agents])
-        if (a.status !== "exited") this.emit({ type: "agent.exited", data: { code: null, reason: DAEMON_RESTARTED } }, id)
-    } else {
+    if (opts.continueRunId) this.replayRun()
+    else {
       this.emit({ type: "run.started", data: { cwd: opts.projectRoot, mode: opts.config.orchestrator.mode } })
     }
     if (opts.config.policy.autonomy !== "normal") {
@@ -564,6 +559,45 @@ export class Runtime {
       this.heartbeatTimer = setInterval(() => this.heartbeat(), opts.config.bus.heartbeat_s * 1000)
       this.heartbeatTimer.unref?.()
     }
+  }
+
+  /** Restore the state of `this.runId` from its events: from here on they go on in the same log. */
+  private replayRun(byUser = false) {
+    for (const e of this.store.query({ runId: this.runId })) this.state.apply(e)
+    this.emit({ type: "run.resumed", data: { cwd: this.projectRoot, ...(byUser ? { byUser } : {}) } })
+    // agents the replay brought back that never exited belonged to a daemon that died: none of
+    // them runs now (resuming the run starts them again), so their cards go
+    for (const [id, a] of [...this.state.agents])
+      if (a.status !== "exited") this.emit({ type: "agent.exited", data: { code: null, reason: DAEMON_RESTARTED } }, id)
+    // the level in effect is the daemon's, not the one the run had back then
+    if (this.state.autonomy !== this.autonomy) this.emit({ type: "run.autonomy", data: { mode: this.autonomy } })
+  }
+
+  /** What belongs to one run and not to the next one (/new, resuming another run). */
+  enterRun(runId: string) {
+    this.runId = runId
+    this.collab.workspaces.runId = runId
+    this.spec.forget()
+    this.leadToRetry = undefined
+    this.runStopped = false
+    this.runWarned = false
+  }
+
+  /**
+   * Go on with a past run: it becomes this daemon's run, with its id, its events and the state they
+   * add up to; clients get its log from the start (control.ts). The agents of the run that is left
+   * must be gone by now. `byUser`: they picked it (its budget starts over), not Baton after a restart.
+   */
+  openRun(runId: string, byUser: boolean) {
+    this.enterRun(runId)
+    this.replayRun(byUser)
+  }
+
+  /** What resuming this run brings back, for run.ended: the agents that are up, and a lead that should be but could not start. */
+  agentsToResume(): string[] {
+    const live = [...this.agents.values()].filter((a) => !a.closing).map((a) => a.info.agentId)
+    const lead = this.orchestrator() ? undefined : this.leadToRetry?.restore?.agentId
+    return lead ? [...live, lead] : live
   }
 
   async init(): Promise<void> {
@@ -694,7 +728,9 @@ export class Runtime {
       if (depth >= this.config.budget.max_depth) throw new Error(`spawn depth limit reached (${this.config.budget.max_depth})`)
     }
 
-    const agentId = newId("ag")
+    // an agent resumed in its own run is the same agent: its feed, worktree and checkpoints go on
+    const again = params.restore?.runId === this.runId ? params.restore.agentId : undefined
+    const agentId = again && (this.agents.get(again)?.closing ?? true) ? again : newId("ag")
     const name = params.isOrchestrator ? "orchestrator" : this.allocateName(adapterId, params.name ?? (profile ? adapterRef : undefined))
     if (!params.isOrchestrator) {
       this.pendingNames.add(name.toLowerCase())
@@ -1001,6 +1037,10 @@ export class Runtime {
     if (params.restore) {
       rt.restoredFrom = params.restore
       this.freshSession(rt, params.resumeId, params.restore)
+      // recorded now: Claude Code only names its session with the first turn, and an agent that is
+      // resumed, never prompted and closed again must still have it for the next resume
+      const sessionId = session.resumeId()
+      if (sessionId && this.state.agents.get(agentId)?.sessionId !== sessionId) this.emit({ type: "agent.session", data: { sessionId } }, agentId)
     }
     // approvals answered while the adapter was starting: deliver them now that there is a session
     for (const a of rt.earlyAnswers?.splice(0) ?? []) await this.resolvePermission(agentId, a.requestId, a.optionId, a.by, a.who)
@@ -1077,7 +1117,7 @@ export class Runtime {
     rt.restoreBrief = from
     // the lead's pane is where you'd type "continue": say plainly that this is a new conversation
     const text = rt.info.isOrchestrator
-      ? `The lead's earlier ${rt.adapter.displayName ?? rt.info.adapter} session ${wanted ? "could not be resumed (it is gone, or the CLI started a new one)" : "had no session to resume"}: this is a new conversation. Your next message comes with a brief of the earlier one, so it can carry on from there.`
+      ? `The lead's earlier ${rt.adapter.displayName ?? rt.info.adapter} session ${wanted ? "could not be resumed (it is gone, or the CLI started a new one)" : "had no session to resume"}: it starts a new one and does not remember what is above. Your next message comes with a brief of this conversation, so it can carry on from there.`
       : `${rt.info.name} started a fresh session (${wanted ? "its session could not be resumed" : "no session to resume"}): its next message comes with its latest checkpoint, worktree state and original task`
     this.emit({ type: "orch.note", data: { level: rt.info.isOrchestrator ? "warn" : "info", text } }, rt.info.agentId)
   }
@@ -1184,6 +1224,8 @@ export class Runtime {
   private onAgentEvent(rt: AgentRuntime, ev: AgentEvent) {
     if (this.closed) return
     const agentId = rt.info.agentId
+    // an earlier session of an agent that has been resumed since
+    if (this.agents.get(agentId) !== rt) return
     // already reported gone (killed: kill() says so first): the adapter's own exit and anything
     // it sends while shutting down would bring the card back or record the exit twice
     if (this.state.agents.get(agentId)?.status === "exited") return
@@ -1463,6 +1505,7 @@ export class Runtime {
     // taken over while it was waking: the message waits (callers put it back) instead of going into a session about to close
     if (rt?.held) throw heldError(rt)
     if (!rt?.session || rt.closing) throw new Error(`agent ${agentId} is not running`)
+    this.collab.cleanup.prompted(agentId, opts.from)
     if ((this.runStopped || rt.budgetStopped) && opts.from !== "user")
       throw new Error(`budget exceeded — ${rt.info.name} gets no new work until the budget is raised (budget.run_usd / budget.per_agent_usd)`)
     const fromAgent = opts.from ? this.agents.get(opts.from) : undefined
@@ -1636,10 +1679,24 @@ export class Runtime {
     return undefined
   }
 
+  /** Set while a run is being resumed, until its lead is up: input waits for that lead instead of starting a fresh one. */
+  leadResuming?: Promise<void>
+  /** The resumed run's lead that could not start (logged out, offline): the next prompt tries it again. */
+  leadToRetry?: LeadParams
+
   async ensureOrchestrator(): Promise<AgentRuntime> {
+    await this.leadResuming
     const existing = this.orchestrator()
     if (existing) return existing
     if (!this.config.orchestrator.enabled) throw new Error("orchestrator is disabled (orchestrator.enabled = false)")
+    const retry = this.leadToRetry
+    if (retry) {
+      // fails again (still logged out): kept for the next prompt, the conversation isn't given up for
+      // that. A session that is really gone doesn't fail: it starts fresh, with a brief (freshSession)
+      const lead = await this.spawnLead(retry)
+      this.leadToRetry = undefined
+      return lead
+    }
     return this.spawnLead({ adapter: this.config.orchestrator.agent, label: this.config.orchestrator.mode })
   }
 
@@ -1652,7 +1709,7 @@ export class Runtime {
   }
 
   /** Start the lead, unless one is running or already starting (then that one). */
-  async spawnLead(params: SpawnParams & { resumeId?: string; restore?: { runId: string; agentId: string } }): Promise<AgentRuntime> {
+  async spawnLead(params: LeadParams): Promise<AgentRuntime> {
     for (;;) {
       const existing = this.orchestrator()
       if (existing) return existing
@@ -2847,7 +2904,7 @@ export class Runtime {
     this.state.forecaster.budgetUsd = usd
     this.emit({ type: "budget.set", data: { runUsd: usd, ...(previous ? { previousUsd: previous } : {}), by } })
     this.recheckBudgetStops()
-    return { runUsd: usd, spentUsd: this.state.totals.costUsd }
+    return { runUsd: usd, spentUsd: this.state.budgetSpentUsd }
   }
 
   /**
@@ -2911,7 +2968,7 @@ export class Runtime {
       }
     }
     if (b.run_usd) {
-      const used = this.state.totals.costUsd
+      const used = this.state.budgetSpentUsd
       if (used >= b.run_usd) {
         if (!this.runStopped) {
           this.runStopped = true
@@ -2928,7 +2985,7 @@ export class Runtime {
   /** A raised (or removed) budget lifts the stop; held messages flow again. */
   private recheckBudgetStops() {
     const b = this.config.budget
-    if (this.runStopped && (!b.run_usd || this.state.totals.costUsd < b.run_usd)) {
+    if (this.runStopped && (!b.run_usd || this.state.budgetSpentUsd < b.run_usd)) {
       this.runStopped = false
       this.runWarned = false
     }
@@ -3041,7 +3098,7 @@ export class Runtime {
     this.shuttingDown = true
     this.resources.close()
     // what was still running is what resuming this run brings back (agents killed earlier stay gone)
-    const agents = [...this.agents.values()].filter((a) => !a.closing).map((a) => a.info.agentId)
+    const agents = this.agentsToResume()
     await Promise.all([...this.agents.keys()].map((id) => this.kill(id)))
     this.checks.cancelAll()
     // kill() doesn't wait for sessions to close or worktrees to go: shutting down does

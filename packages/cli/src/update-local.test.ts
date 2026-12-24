@@ -96,7 +96,7 @@ test("restart handshake: the daemon stops for the update, clients are told, the 
     // the new daemon resumed the run: alpha is back, the marker is gone, the feed says so once
     expect(d2).toBeDefined()
     const rt = d2!.runtime
-    expect(rt.runId).not.toBe(oldRun)
+    expect(rt.runId).toBe(oldRun) // the same conversation goes on, under its own id
     await until(() => [...rt.agents.values()].some((x) => x.info.name === "alpha"))
     expect(existsSync(resumeMarkerPath(root))).toBe(false)
     await until(() =>

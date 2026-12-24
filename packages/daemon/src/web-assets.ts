@@ -1,5 +1,5 @@
 /**
- * The web app's images and fonts: a fixed list, served without a token and embedded in the compiled binary.
+ * The web app's logos and fonts: a fixed list, served without a token and embedded in the compiled binary.
  * Requests are looked up in the map by exact path, so nothing else on disk can be reached.
  */
 import amp from "../../../docs/assets/agents/amp.svg" with { type: "file" }
@@ -17,11 +17,14 @@ import openai from "../../../docs/assets/agents/openai.svg" with { type: "file" 
 import opencode from "../../../docs/assets/agents/opencode.svg" with { type: "file" }
 import openhands from "../../../docs/assets/agents/openhands-color.svg" with { type: "file" }
 import qwen from "../../../docs/assets/agents/qwen-color.svg" with { type: "file" }
+import appleIcon from "../../../docs/assets/app/apple-touch-icon.png" with { type: "file" }
+import icon192 from "../../../docs/assets/app/icon-192.png" with { type: "file" }
+import icon512 from "../../../docs/assets/app/icon-512.png" with { type: "file" }
+import iconMaskable from "../../../docs/assets/app/icon-maskable-512.png" with { type: "file" }
 import mono from "../../../docs/assets/fonts/jetbrains-mono.woff2" with { type: "file" }
 import monoSymbols from "../../../docs/assets/fonts/jetbrains-mono-symbols.woff2" with { type: "file" }
 import plex from "../../../docs/assets/fonts/plex-sans.woff2" with { type: "file" }
 import plexItalic from "../../../docs/assets/fonts/plex-sans-italic.woff2" with { type: "file" }
-import backdrop from "../../../docs/assets/media/backdrop.jpg" with { type: "file" }
 
 const LOGOS = {
   amp,
@@ -63,7 +66,6 @@ const ADAPTER_LOGOS: Record<string, keyof typeof LOGOS> = {
 export const logoFor = (adapter: string): string => ADAPTER_LOGOS[adapter.replace(/-acp$/, "")] ?? ""
 
 const ASSETS = new Map<string, { file: string; type: string }>([
-  ["/assets/backdrop.jpg", { file: backdrop as unknown as string, type: "image/jpeg" }],
   ...Object.entries(LOGOS).map(([name, file]) => [`/assets/agents/${name}.svg`, { file: file as unknown as string, type: "image/svg+xml" }] as const),
   ...Object.entries({
     "jetbrains-mono.woff2": mono,
@@ -71,7 +73,37 @@ const ASSETS = new Map<string, { file: string; type: string }>([
     "plex-sans.woff2": plex,
     "plex-sans-italic.woff2": plexItalic,
   }).map(([name, file]) => [`/assets/fonts/${name}`, { file: file as unknown as string, type: "font/woff2" }] as const),
+  ...Object.entries({
+    "icon-192.png": icon192,
+    "icon-512.png": icon512,
+    "icon-maskable-512.png": iconMaskable,
+    "apple-touch-icon.png": appleIcon,
+  }).map(([name, file]) => [`/assets/app/${name}`, { file: file as unknown as string, type: "image/png" }] as const),
 ])
+
+/**
+ * What a browser needs to install the page as an app with a window of its own. Served without a key, so it names
+ * no project; the installed window is the same origin and finds the key this browser was paired with.
+ */
+export const WEB_MANIFEST = {
+  id: "/",
+  name: "Baton",
+  short_name: "Baton",
+  description: "A team of coding agents, from your browser",
+  start_url: "/",
+  scope: "/",
+  display: "standalone",
+  background_color: "#000000",
+  theme_color: "#000000",
+  icons: [
+    { src: "/assets/app/icon-192.png", sizes: "192x192", type: "image/png" },
+    { src: "/assets/app/icon-512.png", sizes: "512x512", type: "image/png" },
+    { src: "/assets/app/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+  ],
+}
+
+export const serveManifest = () =>
+  new Response(JSON.stringify(WEB_MANIFEST), { headers: { "content-type": "application/manifest+json", "cache-control": "public, max-age=86400" } })
 
 export function serveAsset(path: string): Response {
   const a = ASSETS.get(path)

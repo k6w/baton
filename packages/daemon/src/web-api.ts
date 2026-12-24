@@ -139,7 +139,7 @@ export async function resumeFromWeb(rt: Runtime, runId: string, force: boolean) 
   if (runId === rt.runId) return { ok: true, agents: [] }
   const ask = force ? undefined : working(rt)
   if (ask) return ask
-  return { ok: true, agents: await resumeRun(rt, runId) }
+  return { ok: true, agents: await resumeRun(rt, runId, { force }) }
 }
 
 export async function newFromWeb(rt: Runtime, force: boolean) {

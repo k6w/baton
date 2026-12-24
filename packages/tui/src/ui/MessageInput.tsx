@@ -11,8 +11,9 @@ import { useUi } from "../context.ts"
 import { attachClipboardImage } from "../image-attach.ts"
 import { keyString } from "../keymap.ts"
 import { width as sw } from "../lines.ts"
-import { imagePath, type PasteStore, shouldCollapse } from "../paste.ts"
+import { growEdit, imagePath, type PasteStore, shouldCollapse } from "../paste.ts"
 import { type VimState, vimKey } from "../vim.ts"
+import { atomicChips, indexAt, leaveChip, offsetAt } from "./atomic-chips.ts"
 import { maskRef } from "./mask-input.ts"
 
 export const MESSAGE_MAX_ROWS = 8
@@ -120,13 +121,18 @@ export function MessageInput(props: MessageInputProps) {
       return
     }
     if (props.vim) {
-      const r = vimKey(props.vim, ref.plainText, ref.cursorOffset, keyChar(key))
+      const at = indexAt(ref)
+      const r = vimKey(props.vim, ref.plainText, at, keyChar(key))
       if (r.state !== props.vim) props.onVim?.(r.state)
       if (r.history) props.onVimHistory?.(r.history)
       if (r.handled) {
         key.preventDefault()
-        if (r.text !== ref.plainText) ref.setText(r.text)
-        ref.cursorOffset = r.cursor
+        // a chip is deleted whole here too
+        const e = props.paste && growEdit(ref.plainText, r.text, props.paste.ranges(ref.plainText))
+        const text = e ? ref.plainText.slice(0, e.start) + e.insert + ref.plainText.slice(e.end) : r.text
+        if (text !== ref.plainText) ref.setText(text)
+        ref.cursorOffset = offsetAt(ref, e ? e.start + e.insert.length : r.cursor)
+        if (props.paste) leaveChip(ref, props.paste, at, r.state.mode === "normal")
         return
       }
     }
@@ -135,16 +141,6 @@ export function MessageInput(props: MessageInputProps) {
       key.preventDefault()
       clipboardImage(true)
       return
-    }
-    // backspace right after a paste chip removes the whole chip
-    if (key.name === "backspace" && !key.ctrl && !key.meta && props.paste) {
-      const chip = props.paste.chipBefore(ref.plainText, ref.cursorOffset)
-      if (chip) {
-        key.preventDefault()
-        const at = ref.cursorOffset - chip.label.length
-        ref.setText(ref.plainText.slice(0, at) + ref.plainText.slice(ref.cursorOffset))
-        ref.cursorOffset = at
-      }
     }
   }
 
@@ -191,6 +187,7 @@ export function MessageInput(props: MessageInputProps) {
     <textarea
       ref={(r: TextareaRenderable) => {
         ref = r
+        atomicChips(r, () => props.paste)
         // streamer mode: a key typed or pasted here is painted over (the value stays what you typed)
         maskRef(r, () => ui.theme().textSubtle)
         props.ref?.(r)
@@ -213,6 +210,10 @@ export function MessageInput(props: MessageInputProps) {
         setText(v)
         props.onInput?.(v)
       }}
+      // a click into a chip
+      onCursorChange={() => {
+        if (ref && props.paste) leaveChip(ref, props.paste, undefined, props.vim?.mode === "normal")
+      }}
       onSubmit={(() => props.onSubmit(ref?.plainText ?? "")) as never}
       onKeyDown={onKeyDown}
       onPaste={onPaste}
@@ -224,5 +225,5 @@ export function MessageInput(props: MessageInputProps) {
 export function setMessage(r: TextareaRenderable | undefined, value: string) {
   if (!r || r.plainText === value) return
   r.setText(value)
-  r.cursorOffset = value.length
+  r.cursorOffset = offsetAt(r, value.length)
 }

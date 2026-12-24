@@ -52,7 +52,7 @@ test("the first task names the run; later input doesn't; the lead refines it; a 
   expect(buildView(rt.state).title).toBe("fix the login redirect loop")
 })
 
-test("a resumed run carries its title over (a typed 'continue' is no title); exports use the title", async () => {
+test("a resumed run keeps its title (a typed 'continue' is no title); exports use the title", async () => {
   const { root, store } = tmp()
   let rt = open(store, root)
   const lead = await rt.ensureOrchestrator()
@@ -63,7 +63,7 @@ test("a resumed run carries its title over (a typed 'continue' is no title); exp
   rt = open(store, root)
   await resumeRun(rt, first)
   expect(rt.state.title).toBe("Build the billing page with Stripe checkout")
-  expect(rt.state.titleBy).toBe("resume")
+  expect(rt.runId).toBe(first)
   await rt.userInput(rt.orchestrator()!.info.agentId, "continue")
   expect(rt.state.title).toBe("Build the billing page with Stripe checkout")
   const runs = listRunSummaries(rt)

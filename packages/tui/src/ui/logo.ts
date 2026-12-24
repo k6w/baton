@@ -109,11 +109,53 @@ export function watermark(t: { textFaint: string; textSubtle: string }, width: n
   const size = pickLogo(width, room - 2) ?? pickLogo(width, room)
   if (!size || size === "sm") return []
   const art = logoLines(size, width, t.textFaint)
-  const tagline = "one terminal · every coding agent"
-  const withTag = room - art.length >= 2 && width >= sw(tagline) + 2
+  const withTag = room - art.length >= 2 && width >= sw(TAGLINE) + 2
   const block: Line[] = withTag
-    ? [...art, { segs: [] }, { segs: [{ text: " ".repeat(Math.max(0, Math.floor((width - sw(tagline)) / 2))) }, { text: tagline, fg: t.textFaint }] }]
+    ? [...art, { segs: [] }, { segs: [{ text: " ".repeat(Math.max(0, Math.floor((width - sw(TAGLINE)) / 2))) }, { text: TAGLINE, fg: t.textFaint }] }]
     : art
   const above = Math.max(1, Math.floor((free - block.length) / 2))
   return [...Array.from({ length: above }, () => ({ segs: [] }) as Line), ...block]
+}
+
+const TAGLINE = "one terminal · every coding agent"
+
+/** A picture's place among the lines, in cells. */
+export interface PictureSpot {
+  top: number
+  left: number
+  width: number
+  height: number
+}
+
+/** Wordmark size, picture cells (square on 1:2 cells) and the gap between, largest first. */
+const LOCKUPS = [
+  { size: "xl", cols: 24, rows: 12, gap: 5 },
+  { size: "lg", cols: 16, rows: 8, gap: 4 },
+  { size: "lg", cols: 12, rows: 6, gap: 3 },
+  { size: "md", cols: 12, rows: 6, gap: 3 },
+] as const
+
+/**
+ * The watermark with the carrot (`ui.logo_image`): the picture and the wordmark side by side, centered in
+ * the `free` rows. The lines leave the picture's cells blank. Undefined when none fits (draw `watermark`).
+ */
+export function carrotMark(t: { textFaint: string; textSubtle: string }, width: number, free: number): { lines: Line[]; spot: PictureSpot } | undefined {
+  const room = free - 2
+  const lockup = LOCKUPS.find((l) => l.rows <= room && l.cols + l.gap + logoSize(l.size).width + 2 <= width)
+  if (!lockup) return undefined
+  const word = LOGOS[lockup.size]
+  const wordWidth = logoSize(lockup.size).width
+  const left = Math.floor((width - lockup.cols - lockup.gap - wordWidth) / 2)
+  const wordTop = Math.floor((lockup.rows - word.length) / 2)
+  const art: Line[] = Array.from({ length: lockup.rows }, (_, r) => {
+    const row = word[r - wordTop]
+    return row ? { segs: [{ text: " ".repeat(left + lockup.cols + lockup.gap) }, { text: row.trimEnd(), fg: t.textSubtle }] } : { segs: [] }
+  })
+  if (room - lockup.rows >= 2 && width >= sw(TAGLINE) + 2)
+    art.push({ segs: [] }, { segs: [{ text: " ".repeat(Math.floor((width - sw(TAGLINE)) / 2)) }, { text: TAGLINE, fg: t.textFaint }] })
+  const above = Math.max(1, Math.floor((free - art.length) / 2))
+  return {
+    lines: [...Array.from({ length: above }, () => ({ segs: [] }) as Line), ...art],
+    spot: { top: above, left, width: lockup.cols, height: lockup.rows },
+  }
 }

@@ -6,17 +6,29 @@ import { createHash } from "node:crypto"
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { type BatonConfig, checkForUpdate, EventStore, ensureBatonGitignore, loadConfig, projectPaths, type TrustEntry, updateCommand } from "@batonsh/kernel"
+import {
+  type BatonConfig,
+  checkForUpdate,
+  EventStore,
+  ensureBatonGitignore,
+  loadConfig,
+  projectPaths,
+  type TrustEntry,
+  touchRecentProject,
+  updateCommand,
+} from "@batonsh/kernel"
 import { BATON_VERSION, ipcPath, killTreeBelow } from "@batonsh/protocol"
 import { ensureA2A, stopA2A } from "./a2a-server.ts"
 import { type ControlServer, startControlServer } from "./control.ts"
 import { attachDemoDirector } from "./demo.ts"
+import { stopDictation } from "./dictation/service.ts"
 import { attachSweeper } from "./gc.ts"
-import { resumableAgents, resumeRun } from "./history.ts"
+import { earlierSession, resumableAgents, resumeRun } from "./history.ts"
 import { startScheduler } from "./input.ts"
 import { type McpHttpServer, startMcpServer } from "./mcp.ts"
 import { resumeMoved, setMoveHandler, takeMoveBundle } from "./move.ts"
 import { loadPlugins } from "./plugins.ts"
+import { type ProjectOpener, setProjectOpener } from "./projects.ts"
 import { defaultDetectCache } from "./registry.ts"
 import { startRemoteOnBoot, stopRemote } from "./remote.ts"
 import { attachRemoteNotify } from "./remote-notify.ts"
@@ -26,20 +38,22 @@ import { armHardStop, heldReasons } from "./stop-guard.ts"
 import { TelemetryExporter } from "./telemetry.ts"
 import { drainAgents, registerDaemon, takeResumeMarker, unregisterDaemon, writeResumeMarker } from "./update-restart.ts"
 import { setShutdownHandler } from "./web-commands.ts"
+import { goingOn, watchPages } from "./web-session.ts"
 
 /** How long after startup the worktree sweep runs (agents first). */
 const GC_DELAY_MS = 20_000
 
-/** Find the most recent unfinished run (its lead was still up when it ended). */
-function findUnfinishedRun(storePath: string): string | undefined {
+/** The latest run that had agents, if its lead was still up when it ended (older ones wait in the history). */
+export function findUnfinishedRun(storePath: string): string | undefined {
   if (!existsSync(storePath)) return undefined
   const store = new EventStore(storePath)
   try {
     const runs = store.listRuns(10)
     for (const r of runs) {
       const events = store.query({ runId: r.runId, types: ["agent.spawned", "agent.updated", "agent.session", "agent.exited", "run.ended"] })
-      const agents = resumableAgents(events)
-      if (agents.some((a) => a.agent.info.isOrchestrator && a.agent.session)) return r.runId
+      if (!events.some((e) => e.type === "agent.spawned")) continue // opened and closed again
+      const lead = resumableAgents(events).find((a) => a.agent.info.isOrchestrator)
+      return lead && (lead.agent.session ?? earlierSession(store, r.runId)) ? r.runId : undefined
     }
     return undefined
   } finally {
@@ -71,6 +85,8 @@ export interface DaemonOptions {
    * unseen. Headless daemons (`baton daemon`, `baton run`) are not session-bound.
    */
   sessionBound?: boolean
+  /** Opens another project for the web view (starts its daemon). */
+  openProject?: ProjectOpener
   /** Grace before a lost session stops the daemon (default 3 s: a restarting client reconnects first). */
   sessionGraceMs?: number
   /** A stop that has not finished by then is forced: descendants are killed, the process exits (default 30 s). */
@@ -191,7 +207,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   await runtime.init()
   // when continuing a run, restart the agents that were running
   if (continueRunId) {
-    void resumeRun(runtime, continueRunId).catch((e) =>
+    void resumeRun(runtime, continueRunId, { auto: true }).catch((e) =>
       runtime.emit({ type: "log", data: { level: "warn", message: `continue run: ${e instanceof Error ? e.message : e}` } }),
     )
   }
@@ -277,11 +293,13 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
         : () => {}
       if (sessionTimer) clearTimeout(sessionTimer)
       if (idleTimer) clearTimeout(idleTimer)
+      stopWaiting()
       stopDemo?.()
       // an update or a shutdown of the machine: the next daemon brings the web view back. An ephemeral
       // daemon (the demo) leaves what the project's own daemon saved alone.
       stopRemote(runtime, { keep: closing?.reason === "update" || !!how?.keepWeb || !!opts.ephemeral })
       stopA2A(runtime)
+      stopDictation(runtime)
       stopScheduler(runtime)
       daemon.control.stop(closing)
       await sweeper?.halt()
@@ -309,7 +327,70 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
   let idleTimer: ReturnType<typeof setTimeout> | undefined
   let sessionTimer: ReturnType<typeof setTimeout> | undefined
   let everInteractive = false
+  /** Control connections, and how many of those are a person's session. */
+  let clients = { n: 0, interactive: 0 }
+  /** Since when nobody holds the session (a web session: and nothing is going on). */
+  let aloneSince = 0
+  const pages = watchPages(runtime, () => sessionChanged())
   const sessionBound = () => !!opts.sessionBound && !detached && !runtime.config.daemon.background
+  /** Someone came or went (a client, or a page of a web session): arm or disarm the stops. */
+  function sessionChanged() {
+    if (stopping) return
+    if (idleTimer) clearTimeout(idleTimer)
+    if (sessionTimer) clearTimeout(sessionTimer)
+    idleTimer = sessionTimer = undefined
+    // a person's session came back or started: it owns the team again
+    const held = clients.interactive + pages.open() > 0
+    if (held) everInteractive = true
+    if (pages.graceMs() !== undefined) return held ? stopWaiting() : waitForWork()
+    if (clients.n === 0 && !runtime.config.daemon.persist && !opts.ephemeral) idleTimer = setTimeout(() => void daemon.stop(), 5000)
+    if (held) {
+      aloneSince = 0
+      return
+    }
+    // the last one is gone and never said goodbye (window closed, TUI killed or crashed): stop
+    // everything after a short grace. A clean exit has either stopped the daemon already or detached.
+    if (everInteractive && sessionBound()) {
+      aloneSince ||= Date.now()
+      sessionTimer = setTimeout(
+        () => {
+          sessionTimer = undefined
+          if (sessionBound()) endSession()
+        },
+        Math.max(0, aloneSince + (opts.sessionGraceMs ?? 3000) - Date.now()),
+      )
+      sessionTimer.unref?.()
+    }
+  }
+  function endSession() {
+    if (stopping) return
+    runtime.emit({ type: "log", data: { level: "info", message: "the session ended without a goodbye: stopping the team" } })
+    void daemon.stop()
+  }
+  // a web session whose last page is gone (or never came): the grace only runs while nothing is going on
+  let waiting: ReturnType<typeof setInterval> | undefined
+  function stopWaiting() {
+    if (waiting) clearInterval(waiting)
+    waiting = undefined
+    aloneSince = 0
+  }
+  function waitForWork() {
+    if (waiting) return
+    const tick = () => {
+      if (stopping) return stopWaiting()
+      const ends = sessionBound() || (clients.n === 0 && !runtime.config.daemon.persist && !opts.ephemeral)
+      if (!ends || goingOn(runtime)) {
+        aloneSince = 0
+        return
+      }
+      aloneSince ||= Date.now()
+      if (Date.now() - aloneSince < (opts.sessionGraceMs ?? pages.graceMs() ?? 0)) return
+      stopWaiting()
+      endSession()
+    }
+    waiting = setInterval(tick, Math.min(1000, (opts.sessionGraceMs ?? 3000) / 3))
+    waiting.unref?.()
+  }
   daemon.control = startControlServer(runtime, socketPath, {
     onShutdown: (update) => {
       if (!update) return void daemon.stop()
@@ -330,27 +411,8 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       return { errors: fresh.errors }
     },
     onClientsChanged: (n, interactive) => {
-      if (idleTimer) clearTimeout(idleTimer)
-      idleTimer = undefined
-      if (n === 0 && !runtime.config.daemon.persist && !opts.ephemeral) idleTimer = setTimeout(() => void daemon.stop(), 5000)
-      // a person's session came back or started: it owns the team again
-      if (interactive > 0) {
-        everInteractive = true
-        if (sessionTimer) clearTimeout(sessionTimer)
-        sessionTimer = undefined
-        return
-      }
-      // the last one is gone and never said goodbye (window closed, TUI killed or crashed): stop
-      // everything after a short grace. A clean exit has either stopped the daemon already or detached.
-      if (everInteractive && !sessionTimer && sessionBound()) {
-        sessionTimer = setTimeout(() => {
-          sessionTimer = undefined
-          if (stopping || !sessionBound()) return
-          runtime.emit({ type: "log", data: { level: "info", message: "the session ended without a goodbye: stopping the team" } })
-          void daemon.stop()
-        }, opts.sessionGraceMs ?? 3000)
-        sessionTimer.unref?.()
-      }
+      clients = { n, interactive }
+      sessionChanged()
     },
     onDetach: () => {
       detached = true
@@ -362,6 +424,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     writeFileSync(paths.pidFile, String(process.pid))
     if (socketPath !== paths.socket) writeFileSync(join(paths.run, "socket-path"), socketPath)
     registerDaemon({ root: opts.projectRoot, pid: process.pid, version: BATON_VERSION, startedAt: Date.now() })
+    if (!opts.demo) touchRecentProject(opts.projectRoot)
   }
 
   const stopDemo = opts.demo ? attachDemoDirector(runtime, typeof opts.demo === "object" ? opts.demo : {}) : undefined
@@ -373,20 +436,22 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       runtime.emit({ type: "log", data: { level: "warn", message: `A2A endpoint: ${e instanceof Error ? e.message : e}` } })
     }
   }
+  if (opts.openProject) setProjectOpener(runtime, opts.openProject)
   setShutdownHandler(runtime, () => void daemon.stop())
+  // restarted by `baton update`: the run that was stopped comes back below
+  const marker = opts.ephemeral ? undefined : takeResumeMarker(opts.projectRoot)
   if (!opts.ephemeral) {
     try {
       // a web view the last daemon was cut off with (paired devices reconnect by themselves), or autostart
-      startRemoteOnBoot(runtime)
+      startRemoteOnBoot(runtime, { updated: !!marker })
     } catch (e) {
       runtime.emit({ type: "log", data: { level: "warn", message: `web view: ${e instanceof Error ? e.message : e}` } })
     }
   }
 
   // restarted by `baton update`: bring the run that was stopped back (agents, sessions, worktrees)
-  const marker = opts.ephemeral ? undefined : takeResumeMarker(opts.projectRoot)
   if (marker) {
-    void resumeRun(runtime, marker.runId)
+    void resumeRun(runtime, marker.runId, { auto: true })
       .then((agents) =>
         runtime.emit({
           type: "orch.note",

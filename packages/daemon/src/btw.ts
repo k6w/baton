@@ -136,8 +136,8 @@ export function askBtw(rt: Runtime, ask: BtwAsk): BtwStarted {
   const a = thread ? rt.agents.get(thread.agentId) : resolveTarget(rt, ask.target)
   if (!a) throw new Error("that agent is gone")
   const budget = rt.config.budget.run_usd
-  if (budget && rt.state.totals.costUsd >= budget)
-    throw new Error(`budget exceeded ($${rt.state.totals.costUsd.toFixed(2)} of $${budget.toFixed(2)}) — /btw is paused until the budget is raised`)
+  if (budget && rt.state.budgetSpentUsd >= budget)
+    throw new Error(`budget exceeded ($${rt.state.budgetSpentUsd.toFixed(2)} of $${budget.toFixed(2)}) — /btw is paused until the budget is raised`)
   for (const t of st.threads.values())
     if (t.agentId === a.info.agentId && t.running) throw new Error(`a /btw to ${a.info.name} is still answering — wait for it (or close it)`)
   if (!thread) {

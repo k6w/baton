@@ -86,6 +86,9 @@ In the app: `/features [name on|off]`, `/roles`, `/skills [add <source> · confi
 | Command | What it does |
 |---|---|
 | `baton web` | Baton in your browser, with no terminal app: it opens the page and stops the team on ctrl+c. `--no-open` skips the browser, `--lan` lets your phone on the same Wi-Fi connect (it prints a QR code), `--https` adds encryption with a certificate Baton makes for you, `--tailscale` publishes it on your tailnet, `--rotate` makes a new legacy access link. If a terminal app is already open on the team, it prints the link instead and leaves the team running. `baton --web` is the same. |
+| `baton web --app` | Open Baton in your browser and return: no terminal stays open. It opens the project you used last; `--root <dir>` picks another. Closing the page stops the team once it has finished its work ([details](remote.md#without-a-terminal)). |
+| `baton web --install-shortcut [--desktop]` · `--remove-shortcut` | Add Baton to the Start menu (`--desktop`: to the desktop too), to `~/Applications` on macOS or to your app menu on Linux; it runs `baton web --app` with no terminal window. |
+| `baton dictation [install\|remove\|skip]` | Voice dictation: whether it is set up, download it (`--model <name>`, `--yes`), delete it, or stop offering it ([dictation](dictation.md#installing-it-or-not)). |
 | `baton web --share` | A read-only link to watch the run: `--expires 2h`, `--name "Sam"`, `--max-viewers 5`, and `--lan`, `--https` or `--tailscale` to reach it from another device. |
 | `baton web --devices` · `--revoke <id\|legacy\|all>` · `--stop` | Lists paired devices, signs one out (or everyone), or turns the running web view off ([pairing](remote.md#pairing-and-devices)). |
 | `baton mcp` | Run Baton as an MCP server, so Claude Desktop, Cursor or any MCP client can hand tasks to your team ([remote](remote.md)). It only sets Baton up automatically inside a git repository; elsewhere pass `--root <project>`, or `--init` to set the folder up anyway. |
@@ -184,6 +187,7 @@ orchestrator pane, and `#text` adds a team note. Every key is in [keybindings](k
 | `BATON_NO_IMAGES=1` | Never draw agent logos as images (glyphs instead). |
 | `BATON_CONFIG_DIR` | Use a different global config folder (default `~/.config/baton`). |
 | `BATON_INSTALL_DIR` | Where the installers and `baton update` put the binary. |
+| `BATON_DICTATION=yes\|no` | The installers install voice dictation, or leave it out, without asking. |
 | `BATON_REPO`, `BATON_DOWNLOAD_BASE` | Where `install.sh` and `baton update` download from (forks, mirrors). |
 | `BATON_NO_UPDATE_CHECK=1` | Don't look for new releases (the daemon checks once a day and says so in the orchestrator's feed). `BATON_OFFLINE=1` turns it off too. |
 

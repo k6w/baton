@@ -7,27 +7,33 @@
 import { existsSync } from "node:fs"
 import { isAbsolute, join, relative } from "node:path"
 
+import { CARROT } from "@batonsh/icons"
 import type { FeedItem } from "@batonsh/kernel"
 import { collapseEchoes, displayStatus, formatCost } from "@batonsh/kernel"
+import type { BusMessageView } from "@batonsh/protocol"
 import { mix } from "@batonsh/themes"
-import type { KeyEvent, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
+import { type KeyEvent, resolveImageRenderProtocol, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import { useRenderer } from "@opentui/solid"
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js"
 import { agentLook, whoFn } from "../agent-style.ts"
 import { currentAutonomy } from "../autonomy.ts"
 import { type Completion, completions, fileMentions, quoteLeadingFiles } from "../completion.ts"
 import { useUi } from "../context.ts"
+import { dictationStore, spaced } from "../dictation/store.ts"
 import { editInEditor } from "../editor.ts"
 import { expandMentions } from "../file-index.ts"
 import { highlightRuns } from "../fuzzy.ts"
 import { composerConfig, HistoryCursor, historyFor } from "../input-history.ts"
 import { clip, FeedRenderer, type Line, type Seg, statusLine, width as sw } from "../lines.ts"
+import { createScrollback } from "../older.ts"
 import { busyTargets, directMessages, lastQueued, pendingSends, type SendView, sentLines } from "../outbox.ts"
 import { PasteStore } from "../paste.ts"
-import { BlockTxt } from "../ui/BlockTxt.tsx"
+import type { UiState } from "../state.ts"
+import { indexAt, offsetAt } from "../ui/atomic-chips.ts"
 import { Frame, innerSize } from "../ui/Frame.tsx"
-import { watermark } from "../ui/logo.ts"
+import { carrotMark, type PictureSpot, watermark } from "../ui/logo.ts"
 import { keyChar, MessageInput, setMessage } from "../ui/MessageInput.tsx"
+import { ScrollLines } from "../ui/ScrollLines.tsx"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
 import { type VimState, vimGlyph, vimKey } from "../vim.ts"
@@ -54,6 +60,17 @@ export function noteCommand(text: string): string | undefined {
   if (!t.startsWith("#")) return undefined
   const body = t.slice(1).trim()
   return body ? `/notes add ${body}` : undefined
+}
+
+/** A bus message as a feed item, one per message: an unchanged one keeps its drawn lines. */
+const busItems = new WeakMap<BusMessageView, FeedItem>()
+function busItem(m: BusMessageView): FeedItem {
+  let it = busItems.get(m)
+  if (!it) {
+    it = { kind: "bus", id: `b_${m.messageId}`, from: m.from, to: m.to, body: m.body, direction: "in", ts: m.ts }
+    busItems.set(m, it)
+  }
+  return it
 }
 
 /** How long the second esc has to clear the draft. */
@@ -87,6 +104,17 @@ export interface OrchestratorProps {
 /** Shown beside the input while the message's target is working. */
 const DELIVERY_HINT = " ⏎ auto · alt+⏎ steer"
 
+/** The draft outlives this pane (a layout change mounts a new one), so its pastes do too. */
+const pastes = new WeakMap<UiState, PasteStore>()
+function pastesOf(ui: UiState, root: string): PasteStore {
+  let s = pastes.get(ui)
+  if (!s) {
+    s = new PasteStore(root)
+    pastes.set(ui, s)
+  }
+  return s
+}
+
 export function Orchestrator(props: OrchestratorProps) {
   const ui = useUi()
   const renderer = useRenderer()
@@ -95,7 +123,7 @@ export function Orchestrator(props: OrchestratorProps) {
   const root = () => ui.run.projectRoot || process.cwd()
   const history = () => historyFor(root(), { size: cfg().historySize, scope: cfg().historyScope })
   const cursor = new HistoryCursor(history)
-  const paste = createMemo(() => new PasteStore(root()))
+  const paste = () => pastesOf(ui, root())
   const [search, setSearch] = createSignal<HistorySearch>()
   const [stash, setStash] = createSignal<string>()
   const [undo, setUndo] = createSignal<string>()
@@ -111,6 +139,13 @@ export function Orchestrator(props: OrchestratorProps) {
     ui.setVimMode(undefined)
     ui.setInputMode(undefined)
   })
+  const dictation = dictationStore(ui)
+  dictation.insert = (text) => {
+    if (!inputRef) return setDraft(spaced(text, ui.input(), ""))
+    const at = inputRef.cursorOffset
+    inputRef.insertText(spaced(text, inputRef.plainText.slice(0, at), inputRef.plainText.slice(at)))
+  }
+  onCleanup(() => dictation.dispose())
   let escAt = 0
   let escTimer: ReturnType<typeof setTimeout> | undefined
   let inputRef: TextareaRenderable | undefined
@@ -214,17 +249,18 @@ export function Orchestrator(props: OrchestratorProps) {
     const id = ui.run.orchestratorId
     return `${id}|${id ? (ui.run.agentVersions.get(id) ?? 0) : 0}|${ui.run.busVersion}|${ui.run.inputVersion}`
   })
+  const back = createScrollback(ui, () => ui.run.orchestratorId)
   const thread = createMemo(() => {
     threadKey()
     const id = ui.run.orchestratorId
     const items: FeedItem[] = id
-      ? [...foldWaits(collapseEchoes(ui.run.feed(id).items), ui.prefs.verbose === true, ui.run.agents.get(id)?.status === "busy"), ...directMessages(ui.run)]
+      ? [...foldWaits(collapseEchoes(back.feed()), ui.prefs.verbose === true, ui.run.agents.get(id)?.status === "busy"), ...directMessages(ui.run)]
       : [...directMessages(ui.run)]
     items.push(...ui.shellRuns())
-    for (const m of ui.run.bus.slice(-300)) {
+    for (const m of [...back.olderBus(), ...ui.run.bus]) {
       if (m.kind === "heartbeat" || m.kind === "progress") continue
       if (m.from === id || m.to === id) continue // already in the lead's own feed
-      items.push({ kind: "bus", id: `b_${m.messageId}`, from: m.from, to: m.to, body: m.body, direction: "in", ts: m.ts })
+      items.push(busItem(m))
     }
     items.sort((a, b) => a.ts - b.ts)
     return liveWaitLast(items)
@@ -273,7 +309,23 @@ export function Orchestrator(props: OrchestratorProps) {
 
   // per-item line cache: a streamed chunk re-renders only the item it changed
   const feedRenderer = new FeedRenderer()
+  // ui.logo_image: only as a real picture (Kitty / Sixel), never the engine's block art. It reports no event
+  // for the pixel size Sixel needs (and forgets it on resize): ask while an empty chat could show the carrot.
+  const pictureProtocol = () => {
+    const p = resolveImageRenderProtocol("auto", renderer.capabilities, !!renderer.resolution)
+    return p === "blocks" || process.env.BATON_NO_IMAGES === "1" ? undefined : p
+  }
+  const [picture, setPicture] = createSignal<"kitty" | "sixel">()
+  createEffect(() => {
+    if (!ui.config.ui.logo_image || thread().length > 0 || sent().length > 0) return
+    setPicture(pictureProtocol())
+    const timer = setInterval(() => setPicture(pictureProtocol()), 250)
+    onCleanup(() => clearInterval(timer))
+  })
+  // where body() left room for the carrot (empty chat only)
+  let spot: PictureSpot | undefined
   const body = createMemo(() => {
+    spot = undefined
     const t = ui.theme()
     const { width } = inner()
     const o = orch()
@@ -298,18 +350,33 @@ export function Orchestrator(props: OrchestratorProps) {
     let who = ""
     for (const a of ui.run.agents.values()) who += `${a.agentId}=${a.name}:${agentLook(ui, a).color},`
     const ctxKey = `${t.name}|${t.background}|${width}|${look}|${ctx.showThoughts}|${ctx.markdown}|${ui.prefs.syntax}|${ui.me ?? ""}|${who}`
-    for (const l of feedRenderer.render(thread().slice(-400), ctx, ctxKey).lines) lines.push(l)
+    const shown = back.recent(thread())
+    for (const l of back.topLine(ui)) lines.push(l)
+    for (const l of feedRenderer.render(shown, ctx, ctxKey).lines) lines.push(l)
     const mine = sent()
     const last = lastQueued(mine)
     for (const v of mine) lines.push(...sentLines(v, width, t, { last: v === last, me: ui.me }))
     // empty lead pane: what to do, plus a rotating tip (TIPS in Learn.tsx)
-    if (thread().length === 0 && mine.length === 0) {
+    const loading = ui.loading()
+    if (loading !== undefined) lines.push({ segs: [{ text: `loading the conversation… ${loading}%`, fg: t.textMuted }] })
+    else if (thread().length === 0 && mine.length === 0) {
       lines.push(...emptyPaneLines(ui, width, tipAt(ui.tipStart, ui.now())))
       // and the wordmark, faint, in the room left under them (gone with the first message)
-      lines.push(...watermark(t, width, bodyRows() - lines.length))
+      const free = bodyRows() - lines.length
+      const mark = ui.config.ui.logo_image && picture() && ui.prefs.icons !== "ascii" ? carrotMark(t, width, free) : undefined
+      if (mark) spot = { ...mark.spot, top: lines.length + mark.spot.top }
+      lines.push(...(mark?.lines ?? watermark(t, width, free)))
     }
     return lines
   })
+  const carrot = createMemo(
+    () => {
+      body()
+      return spot
+    },
+    undefined,
+    { equals: (a, b) => a?.top === b?.top && a?.left === b?.left && a?.width === b?.width },
+  )
 
   function bodyRows() {
     return Math.max(1, inner().height - inputRows() - Math.min(6, suggestions().length) - status().length)
@@ -432,6 +499,8 @@ export function Orchestrator(props: OrchestratorProps) {
         ],
       })
     }
+    const speech = dictation.line()
+    if (speech) out.push({ segs: speech })
     if (escHint())
       out.push({
         segs: [
@@ -572,6 +641,7 @@ export function Orchestrator(props: OrchestratorProps) {
 
   // ── esc: close what's open, leave vim insert mode, then esc twice to clear ──
   const onEscape = (): boolean => {
+    if (dictation.cancel()) return true
     if (search()) {
       endSearch(false)
       return true
@@ -581,9 +651,9 @@ export function Orchestrator(props: OrchestratorProps) {
       return true
     }
     if (vimOn() && vim().mode === "insert") {
-      const r = vimKey(vim(), ui.input(), inputRef?.cursorOffset ?? ui.input().length, "escape")
+      const r = vimKey(vim(), ui.input(), inputRef ? indexAt(inputRef) : ui.input().length, "escape")
       setVim(r.state)
-      if (inputRef) inputRef.cursorOffset = r.cursor
+      if (inputRef) inputRef.cursorOffset = offsetAt(inputRef, r.cursor)
       return true
     }
     if (!ui.input().trim()) return false
@@ -613,6 +683,9 @@ export function Orchestrator(props: OrchestratorProps) {
         return stashDraft()
       case "input.undoClear":
         return undoClear()
+      case "input.dictate":
+        void dictation.toggle()
+        return true
       case "input.escape":
         return onEscape()
     }
@@ -656,7 +729,8 @@ export function Orchestrator(props: OrchestratorProps) {
     setQueueSel(undefined)
     setUndo(undefined)
     setDraft("")
-    store.prune("")
+    // a stashed draft still needs its pastes
+    store.prune(stash() ?? "")
     if (vimOn()) setVim({ mode: "insert" })
     if (vimCommand(raw)) return
     let text = plain ? expanded : (noteCommand(expanded) ?? expanded)
@@ -867,6 +941,9 @@ export function Orchestrator(props: OrchestratorProps) {
   // swarm layout: `› <current task> ─────────── 76%` above the input, like a progress header
   const swarmHeader = () => {
     const t = ui.theme()
+    // this layout has no status rows: dictation takes the header while it runs
+    const speech = dictation.line()
+    if (speech) return toStyled([{ segs: speech }], props.width)
     const id = ui.run.orchestratorId
     const lastPrompt = id ? [...ui.run.feed(id).items].reverse().find((i) => i.kind === "user" && !i.text.startsWith("[baton]")) : undefined
     const ws = workers()
@@ -934,19 +1011,25 @@ export function Orchestrator(props: OrchestratorProps) {
         right={headerRight()}
         onMouseDown={props.onPaneClick}
       >
-        <scrollbox
-          ref={(r: ScrollBoxRenderable) => {
+        <ScrollLines
+          ref={(r) => {
             scroll = r
             ui.orchScroll.current = (dir) => scroll?.scrollBy(dir * Math.max(1, bodyRows() - 1))
           }}
           height={bodyRows()}
-          flexShrink={0}
-          stickyScroll
-          stickyStart="bottom"
-          scrollY
-        >
-          <BlockTxt lines={body()} width={inner().width - 1} />
-        </scrollbox>
+          fixed
+          lines={body()}
+          width={inner().width - 1}
+          onNearTop={back.more}
+          onFollow={back.following}
+        />
+        <Show when={carrot()}>
+          {(at: () => PictureSpot) => (
+            <box position="absolute" top={at().top} left={at().left} width={at().width} height={at().height}>
+              <image source={CARROT} width={at().width} height={at().height} fit="fit" protocol={picture()} />
+            </box>
+          )}
+        </Show>
         <Show when={status().length > 0}>
           <Txt height={status().length} wrapMode="none" value={toStyled(status(), inner().width)} />
         </Show>

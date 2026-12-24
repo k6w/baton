@@ -242,7 +242,7 @@ export function noSandboxArgs(env: Record<string, string | undefined> = process.
 }
 
 /** Start `exe` headless with a throwaway profile and connect to it. */
-export async function launchBrowser(exe: string, opts: { timeoutMs?: number } = {}): Promise<LaunchedBrowser> {
+export async function launchBrowser(exe: string, opts: { timeoutMs?: number; args?: string[] } = {}): Promise<LaunchedBrowser> {
   const profile = mkdtempSync(join(tmpdir(), "baton-browser-"))
   const headless = /headless[-_]shell/i.test(exe) ? "--headless" : "--headless=new"
   const proc = Bun.spawn(
@@ -266,6 +266,7 @@ export async function launchBrowser(exe: string, opts: { timeoutMs?: number } = 
       "--disable-breakpad",
       "--noerrdialogs",
       ...noSandboxArgs(),
+      ...(opts.args ?? []),
       "about:blank",
     ],
     // POSIX: its own process group, so closing it takes every helper process with it

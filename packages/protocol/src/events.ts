@@ -180,7 +180,11 @@ export const EventSchemas = {
     agents: z.array(z.string()).optional(),
   }),
   /** The daemon continued this run from a previous session. */
-  "run.resumed": z.object({ cwd: z.string() }),
+  "run.resumed": z.object({
+    cwd: z.string(),
+    /** The user opened a past run again (its budget counts from here), not Baton after a restart. */
+    byUser: z.boolean().optional(),
+  }),
 
   // agent lifecycle
   "agent.spawned": AgentInfo,

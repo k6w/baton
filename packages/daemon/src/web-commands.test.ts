@@ -264,8 +264,8 @@ test("streamer mode masks a panel command typed in the message box too", async (
 })
 
 describe("assets", () => {
-  test("images and fonts need no token and are cached", async () => {
-    for (const path of ["/assets/backdrop.jpg", "/assets/agents/openai.svg", "/assets/fonts/plex-sans.woff2"]) {
+  test("logos and fonts need no token and are cached", async () => {
+    for (const path of ["/assets/agents/claude-color.svg", "/assets/agents/openai.svg", "/assets/fonts/plex-sans.woff2"]) {
       const r = await fetch(`${base()}${path}`)
       expect([path, r.status]).toEqual([path, 200])
       expect(r.headers.get("cache-control")).toContain("max-age")
@@ -274,7 +274,7 @@ describe("assets", () => {
   })
 
   test("only the listed names", async () => {
-    for (const path of ["/assets/nope.svg", "/assets/agents/..%2F..%2Flogo.svg", "/assets/%2e%2e/%2e%2e/package.json"])
+    for (const path of ["/assets/nope.svg", "/assets/backdrop.jpg", "/assets/agents/..%2F..%2Flogo.svg", "/assets/%2e%2e/%2e%2e/package.json"])
       expect((await fetch(`${base()}${path}`)).status).toBe(404)
   })
 })

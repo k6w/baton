@@ -8,6 +8,7 @@ import { ensureRemote, remotePairing, remoteServer, restoreRemote, startRemoteOn
 import { DeviceStore } from "./remote-devices.ts"
 import { shareStore } from "./remote-shares.ts"
 import { Runtime } from "./runtime.ts"
+import { isWebSession } from "./web-session.ts"
 
 const runtimes: Runtime[] = []
 afterEach(async () => {
@@ -86,6 +87,22 @@ test("with autostart on, a restart still brings back what was running (--lan), n
   const last = setup({ autostart: true }, root)
   startRemoteOnBoot(last)
   expect(remoteServer(last)).toMatchObject({ lan: false, port })
+})
+
+test("a session held by its pages goes on after an update, not after a crash (whoever starts Baton then decides)", () => {
+  const root = mkdtempSync(join(tmpdir(), "baton-web-"))
+  const first = setup({}, root)
+  ensureRemote(first, { session: true })
+  stopRemote(first, { keep: true })
+  const updated = setup({}, root)
+  startRemoteOnBoot(updated, { updated: true })
+  expect(isWebSession(updated)).toBe(true)
+  stopRemote(updated, { keep: true })
+  const crashed = setup({}, root)
+  startRemoteOnBoot(crashed)
+  expect(remoteServer(crashed)).toBeDefined()
+  expect(isWebSession(crashed)).toBe(false)
+  stopRemote(crashed)
 })
 
 test("a daemon the system stops, or an ephemeral one, leaves the web view to come back", async () => {

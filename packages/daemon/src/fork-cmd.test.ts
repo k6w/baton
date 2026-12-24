@@ -143,7 +143,7 @@ describe("/revive", () => {
     const r = await reviveAgent(h.rt, "w")
     expect(r.state).toBe("revived")
     expect(r.info.name).toBe("w")
-    expect(r.info.agentId).not.toBe(a.agentId)
+    expect(r.info.agentId).toBe(a.agentId) // the same agent: its feed and checkpoints go on
     expect(h.fake("w").cfg.resumeId).toBe("sess-w-1")
     expect(h.rt.findAgent("w")?.info.agentId).toBe(r.info.agentId)
   })

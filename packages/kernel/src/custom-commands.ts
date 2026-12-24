@@ -37,6 +37,7 @@ export interface LoadedCommands {
 /** Names of the commands built into Baton (daemon and TUI): a custom file with one of these names is ignored. */
 export const BUILTIN_COMMAND_NAMES: ReadonlySet<string> = new Set([
   "features",
+  "dictate",
   "spawn",
   "roles",
   "skills",

@@ -241,16 +241,37 @@ function wrapInline(text: string, t: ResolvedTheme, base: Style, w: number, firs
   return lines
 }
 
+/** The finished part of a message that is still streaming: everything up to its last blank line between blocks. */
+export interface MarkdownResume {
+  src?: string
+  lines?: Line[]
+  /** What the lines were made for: another width, theme or option starts over. */
+  w?: number
+  t?: ResolvedTheme
+  syntax?: boolean
+}
+
 /**
  * Render Markdown to lines of at most `w` columns. Agent text is sanitized (no escape codes)
- * line by line first.
+ * line by line first. With `resume` (one per streaming message) only the text after the last
+ * finished block is parsed again, and the lines before it stay the same objects.
  */
-export function renderMarkdown(src: string, w: number, t: ResolvedTheme, base: Style = { fg: t.text }, opts: MarkdownOpts = {}): Line[] {
-  const text = src
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .map((l) => sanitize(l).replace(/\t/g, "  "))
-  const out: Line[] = []
+export function renderMarkdown(
+  src: string,
+  w: number,
+  t: ResolvedTheme,
+  base: Style = { fg: t.text },
+  opts: MarkdownOpts = {},
+  resume?: MarkdownResume,
+): Line[] {
+  const hit = resume?.src && resume.w === w && resume.t === t && resume.syntax === opts.syntax && src.startsWith(resume.src) ? resume : undefined
+  const start = hit?.src?.length ?? 0
+  // a line's own \r is dropped by sanitize
+  const raw = src.slice(start).split("\n")
+  const text = raw.map((l) => sanitize(l).replace(/\t/g, "  "))
+  const out: Line[] = hit?.lines?.slice() ?? []
+  /** The last blank line outside any block: nothing after it changes what came before. */
+  let safe: { row: number; lines: number } | undefined
   const blank = () => {
     if (out.length && out[out.length - 1]?.segs.length) out.push({ segs: [] })
   }
@@ -271,6 +292,8 @@ export function renderMarkdown(src: string, w: number, t: ResolvedTheme, base: S
     }
     if (!line.trim()) {
       blank()
+      // the last row may still grow
+      if (i < text.length - 1) safe = { row: i, lines: out.length }
       continue
     }
     const h = HEADING.exec(line)
@@ -328,6 +351,11 @@ export function renderMarkdown(src: string, w: number, t: ResolvedTheme, base: S
       i++
     }
     out.push(...wrapInline(para.replace(/\\$/, ""), t, base, w))
+  }
+  if (resume && safe) {
+    let end = start
+    for (let i = 0; i <= safe.row; i++) end += (raw[i] as string).length + 1
+    Object.assign(resume, { src: src.slice(0, end), lines: out.slice(0, safe.lines), w, t, syntax: opts.syntax })
   }
   while (out.length && !out[out.length - 1]?.segs.length) out.pop()
   return out

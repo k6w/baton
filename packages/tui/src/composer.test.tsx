@@ -1,5 +1,5 @@
 /** The composer: saved history + ctrl+r, @file completion, esc-esc / undo / stash, paste chips, vim, # notes, the queue list. */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -11,6 +11,9 @@ import { testRender } from "@opentui/solid"
 import { App } from "./App.tsx"
 import { UiContext } from "./context.ts"
 import { createUiState } from "./state.ts"
+
+// whole-app tests: 5 s is too tight on a busy machine
+setDefaultTimeout(30_000)
 
 let daemon: Daemon
 let client: BatonClient
@@ -37,6 +40,9 @@ beforeAll(async () => {
     overrides: { project: { name: "composer" }, bus: { heartbeat_s: 1 }, features: { notes: true } },
   })
   client = await BatonClient.open(daemon.socketPath, "test")
+  // the daemon looks for the installed agents 1.5 s after its start, which holds up this process (it runs in it):
+  // now, not in the middle of a test
+  await client.call("agents.detect", {})
   live = await client.live()
   await until(() => !!live.state.projectRoot)
 })
@@ -212,6 +218,105 @@ describe("composer", () => {
     await m.frame()
     expect(m.ui.input()).toBe("tiny")
     m.dispose()
+  })
+
+  test("a paste chip is one unit: no key gets inside it or cuts it in half, and it is sent whole", async () => {
+    const sent: string[] = []
+    const real = client.submit.bind(client)
+    client.submit = ((text: string) => {
+      sent.push(text)
+      return Promise.resolve({ routedTo: [] })
+    }) as typeof client.submit
+    try {
+      const m = await mount()
+      const k = m.t.mockInput
+      await m.frame()
+      const body = "long ".repeat(200).trim()
+      const start = async (before: string) => {
+        m.ui.setInput("")
+        await m.frame()
+        await k.typeText(before)
+        await k.pasteBracketedText(body)
+        await m.frame()
+      }
+      const box = async () => {
+        await m.frame()
+        return m.ui.input()
+      }
+      // also after characters two columns wide
+      for (const pre of ["see ", "日本語 "]) {
+        await start(pre)
+        expect(await box()).toMatch(/\[Pasted text #\d+ · 1 line\]$/)
+        const label = (await box()).slice(pre.length)
+        // left steps over it, right steps back, typing lands beside it
+        k.pressArrow("left")
+        await k.typeText("a")
+        expect(await box()).toBe(`${pre}a${label}`)
+        k.pressArrow("right")
+        await k.typeText("b")
+        expect(await box()).toBe(`${pre}a${label}b`)
+        // word left, twice: before the b, then before the chip
+        k.pressArrow("left")
+        k.pressArrow("left", { meta: true })
+        await k.typeText("c")
+        expect(await box()).toBe(`${pre}ac${label}b`)
+        k.pressEnter()
+        await until(() => sent.length > 0)
+        expect(sent.pop()).toBe(`${pre}ac${body}b`)
+        // delete in front of it takes it whole
+        await start(pre)
+        k.pressArrow("left")
+        k.pressKey("DELETE")
+        expect(await box()).toBe(pre)
+        // backspace and word delete behind it
+        for (const del of [() => k.pressBackspace(), () => k.pressKey("w", { ctrl: true })]) {
+          await start(pre)
+          del()
+          expect((await box()).trimEnd()).toBe(pre.trimEnd())
+        }
+        m.ui.setInput("")
+        await m.frame()
+      }
+      // a paste taken out stays out, whatever is typed after it
+      for (const words of ["why does Pasted text show up twice?", "see issue [Pasted text] handling", "step #1 · 12 lines of the log"]) {
+        await start("Pasted text: ")
+        k.pressBackspace()
+        await k.typeText(words)
+        await m.frame()
+        k.pressEnter()
+        await until(() => sent.length > 0)
+        expect(sent.pop()).toBe(`Pasted text: ${words}`)
+      }
+      // a stashed draft keeps its paste while another message goes out
+      await start("later ")
+      expect(m.ui.composerAction()?.("input.stash")).toBe(true)
+      await m.frame()
+      await k.typeText("quick one")
+      await m.frame()
+      k.pressEnter()
+      await until(() => sent.length > 0)
+      expect(sent.pop()).toBe("quick one")
+      await m.frame()
+      k.pressEnter()
+      await until(() => sent.length > 0)
+      expect(sent.pop()).toBe(`later ${body}`)
+      // vim: x on the chip takes it whole
+      m.ui.setPrefs("vim", true)
+      await start("v ")
+      k.pressEscape()
+      await m.frame()
+      await k.typeText("x")
+      expect(await box()).toBe("v ")
+      // and u brings it back, text and all
+      await k.typeText("u")
+      expect(await box()).toMatch(/^v \[Pasted text #\d+ · 1 line\]$/)
+      k.pressEnter()
+      await until(() => sent.length > 0)
+      expect(sent.pop()).toBe(`v ${body}`)
+      m.dispose()
+    } finally {
+      client.submit = real
+    }
   })
 
   test("# adds a team note; !! and # change the prompt glyph", async () => {

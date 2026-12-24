@@ -9,7 +9,12 @@
  * Logos are from LobeHub Icons (@lobehub/icons-static-png 1.97.1, MIT). The marks are
  * trademarks of their owners and are used only to identify which agent is running.
  */
+
+import carrot from "../assets/baton.png" with { type: "file" }
 import { LOGOS } from "./assets.ts"
+
+/** Baton's carrot (docs/assets/logo.svg without its tile, 256 px, transparent), for terminals to draw as a picture. */
+export const CARROT: string = carrot
 
 export type IconMode = "image" | "nerd" | "unicode" | "ascii"
 

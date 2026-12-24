@@ -115,6 +115,8 @@ export function forecastRun(o: {
   costUsd: number
   now: number
   budgetUsd?: number
+  /** What counts against the budget, when that isn't all of `costUsd` (a resumed run). */
+  budgetSpentUsd?: number
   /** ETAs of the agents still working. */
   busy: AgentEta[]
   agents?: Record<string, AgentEta>
@@ -127,9 +129,10 @@ export function forecastRun(o: {
   const f: RunForecast = { costUsd: o.costUsd, spendPerHour: rate, projectedUsd, remainingMs, agents: o.agents ?? {} }
   if (o.budgetUsd && o.budgetUsd > 0) {
     f.budgetUsd = o.budgetUsd
-    f.budgetUsed = o.costUsd / o.budgetUsd
-    f.budgetProjected = projectedUsd / o.budgetUsd
-    if (rate > 0) f.budgetHitInMs = Math.max(0, ((o.budgetUsd - o.costUsd) / rate) * 3_600_000)
+    const spent = o.budgetSpentUsd ?? o.costUsd
+    f.budgetUsed = spent / o.budgetUsd
+    f.budgetProjected = (projectedUsd - o.costUsd + spent) / o.budgetUsd
+    if (rate > 0) f.budgetHitInMs = Math.max(0, ((o.budgetUsd - spent) / rate) * 3_600_000)
   }
   return f
 }
@@ -149,7 +152,10 @@ export function formatEta(e: AgentEta | undefined): string {
 export function formatForecast(f: RunForecast): string {
   const money = (n: number) => (n >= 100 ? `$${Math.round(n)}` : `$${n.toFixed(2)}`)
   const parts = [`${money(f.spendPerHour)}/h`]
-  parts.push(`~${money(f.projectedUsd)}${f.budgetUsd ? ` of ${money(f.budgetUsd)}` : ""}`)
+  // next to a budget: the part of it that will be used
+  parts.push(
+    f.budgetUsd && f.budgetProjected !== undefined ? `~${money(f.budgetProjected * f.budgetUsd)} of ${money(f.budgetUsd)}` : `~${money(f.projectedUsd)}`,
+  )
   if (f.budgetHitInMs !== undefined && f.budgetUsd && f.budgetProjected !== undefined && f.budgetProjected >= 1)
     parts.push(`budget in ${formatEta({ etaMs: f.budgetHitInMs, confidence: 1, basis: "progress" }).replace(/^~/, "~") || "<1m"}`)
   return parts.join(" · ")

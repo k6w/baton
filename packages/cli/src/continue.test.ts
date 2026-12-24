@@ -42,3 +42,13 @@ test("runLabel: the user's name wins over the title", () => {
   expect(runLabel({ title: "fix login", name: "Login" })).toBe("Login")
   expect(runLabel({ title: "fix login" })).toBe("fix login")
 })
+
+test("lastRun: the run this daemon already continued is the last one (--continue must not go back to the one before)", () => {
+  const runs = [run({ runId: "now", startedAt: 10, lastActiveAt: 40, current: true, agents: 2 }), run({ runId: "b", startedAt: 20, lastActiveAt: 30 })]
+  expect(lastRun(runs)?.runId).toBe("now")
+})
+
+test("an old run resumed later is the latest: activity counts, not when it was started", () => {
+  const runs = [run({ runId: "b", startedAt: 20, lastActiveAt: 25 }), run({ runId: "a", startedAt: 10, lastActiveAt: 30, unfinished: true })]
+  expect(runToContinue(runs)?.runId).toBe("a")
+})

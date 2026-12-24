@@ -77,10 +77,11 @@ export function HistoryOverlay(props: { onClose: () => void }) {
     else if (k.name === "up" || ks === "k") setSel((s) => (n ? (s - 1 + n) % n : 0))
     else if (ks === "/") open("search")
     else if (!r) return
-    else if ((k.name === "return" || k.name === "enter" || ks === "r") && !r.current) {
+    else if (k.name === "return" || k.name === "enter" || ks === "r") {
       props.onClose()
+      // answered once its conversation is on screen (the open run too: that brings back a lead that is gone)
       void act(ui.client?.call("run.resume", { runId: r.runId }), (v) =>
-        v.agents.length ? `resumed ${v.agents.join(", ")}` : "nothing to resume (agents already running)",
+        v.agents.length ? `resumed ${v.agents.join(", ")}` : `"${clip(r.name ?? r.title, 40)}" is on screen`,
       )
     } else if (ks === "p") {
       props.onClose()
@@ -249,7 +250,7 @@ export function HistoryOverlay(props: { onClose: () => void }) {
                 text: r.current ? "● " : r.pinned ? "◆ " : r.unfinished ? "◐ " : r.continued ? "→ " : "  ",
                 fg: r.current ? ui.theme().success : ui.theme().accent,
               },
-              { text: ago(r.startedAt, ui.now()).padEnd(12), fg: ui.theme().textMuted },
+              { text: ago(r.lastActiveAt ?? r.startedAt, ui.now()).padEnd(12), fg: ui.theme().textMuted },
               { text: clip(r.name ?? r.title, r.continued ? 50 : 52), fg: ui.theme().text },
             ],
             right: `${r.agents}⚇ ${formatCost(r.costUsd)}`,

@@ -37,6 +37,33 @@ export interface RemoteShareInfo {
   watching?: number
 }
 
+/** Speech to text for the message box: what does it, and whether it can start now. */
+export interface DictationStatus {
+  /** setup: the local engine must be downloaded first (`offer`) · unsupported: no local engine for this platform. */
+  state: "ready" | "setup" | "installing" | "unsupported" | "off"
+  engine: "local" | "command" | "endpoint"
+  /** Only with `setup`: the user chose not to install it. Say so, and show `offer` only when they ask for it. */
+  declined?: true
+  /** Only with `setup`: nobody on this machine was told about dictation yet (they updated, or installed another way). Mention it once, then `dictation.seen`. */
+  news?: true
+  /** Where recordings are turned into text: "this machine", "your own command" or the endpoint's host. */
+  where: string
+  maxSeconds: number
+  /** The configured microphone (terminal app only). */
+  device?: string
+  model?: { id: string; title: string; blurb: string }
+  /** The models to choose from and what each would download: `bytes` is what is still missing (0 = already here). Also when ready, unless the config names the model. */
+  offer?: {
+    dir: string
+    engine: { name: string; license: string; source: string }
+    models: { id: string; title: string; blurb: string; license: string; source: string; bytes: number; hosts: string[] }[]
+  }
+  /** A download is running; while `state` is ready, for another model than the one in use. */
+  progress?: { done: number; total: number }
+  /** Why the last download failed. */
+  error?: string
+}
+
 /** How a message from the composer reaches a busy agent. */
 export type InputDelivery = "auto" | "steer" | "queue"
 
@@ -52,6 +79,8 @@ export const REQUIRED_PARAMS: Partial<Record<string, string[]>> = {
   "agent.sleep": ["agentId"],
   "btw.ask": ["question"],
   "btw.close": ["threadId"],
+  "dictation.setup": ["consent"],
+  "dictation.transcribe": ["wav"],
   "process.kill": ["agentId", "pid"],
   "leftovers.resolve": ["batchId", "end"],
   "leftovers.end": ["pid"],
@@ -379,7 +408,11 @@ export interface ControlMethods {
   }
   "state.snapshot": { params: Record<string, never> | undefined; result: Snapshot }
   "events.subscribe": {
-    params: { fromSeq?: number; types?: string[]; agentId?: string }
+    /**
+     * `slim` (with `fromSeq: 0` and no filter): for a client that only folds the events into a
+     * `RunState`: history comes without the output and tokens that state would drop again.
+     */
+    params: { fromSeq?: number; types?: string[]; agentId?: string; slim?: boolean }
     /** `replay`: the backlog from `fromSeq` follows in paced pages, ended by `events.replayed`. */
     result: { subscriptionId: string; lastSeq: number; replay?: boolean }
   }
@@ -430,7 +463,19 @@ export interface ControlMethods {
   "run.mode": { params: { mode: string }; result: { ok: true } }
   /** Start (or report) the web view. `qr` is the open URL as a QR code drawn in text. */
   "remote.start": {
-    params: { lan?: boolean; port?: number; rotate?: boolean; tls?: boolean; tailscale?: boolean } | undefined
+    params:
+      | {
+          lan?: boolean
+          port?: number
+          rotate?: boolean
+          tls?: boolean
+          tailscale?: boolean
+          /** The web view is the session's interface: a session-bound daemon lives as long as a page is open. */
+          session?: boolean
+          /** The link is for the desktop shortcut: the browser it pairs replaces the one of the last click. */
+          launcher?: boolean
+        }
+      | undefined
     result: {
       url: string
       /** The shared link token in the fragment ("legacy link"); without a fragment once that is revoked. */
@@ -558,6 +603,8 @@ export interface ControlMethods {
       runs: {
         runId: string
         startedAt: number
+        /** Its last event: a resumed run is as recent as what was last said in it. */
+        lastActiveAt: number
         endedAt?: number
         title: string
         agents: number
@@ -576,6 +623,8 @@ export interface ControlMethods {
         unfinished?: boolean
         /** This run continued an earlier run (plain `baton` auto-resumed it). */
         continued?: boolean
+        /** Runs folded into this one: earlier parts of the same conversation (older versions resumed into a new run). */
+        earlier?: string[]
       }[]
     }
   }
@@ -640,6 +689,18 @@ export interface ControlMethods {
     result: { btwId: string; threadId: string; agentId: string; agent: string; path: "fork" | "digest" }
   }
   "btw.close": { params: { threadId: string }; result: { ok: boolean } }
+  "dictation.status": { params: Record<string, never> | undefined; result: DictationStatus }
+  /** Download the local speech engine. `consent`: the user saw `offer` and agreed; anything but true is refused. */
+  "dictation.setup": { params: { consent: boolean; model?: string }; result: DictationStatus }
+  /** The user saw that dictation exists: `news` is not in the status again. */
+  "dictation.seen": { params: Record<string, never> | undefined; result: { ok: true } }
+  "dictation.cancel": { params: Record<string, never> | undefined; result: { ok: boolean } }
+  /** Delete the downloaded engine and models. */
+  "dictation.remove": { params: Record<string, never> | undefined; result: { freed: number } }
+  /** Recording began: load the model while the user speaks. */
+  "dictation.warm": { params: Record<string, never> | undefined; result: { ok: true } }
+  /** `wav`: base64, 16 kHz mono 16-bit. The text comes back to the caller only: no event, no message. */
+  "dictation.transcribe": { params: { wav: string }; result: { text: string } }
   /** What each agent has running (its process tree without its own CLI): pid, command, memory, cpu, age, port. Same sampler as resources.snapshot. */
   "processes.list": { params: { agent?: string; watch?: boolean } | undefined; result: ProcessesSnapshot }
   /** `/fork`: a new agent whose session is a fork of `source`'s, in a worktree seeded from the source's current files. */

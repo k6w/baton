@@ -4,6 +4,7 @@ import { LOCAL_COMMANDS } from "./completion.ts"
 export const CHROME_COMMANDS: Record<string, string> = {
   doctor: "/doctor — check your terminal, agents, logins and config (fix-it keys)",
   init: "/init — set up this project (baton init), then keep or discard what it wrote",
+  dictate: "/dictate [install|setup|stop|devices|remove] — speak a message: the text goes into the message box (alt+v)",
   vim: "/vim — vim-style normal / insert modes in the message box (toggle)",
   verbose: "/verbose — verbose transcripts: thoughts, full tool output (ctrl+o)",
   todos: "/todos — every agent's todo list (alt+t)",

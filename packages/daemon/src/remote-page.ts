@@ -1,20 +1,50 @@
 /**
- * The remote web app: one self-contained page (no external assets), black, for phones and
- * desktops alike. Talks to /api/* with the token from the URL fragment.
- * The parts live in ./web: the look (styles.ts), the icons (icons.ts) and the behaviour
- * (client.ts, embedded with toString() like the Markdown renderer).
+ * The remote web app: one page for phones and desktops alike, with its script, styles, icons and the agents'
+ * logos inside it. Only the fonts come from the daemon (/assets/…); without them it uses the system's. Talks to /api/* with the token from the URL fragment.
+ * The parts live in ./web: the look (styles.ts), icons and logos, and the behaviour (client.ts and what it
+ * imports, embedded with toString() like the Markdown renderer).
  */
 
 import { formatReviewBlock, reviewAddressed, reviewDiffLines, reviewHash, reviewLocation, reviewSelect } from "@batonsh/protocol"
 import { mdToHtml } from "./md-html.ts"
-import { webClient } from "./web/client.ts"
-import { expandPastes, fuzzyMatch, highlight, isLongPaste, pasteLabel, tabFor } from "./web/compose.ts"
+import { clientSource } from "./web/client.ts"
+import { fuzzyMatch, highlight, isLongPaste, pasteLabel, spending, tabFor, withPastes } from "./web/compose.ts"
 import { ICON_SPRITE, MARK_SVG } from "./web/icons.ts"
+import { LOGO_OF, LOGO_SPRITE } from "./web/logos.ts"
 import { readOnlyBadge, readOnlyCss, shareTokenFromHash, watchersText } from "./web/readonly.ts"
 import { STYLES } from "./web/styles.ts"
 
-/** The tab icon: the baton mark on the brand orange. */
-const FAVICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="#ff7b3a"/><g transform="translate(6 6)" color="#fff">${MARK_SVG.replace("<svg ", '<svg width="20" height="20" ')}</g></svg>`
+/** The logo: the mark on its black tile (docs/assets/logo.svg). */
+const LOGO = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="6.4"/>${MARK_SVG.replace("<svg ", '<svg x="6.3" y="3.87" width="22.47" height="22.47" ')}</svg>`
+const TILE = `<span class="tile">${LOGO}</span>`
+
+/** The self-contained helpers the script gets as `W.lib`, each embedded by name. */
+const HELPERS: Record<string, unknown> = {
+  mdToHtml,
+  fuzzyMatch,
+  highlight,
+  isLongPaste,
+  pasteLabel,
+  withPastes,
+  spending,
+  tabFor,
+  reviewDiffLines,
+  formatReviewBlock,
+  reviewAddressed,
+  reviewLocation,
+  reviewSelect,
+  reviewHash,
+  shareTokenFromHash,
+  readOnlyBadge,
+  watchersText,
+}
+const LIB = `{ LOGO_OF: ${JSON.stringify(LOGO_OF)}, ${Object.entries(HELPERS)
+  .map(([name, f]) => `${name}: ${String(f)}`)
+  .join(", ")} }`
+const icon = (name: string, cls = "") => `<svg class="i${cls && ` ${cls}`}" aria-hidden="true"><use href="#i-${name}"/></svg>`
+
+/** The page's script as embedded. */
+export const REMOTE_SCRIPT = clientSource(LIB)
 
 export const REMOTE_PAGE = `<!doctype html>
 <html lang="en">
@@ -22,51 +52,66 @@ export const REMOTE_PAGE = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="referrer" content="no-referrer">
-<meta name="theme-color" content="#09090a">
+<meta name="theme-color" content="#000000">
 <meta name="color-scheme" content="dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<title>baton</title>
-<link rel="icon" href="data:image/svg+xml,${encodeURIComponent(FAVICON)}">
+<title>Baton</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/assets/app/apple-touch-icon.png">
+<link rel="icon" id="fav" href="data:image/svg+xml,${encodeURIComponent(LOGO)}">
 <style>${readOnlyCss()}
 ${STYLES}</style>
 </head>
 <body>
 ${ICON_SPRITE}
+${LOGO_SPRITE}
 <div class="app" id="app">
-  <aside class="side" id="side" aria-label="Run">
-    <div class="grab" aria-hidden="true"></div>
-    <div class="brand"><div class="mark">${MARK_SVG}</div><span class="wordmark">baton</span><span class="conn" id="conn"><span class="led warn"></span><span class="sr">Connecting…</span></span>
-      <button class="btn ghost icon mob-only close" type="button" data-menu aria-label="Close menu">${'<svg class="i"><use href="#i-x"/></svg>'}</button></div>
-    <div class="project" id="proj"></div>
-    <div class="auto-slot" id="autoSlot"><div class="switch" id="auto" role="radiogroup" aria-label="Autonomy"></div></div>
-    <nav class="nav" id="nav" aria-label="Views"></nav>
-    <div class="side-h"><span id="agentsH">Agents</span><button type="button" data-cmd="/spawn " title="Start agents" aria-label="Start agents">${'<svg class="i sm"><use href="#i-plus"/></svg>'}</button></div>
-    <nav class="agents-nav" id="agentsNav" aria-labelledby="agentsH"></nav>
-    <div class="side-foot" id="foot"></div>
+  <aside class="side pane" id="side" aria-label="Team">
+    <div class="brand">${TILE}<div id="proj"><b>Baton</b></div></div>
+    <div id="teamActs"></div>
+    <nav class="tree" id="agentsNav" aria-label="Agents"><div class="skel pad" aria-hidden="true"><i></i><i></i><i></i></div></nav>
+    <div class="foot" id="foot"></div>
   </aside>
   <main class="main">
-    <div class="runhead" id="runhead"><div class="rh-run" id="rhrun"></div><div class="rh-ctl"><span class="rh-lab" aria-hidden="true">Autonomy</span><span class="auto-home" id="rhctl"></span><span class="vm-wrap"><button class="btn sm ghost" type="button" data-viewmenu aria-haspopup="menu" aria-expanded="false" aria-controls="vmenu">${'<svg class="i xs"><use href="#i-eye"/></svg>'} View</button><div class="vmenu" id="vmenu" role="menu" aria-label="View" hidden></div></span><button class="btn sm ghost" data-palette type="button" aria-label="Open command menu" aria-keyshortcuts="Control+K">${'<svg class="i xs"><use href="#i-cmd"/></svg>'} <kbd>Ctrl K</kbd></button></div></div>
-    <header class="bar" id="bar"></header>
-    <div id="banner" role="status"></div>
-    <div class="scroll" id="scroll"><div class="content" id="content"></div></div>
-    <button class="btn sm jump" id="jump" type="button" hidden>${'<svg class="i xs"><use href="#i-down"/></svg>'} Jump to latest</button>
+    <div class="stage pane">
+      <header class="top" id="runhead"><div class="bar" id="bar"></div><nav class="nav" id="nav" aria-label="Views"></nav><button class="ib more-b" id="more" type="button" data-menu aria-haspopup="dialog" aria-expanded="false" aria-label="Actions and details" title="Actions and details">${icon("run")}</button></header>
+      <div id="roBadge"></div>
+      <span class="conn off" data-conn role="status"><span class="spin"></span>Connecting…</span>
+      <div id="banner" role="status"></div>
+      <div class="scroll" id="scroll"><div class="content" id="content"><div class="skel" aria-busy="true"><i></i><i></i><i></i></div></div></div>
+      <button class="btn sm jump" id="jump" type="button" hidden>${icon("down")}Latest</button>
+    </div>
+    <section class="ask" id="ask" aria-label="Waiting for you" hidden></section>
     <form class="composer" id="composer" autocomplete="off">
       <div class="suggest" id="suggest" role="listbox" aria-label="Suggestions" hidden></div>
-      <div class="cbox">
-        <div class="pastes" id="pastes" hidden></div>
-        <textarea id="text" rows="1" placeholder="Give the lead a task…" aria-label="Message" aria-describedby="to" aria-autocomplete="list" aria-controls="suggest" enterkeyhint="send" autocapitalize="sentences"></textarea>
-        <div class="crow"><span class="to" id="to"></span><span class="dlv" id="dlv" role="group" aria-label="While it's working" hidden><button type="button" data-dlv="auto" class="on" aria-pressed="true" title="Steer into its turn when it can, else wait">Auto</button><button type="button" data-dlv="steer" aria-pressed="false" title="Into the turn it's running now">Steer</button><button type="button" data-dlv="queue" aria-pressed="false" title="Wait until its turn ends">Queue</button></span><span class="grow"></span><span class="hint"><kbd>Enter</kbd> send · <kbd>Shift Enter</kbd> new line · <span class="h-hist"><kbd>↑</kbd> history ·</span> <kbd>@</kbd> agent or file · <kbd>/</kbd> command</span>
-          <button class="btn pri icon send" type="submit" title="Send" aria-label="Send message">${'<svg class="i"><use href="#i-send"/></svg>'}</button></div>
+      <div class="pastes" id="pastes" hidden></div>
+      <div class="dict" id="dict" hidden></div>
+      <textarea id="text" rows="2" placeholder="Give the team a task" aria-label="Message" aria-autocomplete="list" aria-controls="suggest" enterkeyhint="send" autocapitalize="sentences"></textarea>
+      <div class="cbar">
+        <button class="ib" type="button" data-attach aria-haspopup="dialog" aria-label="Attach a file" title="Attach a file">${icon("clip")}</button>
+        <button class="ib slash" type="button" data-commands aria-haspopup="dialog" aria-label="Commands" title="Commands (Ctrl K)">/</button>
+        <button class="ib mic" id="mic" type="button" aria-pressed="false" aria-label="Dictate" title="Dictate (Alt V)">${icon("mic")}</button>
+        <button class="chip to" id="to" type="button" data-to aria-haspopup="dialog"></button>
+        <button class="chip model" id="model" type="button" data-model="" aria-haspopup="dialog"></button>
+        <span class="grow"></span>
+        <div class="sendbox" id="sendbox"><button class="send" id="send" type="submit" disabled>Send</button><button class="send" id="dlv" type="button" data-dlv aria-haspopup="dialog" aria-label="How to send it while the agent works" title="How to send it" hidden>${icon("chev", "chev")}</button></div>
       </div>
     </form>
   </main>
-  <aside class="insp" id="insp" aria-label="Details"></aside>
+  <div id="scrim"></div>
+  <aside class="insp pane" id="insp" aria-label="Actions and details">
+    <div class="grab" aria-hidden="true"></div>
+    <div class="sheet-h"><button class="ib close" type="button" data-menu aria-label="Close">${icon("x")}</button></div>
+    <div class="insp-b" id="inspB"><div class="skel" aria-hidden="true"><i></i><i></i><i></i></div></div>
+  </aside>
 </div>
 <nav class="tabbar" id="tabbar" aria-label="Views"></nav>
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 <div class="sr" id="announce" role="status" aria-live="polite"></div>
 <div id="layer"></div>
-<script>(${webClient.toString()})(${mdToHtml.toString()}, { fuzzyMatch: ${fuzzyMatch.toString()}, highlight: ${highlight.toString()}, isLongPaste: ${isLongPaste.toString()}, pasteLabel: ${pasteLabel.toString()}, expandPastes: ${expandPastes.toString()}, tabFor: ${tabFor.toString()}, reviewDiffLines: ${reviewDiffLines.toString()}, formatReviewBlock: ${formatReviewBlock.toString()}, reviewAddressed: ${reviewAddressed.toString()}, reviewLocation: ${reviewLocation.toString()}, reviewSelect: ${reviewSelect.toString()}, reviewHash: ${reviewHash.toString()}, shareTokenFromHash: ${shareTokenFromHash.toString()}, readOnlyBadge: ${readOnlyBadge.toString()}, watchersText: ${watchersText.toString()} })</script>
+<script>(() => {
+${REMOTE_SCRIPT}
+})()</script>
 </body>
 </html>`

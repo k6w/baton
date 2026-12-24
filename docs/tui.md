@@ -15,6 +15,7 @@ The message box at the top talks to the lead. Start with `@name` to talk to one 
 | New line | <kbd>ctrl</kbd>+<kbd>j</kbd>, or <kbd>shift</kbd>+<kbd>enter</kbd> in terminals with the kitty keyboard protocol |
 | Mention a file | `@` and part of its path: completion is fuzzy over the project's files (`git ls-files`, up to 100,000). When you send it, Baton adds the file's content to the message, so the agent needn't read it: 100 KB per file, 400 KB per message. A folder lists its entries. Binary files, files outside the project and oversized ones are left out with a note. The message still shows `@path` as you typed it. `ui.mentions_expand = true` does the same in the box itself, for text files up to 16 KB. |
 | Attach an image | <kbd>ctrl</kbd>+<kbd>v</kbd> pastes the clipboard's image; drag an image file into the box, or type `@shot.png`. It shows as `[image 1: shot.png 240 KB]`, and <kbd>backspace</kbd> removes it. PNG, JPEG, GIF or WebP files inside the project only: up to 8 per message, 5 MB each. Claude, Codex and the Baton agent on a vision model get the picture; other agents get the saved file's path. |
+| Speak instead of typing | <kbd>alt</kbd>+<kbd>v</kbd> or <kbd>f8</kbd>, again to stop, <kbd>esc</kbd> to cancel. The text lands in the box and is not sent. Private and offline after a one-time download ([Dictation](dictation.md)). |
 | Complete a command or agent | `/` or `@`, then <kbd>tab</kbd> |
 | Use an earlier message | <kbd>↑</kbd> / <kbd>↓</kbd>, or <kbd>ctrl</kbd>+<kbd>r</kbd> to search (again for older matches). History is kept per project across restarts (`ui.history_size`, default 1000; `ui.history_scope = "global"` shares one). |
 | Clear the box | <kbd>esc</kbd> twice; <kbd>ctrl</kbd>+<kbd>z</kbd> brings it back |
@@ -241,6 +242,9 @@ is hidden on narrower ones. Previews use read-only control ops (`preview.merge`,
   to `$9` are the words (quotes group). Front matter sets a `description` and an `agent` (who gets the prompt; the lead
   by default). Built-in commands always win, and a project's files need `baton trust`.
 - The empty lead pane shows a rotating tip, and `/guide` has short lessons.
+- **Carrot logo** (`/settings` → Looks, or `ui.logo_image = true`; off by default) draws Baton's carrot beside the
+  wordmark in an empty chat. It needs a terminal that can show images (Kitty or Sixel graphics); others look
+  as before ([configuration](configuration.md)).
 
 ## Closing Baton
 

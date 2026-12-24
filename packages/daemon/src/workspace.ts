@@ -104,6 +104,13 @@ export interface MergeOutcome {
 
 type Cfg = BatonConfig["workspace"]
 
+/** What became of a removed agent's worktree. `retry`: something still held the folder. */
+export interface Removal {
+  kept: boolean
+  reason?: string
+  retry?: () => Promise<Removal>
+}
+
 /** Where two agents' changes overlap (see WorkspaceManager.overlap). */
 export interface Overlap {
   lines: number
@@ -161,7 +168,8 @@ export class WorkspaceManager {
   constructor(
     readonly projectRoot: string,
     private cfg: Cfg,
-    private runId: string,
+    /** The run new branches are named after (it changes with /new and when a past run is resumed). */
+    public runId: string,
     private readonly undoKeep = UNDO_KEEP,
   ) {}
 
@@ -867,7 +875,7 @@ export class WorkspaceManager {
   }
 
   /** Remove the agent's worktree according to `workspace.cleanup`. */
-  async remove(agentId: string): Promise<{ kept: boolean; reason?: string }> {
+  async remove(agentId: string): Promise<Removal> {
     const ws = this.byAgent.get(agentId)
     this.byAgent.delete(agentId)
     // before the folder goes: an open watch handle can keep it from being deleted (Windows)
@@ -888,12 +896,20 @@ export class WorkspaceManager {
       const why = msg.trim().split("\n").filter(Boolean).at(-1) ?? msg
       return { kept: true, reason: `couldn't check ${ws.path} for unmerged work, so it was kept (branch ${ws.branch}): ${why}` }
     }
+    // the folder is gone already (deleted by hand): nothing to check it with, so the branch decides
+    return this.retire(ws, hasChanges, !existsSync(ws.root ?? ws.path))
+  }
+
+  /** Delete the folder (and the branch, when nothing on it is unmerged). `saved`: what an earlier try committed. */
+  private async retire(ws: Workspace, hasChanges: boolean, missing: boolean, saved?: string): Promise<Removal> {
     // the folder goes either way; unmerged work is first committed to the branch (resume restores it)
     const wtRoot = ws.root ?? ws.path
-    // the folder is gone already (deleted by hand): nothing to check it with, so the branch decides
-    const missing = !existsSync(wtRoot)
+    // a later try: the folder went meanwhile and another agent works at that path now
+    if ([...this.byAgent.values()].some((w) => w.mode === "worktree" && (w.root ?? w.path) === wtRoot)) return { kept: false }
     const r = await retireWorktree(this.projectRoot, wtRoot, { dir: ws.path, exclude: ws.exclude, name: ws.agentName })
-    if (!r.removed) return { kept: true, reason: `${ws.agentName}'s worktree ${wtRoot}: ${r.reason}` }
+    r.saved ??= saved
+    if (!r.removed)
+      return { kept: true, reason: `${ws.agentName}'s worktree ${wtRoot}: ${r.reason}`, retry: () => this.retire(ws, hasChanges, missing, r.saved) }
     // what was saved is exactly what the branch holds now: it stays unless it is nothing but the base
     // (the uncommitted files the agent started with); judged on the saved commit, so a late write is never lost
     if (r.saved && !hasChanges && ws.base) hasChanges = await savedWorkStays(this.projectRoot, ws.base, r.saved)

@@ -3,11 +3,12 @@
  * (simulated agents, no tokens) and the real <App>, mounted in OpenTUI's test renderer and driven
  * with its mock keyboard. Nothing is typed into a real terminal and no window is opened.
  *
- *   bun scripts/media/capture.tsx <plan> <out-dir>     plans: video, views
+ *   bun scripts/media/capture.tsx <plan> <out-dir>     plans: video, views, web
  *
  * Writes <out-dir>/<plan>.jsonl: one frame per line, `{ t, name?, cols, rows, lines }`, where each
  * line is a list of `[text, fg, bg, attributes, width]` spans. `scripts/media/render.ts` turns the
- * frames into PNGs and video. Config and state live in fresh temp dirs, never your own.
+ * frames into PNGs and video. `web` photographs the web view of the same demo in a headless browser
+ * instead, straight to PNG. Config and state live in fresh temp dirs, never your own.
  */
 import { execFileSync } from "node:child_process"
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
@@ -22,6 +23,7 @@ import { loadTheme } from "../../packages/themes/src/index.ts"
 import { App } from "../../packages/tui/src/App.tsx"
 import { UiContext } from "../../packages/tui/src/context.ts"
 import { createUiState } from "../../packages/tui/src/state.ts"
+import { openPage } from "./shoot.ts"
 
 const [plan = "video", outDir = join(tmpdir(), "baton-media-frames")] = process.argv.slice(2)
 const COLS = Number(process.env.MEDIA_COLS) || 150
@@ -58,6 +60,8 @@ git("commit", "-q", "-m", "init")
 process.env.BATON_CONFIG_DIR = mkdtempSync(join(base, "config-"))
 process.env.BATON_STATE_DIR = mkdtempSync(join(base, "state-"))
 process.env.BATON_USER = "you"
+// your own MCP servers (~/.claude.json) would be named in the lead's conversation
+process.env.BATON_CLAUDE_HOME = base
 
 const daemon = await startDaemon({
   projectRoot: root,
@@ -259,6 +263,45 @@ if (plan === "video") {
   await wait(400)
   await wait(800)
   await snap("grid-done")
+} else if (plan === "web") {
+  recording = false
+  approver = false
+  await type("fix the login redirect and add a test, ask me")
+  keys.pressEnter()
+  await wait(15000, () => !!question())
+  const { openUrl } = await client.call("remote.start", {})
+  const [desktop, phone] = await Promise.all([openPage(openUrl, 1440, 900, 2), openPage(openUrl, 412, 915, 2, true)])
+  const save = async (page: typeof desktop, name: string) => {
+    await wait(700)
+    writeFileSync(join(outDir, `${name}.png`), await page.shot())
+    console.log(`still ${name} at ${((Date.now() - t0) / 1000).toFixed(1)} s`)
+  }
+  try {
+    // a first visit asks for a name: give it one and start again (the page has kept its token)
+    for (const p of [desktop, phone]) {
+      await p.until("document.querySelector('.gate, #scroll')")
+      await p.evaluate(`(localStorage.setItem("baton:name", '"you"'), setTimeout(() => location.reload(), 0), 0)`)
+    }
+    await wait(1500)
+    for (const p of [desktop, phone]) await p.until("document.querySelector('#scroll') && !document.querySelector('.gate')")
+    const go = (p: typeof desktop, route: string) => p.evaluate(`(location.hash = "#/${route}", dispatchEvent(new PopStateEvent("popstate")))`)
+    await Promise.all([go(desktop, "inbox"), go(phone, "inbox")])
+    await wait(600)
+    await desktop.evaluate(`[...document.querySelectorAll("#scroll button, #scroll label")].find((e) => /CSS variables/.test(e.textContent))?.click()`)
+    await save(desktop, "web-desktop")
+    await save(phone, "web-inbox")
+    keys.pressKey("a", { ctrl: true })
+    await wait(500)
+    await answerQuestion(200)
+    const claude = [...live.state.agents.values()].find((a) => a.name === "claude-1")
+    await go(phone, `agent/${claude?.agentId}`)
+    await wait(3500)
+    await phone.evaluate(`document.querySelector("textarea").focus()`)
+    await phone.evaluate(`document.execCommand("insertText", false, "also cover the //evil.com case")`)
+    await save(phone, "web-phone")
+  } finally {
+    await Promise.all([desktop.close(), phone.close()])
+  }
 }
 
 off()

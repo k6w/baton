@@ -516,6 +516,25 @@ token ${secret} rejected`,
     if (process.platform !== "win32") expect(statSync(file).mode & 0o077).toBe(0)
   })
 
+  test("each click on the desktop shortcut replaces the device of the last one, unless a page still uses it", () => {
+    let t = 1_000_000
+    const store = new DeviceStore(`${d.runtime.projectRoot}-launcher`, () => t)
+    const click = (open: string[] = []) => {
+      t += 120_000
+      return store.pair(store.newCode(true).code, "Edge", "", true, (id) => open.includes(id))!.device.id
+    }
+    const phone = store.pair(store.newCode().code, "phone")!.device.id
+    const a = click()
+    const b = click()
+    expect(store.list().map((x) => x.id)).toEqual([phone, b])
+    const c = click([b])
+    expect(store.list().map((x) => x.id)).toEqual([phone, b, c])
+    expect(a).not.toBe(b)
+    // the link opened on another machine is a device like any other
+    store.pair(store.newCode(true).code, "laptop", "10.0.0.5", false, () => false)
+    expect(store.list().length).toBe(4)
+  })
+
   test("pairing codes expire after 10 minutes", () => {
     let t = 1_000_000
     const store = new DeviceStore(`${d.runtime.projectRoot}-clock`, () => t)

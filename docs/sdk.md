@@ -30,7 +30,7 @@ for await (const e of baton.events({ types: ["bus.*"] })) console.log(e.data)
 The protocol is JSON-RPC 2.0 over a Unix socket at `<project>/.baton/run/baton.sock` (or a path in `/tmp` for
 deeply nested projects; see `.baton/run/socket-path`), one JSON message per line. Methods:
 
-`hello` · `state.snapshot` · `events.subscribe {fromSeq?, types?, agentId?}` · `events.unsubscribe` ·
+`hello` · `state.snapshot` · `events.subscribe {fromSeq?, types?, agentId?, slim?}` · `events.unsubscribe` ·
 `events.query` · `input.submit {text}` · `agent.spawn` · `agent.prompt {agentId, text, delivery?}` ·
 `agent.interrupt` · `agent.kill` · `agent.rename` · `agents.detect` · `bus.send` · `permission.respond` ·
 `run.mode` · `config.get` · `daemon.shutdown`. Events arrive as `event` notifications. The types are in

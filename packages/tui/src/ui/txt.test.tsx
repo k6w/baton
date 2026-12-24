@@ -79,13 +79,13 @@ test("toStyled: cached rows and results match a fresh conversion, and change wit
   expect(w40.startsWith("a very long row that will be clipped")).toBe(true)
 })
 
-test("BlockTxt draws the same frame as one Txt while the tail grows and shrinks", async () => {
-  const { BlockTxt, BLOCK_ROWS } = await import("./BlockTxt.tsx")
+test("ScrollLines draws the same frame as one Txt while the tail grows and shrinks", async () => {
+  const { BLOCK_ROWS, ScrollLines } = await import("./ScrollLines.tsx")
   const make = (n: number) => Array.from({ length: n }, (_, i) => L(`row ${i}`))
   const [lines, setLines] = createSignal(make(BLOCK_ROWS * 2 + 5))
   const H = BLOCK_ROWS * 3
   const one = await testRender(() => <Txt value={toStyled(lines(), 12)} />, { width: 14, height: H })
-  const blocks = await testRender(() => <BlockTxt lines={lines()} width={12} />, { width: 14, height: H })
+  const blocks = await testRender(() => <ScrollLines lines={lines()} width={12} height={H} fixed />, { width: 14, height: H })
   const frames = async () => {
     await one.renderOnce()
     await blocks.renderOnce()

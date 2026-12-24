@@ -12,13 +12,18 @@ import { useUi } from "../context.ts"
 import { enableTreeSitter, highlightVersion } from "../highlight.ts"
 import { checkpointSegs, contextGauge, FeedRenderer, identityLines, type Line, type Seg, statusLine } from "../lines.ts"
 import { contextPct } from "../models.ts"
+import { createScrollback } from "../older.ts"
 import { setPsFilter } from "../processes.ts"
 import { Frame, innerSize } from "../ui/Frame.tsx"
 import { maskText } from "../ui/mask.ts"
+import { ScrollLines } from "../ui/ScrollLines.tsx"
 import { segs, toStyled } from "../ui/styled.ts"
 import { Txt } from "../ui/Txt.tsx"
 import { foldWaits, hasLiveWait } from "../waits.ts"
 import { findMatches, highlight, lineText } from "../zoom-text.ts"
+
+/** Rows an expanded diff or output shows at first; enter on the call shows all of it. */
+const LONG = 400
 
 export function ZoomView(props: { agentId: string; width: number; height: number }) {
   const ui = useUi()
@@ -43,11 +48,13 @@ export function ZoomView(props: { agentId: string; width: number; height: number
   const verbose = () => ui.prefs.verbose === true
   // tool calls are collapsed to one row; enter expands the selected one, e all of them
   const [expanded, setExpanded] = createSignal<ReadonlySet<string>>(new Set())
+  const [full, setFull] = createSignal<ReadonlySet<string>>(new Set())
   const [allOpen, setAllOpen] = createSignal(false)
   const [selected, setSelected] = createSignal<string | undefined>()
+  const back = createScrollback(ui, () => props.agentId)
   const items = createMemo(() => {
     ver()
-    return foldWaits(collapseEchoes(ui.run.feed(props.agentId).items), verbose(), agent()?.status === "busy")
+    return back.recent(foldWaits(collapseEchoes(back.feed()), verbose(), agent()?.status === "busy"))
   })
   /** Tool calls the cursor can visit (the TodoWrite call is drawn as its todo list). */
   const tools = createMemo(() =>
@@ -74,23 +81,27 @@ export function ZoomView(props: { agentId: string; width: number; height: number
       showThoughts: true,
       markdown: ui.prefs.markdown,
       syntax: syntax(),
+      codeVersion: hlVer(),
       verbose: verbose(),
       now: hasLiveWait(items()) ? ui.now() : undefined,
       collapsible: true,
       expanded: open ? { has: () => true } : exp,
+      full: full(),
       verboseKey: ui.keymap.keysFor("view.verbose")[0] ?? "ctrl+o",
-      maxDiffLines: Number.POSITIVE_INFINITY,
-      maxOutputLines: 400,
+      maxDiffLines: LONG,
+      maxOutputLines: LONG,
       who: whoFn(ui),
       me: ui.me,
     }
-    const ctxKey = `${t.name}|${t.background}|${width}|${l.look}|${ui.prefs.markdown}|${ctx.syntax}|${ctx.verbose}|${open}|${hlVer()}`
+    const ctxKey = `${t.name}|${t.background}|${width}|${l.look}|${ui.prefs.markdown}|${ctx.syntax}|${ctx.verbose}|${open}`
     const blank: Seg = { text: " " }
     const cursor: Seg = { text: "▌", fg: l.color ?? t.accent }
     const feed = renderer.render(items(), ctx, ctxKey, (it) => (it.id === sel ? cursor : blank))
-    const headLen = head.length + 1
+    // who this is, once; above older messages a line says there are more
+    const above = back.topLine(ui)
+    const headLen = head.length + 1 + above.length
     starts = feed.starts
-    return { lines: [...head, { segs: [{ text: "" }] }, ...feed.lines], headLen }
+    return { lines: [...head, { segs: [{ text: "" }] }, ...above, ...feed.lines], headLen }
   })
   const lines = () => rendered().lines
   const scrollToTool = (id: string) => {
@@ -105,10 +116,16 @@ export function ZoomView(props: { agentId: string; width: number; height: number
     const cur = selected()
     const i = cur ? ids.indexOf(cur) : -1
     // nothing selected yet: start at the newest call (where the view usually is)
+    if (i === 0 && dir < 0) back.more()
     const next = i < 0 ? ids.length - 1 : Math.max(0, Math.min(ids.length - 1, i + dir))
     const id = ids[next] as string
     setSelected(id)
     queueMicrotask(() => scrollToTool(id))
+  }
+  /** More rows than an expanded call shows at first. */
+  const isLong = (id: string) => {
+    const it = items().find((x) => x.id === id)
+    return it?.kind === "tool" && (it.diffs.reduce((n, d) => n + d.lines.length, 0) > LONG || (it.output?.split("\n").length ?? 0) > LONG)
   }
   const toggleTool = () => {
     const ids = tools()
@@ -116,6 +133,12 @@ export function ZoomView(props: { agentId: string; width: number; height: number
     const id = sel && ids.includes(sel) ? sel : ids[ids.length - 1]
     if (!id) return
     setSelected(id)
+    const isOpen = allOpen() || expanded().has(id)
+    if (isOpen && !full().has(id) && isLong(id)) {
+      setFull(new Set(full()).add(id))
+      return
+    }
+    if (full().has(id)) setFull(new Set([...full()].filter((x) => x !== id)))
     if (allOpen()) {
       // leaving "all expanded": keep everything but this one open
       setAllOpen(false)
@@ -188,7 +211,10 @@ export function ZoomView(props: { agentId: string; width: number; height: number
     scroll.stickyScroll = false
     scroll.scrollTo(Math.max(0, (m[idx] as number) - 3))
   }
-  const transcript = () => lines().map(lineText).join("\n")
+  const transcript = () => {
+    back.all()
+    return lines().map(lineText).join("\n")
+  }
   const lastMessage = () => {
     const items = ui.run.feed(props.agentId).items
     for (let i = items.length - 1; i >= 0; i--) {
@@ -201,6 +227,7 @@ export function ZoomView(props: { agentId: string; width: number; height: number
   ui.setZoomAction((id) => {
     switch (id) {
       case "zoom.search":
+        back.all()
         setTimeout(() => setSearching(true), 0)
         break
       case "zoom.next":
@@ -213,6 +240,8 @@ export function ZoomView(props: { agentId: string; width: number; height: number
         if (scroll) {
           scroll.stickyScroll = false
           scroll.scrollTo(0)
+          // the very start of the conversation: read what isn't here yet
+          void back.toStart().then(() => setTimeout(() => !scroll?.stickyScroll && scroll?.scrollTo(0), 50))
         }
         break
       case "zoom.bottom":
@@ -292,19 +321,17 @@ export function ZoomView(props: { agentId: string; width: number; height: number
       ]}
       right={usage()}
     >
-      <scrollbox
-        ref={(r: ScrollBoxRenderable) => {
+      <ScrollLines
+        ref={(r) => {
           scroll = r
         }}
-        flexGrow={1}
-        minHeight={0}
-        stickyScroll
-        stickyStart="bottom"
+        height={Math.max(1, inner().height - 1)}
         focused={ui.overlay() === null && !searching() && ui.zoomed() === props.agentId}
-        scrollY
-      >
-        <Txt value={toStyled(shown(), inner().width - 1)} />
-      </scrollbox>
+        lines={shown()}
+        width={inner().width - 1}
+        onNearTop={back.more}
+        onFollow={back.following}
+      />
       <Show
         when={searching()}
         fallback={

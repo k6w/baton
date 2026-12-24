@@ -30,6 +30,8 @@ export interface Device {
   tokenHash: string
   /** Paired from a browser on this machine (the `baton web` link): full control under `full_control = "local"`. */
   local?: boolean
+  /** Paired by a click on the desktop shortcut: the next click replaces it. */
+  launcher?: boolean
 }
 
 export interface DeviceInfo {
@@ -86,7 +88,7 @@ const normCode = (c: string) => c.toUpperCase().replace(/[^A-Z0-9]/g, "")
 export class DeviceStore {
   private readonly file: string
   private state: State
-  private codes = new Map<string, number>()
+  private codes = new Map<string, { until: number; launcher: boolean }>()
   /** Wrong codes per address in the current window (and when that window ends). */
   private failures = new Map<string, { n: number; until: number }>()
   private totalFailures = 0
@@ -114,19 +116,19 @@ export class DeviceStore {
     writeFileSync(this.file, JSON.stringify(this.state, null, 2), { mode: 0o600 })
   }
 
-  /** A fresh one-time pairing code (expires after 10 minutes). */
-  newCode(): { code: string; expiresAt: number } {
+  /** A fresh one-time pairing code (expires after 10 minutes). `launcher`: for the desktop shortcut's link. */
+  newCode(launcher = false): { code: string; expiresAt: number } {
     this.prune()
     let raw = ""
     for (let i = 0; i < 8; i++) raw += ALPHABET[randomInt(ALPHABET.length)]
     const expiresAt = this.now() + PAIR_TTL_MS
-    this.codes.set(raw, expiresAt)
+    this.codes.set(raw, { until: expiresAt, launcher })
     return { code: `${raw.slice(0, 4)}-${raw.slice(4)}`, expiresAt }
   }
 
   private prune(): void {
     const t = this.now()
-    for (const [c, exp] of this.codes) if (exp <= t) this.codes.delete(c)
+    for (const [c, x] of this.codes) if (x.until <= t) this.codes.delete(c)
     for (const [a, f] of this.failures) if (f.until <= t) this.failures.delete(a)
   }
 
@@ -140,8 +142,9 @@ export class DeviceStore {
   /**
    * Trade a pairing code for a device token; the code is used up either way it matches. `from`:
    * the caller's address, for the per-address limit on wrong codes. `local`: the request came from this machine.
+   * `open`: does a device have a page open now?
    */
-  pair(code: string, name: string, from = "", local = false): { token: string; device: DeviceInfo } | undefined {
+  pair(code: string, name: string, from = "", local = false, open: (id: string) => boolean = () => true): { token: string; device: DeviceInfo } | undefined {
     this.prune()
     if (this.pairBlocked(from)) return undefined
     const want = normCode(code)
@@ -156,6 +159,7 @@ export class DeviceStore {
       }
       return undefined
     }
+    const launcher = local && !!this.codes.get(hit)?.launcher
     this.codes.delete(hit)
     this.failures.delete(from)
     const token = `d_${randomBytes(24).toString("base64url")}`
@@ -167,7 +171,11 @@ export class DeviceStore {
       lastSeen: t,
       tokenHash: sha(token),
       ...(local ? { local: true } : {}),
+      ...(launcher ? { launcher: true } : {}),
     }
+    // each click on the shortcut pairs again: the keys of earlier clicks go, except one an open page still
+    // uses, or one so new that its page may be about to (a double click)
+    if (launcher) this.state.devices = this.state.devices.filter((d) => !d.launcher || open(d.id) || t - d.createdAt < 60_000)
     this.state.devices.push(device)
     this.save()
     return { token, device: info(device) }

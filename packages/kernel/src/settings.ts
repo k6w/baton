@@ -183,6 +183,14 @@ export const SETTINGS: SettingDef[] = [
     type: { kind: "string", optional: true, placeholder: "spinner" },
     ui: true,
   },
+  {
+    key: "ui.logo_image",
+    section: "Looks",
+    label: "Carrot logo",
+    help: "Draw Baton's carrot beside the wordmark in an empty chat. Needs a terminal that can show images (Kitty or Sixel graphics, not inside tmux); elsewhere nothing changes.",
+    type: { kind: "bool" },
+    ui: true,
+  },
   // ── Layout
   {
     key: "ui.layout",

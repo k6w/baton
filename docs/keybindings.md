@@ -65,6 +65,7 @@ The `?` overlay lists your current bindings and flags any conflicts.
 | `input.historySearch` (search your past messages; again for older) | `ctrl+r` | input |
 | `input.editor` (write the message in `$VISUAL` / `$EDITOR`) | `ctrl+g` | input |
 | `input.stash` (park the draft; again to bring it back) | `ctrl+s` | input |
+| `input.dictate` ([speak a message](dictation.md); again to stop, `esc` cancels) | `alt+v`, `f8` | input |
 | `input.undoClear` (bring back the draft esc cleared) | `ctrl+z` | input |
 | `view.verbose` (verbose transcripts: thoughts, full tool output) | `ctrl+o` | global |
 | `view.todos` (every agent's todo list) | `alt+t` | global |

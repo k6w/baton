@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
@@ -16,6 +16,9 @@ import { contextLimit, contextPct } from "./models.ts"
 import { doctorChecks, hintShows, lineDiff, restoreFiles, snapshotDiff, snapshotFiles } from "./onboarding.ts"
 import { createUiState, layerPrefs, loadPrefs, prefsPath, savePrefs, spinnerOf, type UiState, withSpinnerColor } from "./state.ts"
 
+// whole-app tests: 5 s is too tight on a busy machine
+setDefaultTimeout(30_000)
+
 let d: Daemon
 let client: BatonClient
 let live: LiveRun
@@ -28,6 +31,9 @@ beforeAll(async () => {
   mkdirSync(join(root, ".baton"))
   d = await startDaemon({ projectRoot: root, ephemeral: true, socketPath: join(root, "c.sock"), overrides: { bus: { heartbeat_s: 0 } } })
   client = await BatonClient.open(d.socketPath)
+  // the daemon looks for the installed agents 1.5 s after its start, which holds up this process (it runs in it):
+  // now, not in the middle of a test
+  await client.call("agents.detect", {})
   live = await client.live()
 })
 

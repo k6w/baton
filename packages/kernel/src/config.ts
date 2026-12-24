@@ -117,6 +117,8 @@ const UiConfigObject = z.object({
   /** Your layout presets (/layout save <name> writes them): base, lead, body, bus, dock, dock_side, dock_size. */
   layouts: z.record(z.string(), LayoutPreset).prefault({}),
   icons: z.enum(["auto", "unicode", "nerd", "ascii"]).default("auto"),
+  /** Draw Baton's carrot beside the wordmark in an empty chat, in terminals that can show images (Kitty / Sixel). */
+  logo_image: z.boolean().default(false),
   border: z.enum(["rounded", "single", "heavy", "double", "ascii", "none"]).default("rounded"),
   density: z.enum(["comfy", "compact"]).default("comfy"),
   /** native = each agent mimics its own CLI's look; unified = one look for all. */
@@ -668,6 +670,32 @@ export const BatonConfig = z.object({
       share_ttl: "2h",
       share_max_viewers: 5,
     }),
+  /** Speak a message instead of typing it (docs/dictation.md). The text lands in the message box; it is never sent by itself. */
+  dictation: z
+    .object({
+      enabled: z.boolean().default(true),
+      /** Local speech model: parakeet (25 European languages) · whisper-small · whisper-base (about 100). Unset = the one picked at setup. */
+      model: z.enum(["parakeet", "whisper-small", "whisper-base"]).optional(),
+      /** The language you speak ("en", "pt-BR"), or "auto". Parakeet always detects it. */
+      language: z
+        .string()
+        .regex(/^(auto|[A-Za-z]{2,3}(-[A-Za-z]{2,4})?)$/, 'must be "auto" or a language code like "en"')
+        .default("auto"),
+      /** Longest recording (seconds); it stops and is transcribed there. */
+      max_seconds: z.number().int().min(5).max(600).default(120),
+      /** How long the local model stays in memory after the last use (seconds). */
+      keep_warm_s: z.number().int().min(0).max(86_400).default(120),
+      /** Microphone for the terminal app, as `/dictate devices` lists it. Unset = the system's default. */
+      device: z.string().optional(),
+      /** Your own speech-to-text instead of the local engine: a command given a WAV file ({file}, {language}) that prints the text. */
+      command: z.string().optional(),
+      /** …or an OpenAI-compatible API base, e.g. "https://api.openai.com/v1": recordings are sent there. */
+      endpoint: z.url({ protocol: /^https?$/ }).optional(),
+      endpoint_model: z.string().default("whisper-1"),
+      /** Key for the endpoint (env:VAR · cmd:… · keychain:…). */
+      api_key: z.string().optional(),
+    })
+    .prefault({ enabled: true, language: "auto", max_seconds: 120, keep_warm_s: 120, endpoint_model: "whisper-1" }),
   daemon: z
     .object({
       /** Keep the daemon alive after the last client detaches. */

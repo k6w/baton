@@ -48,13 +48,13 @@ describe("merge undo across restarts", () => {
     ] as unknown as BatonEvent[]
     await git(root, ["gc", "-q", "--prune=now"])
     const wm2 = new WorkspaceManager(root, c, "run_u2")
-    wm2.adopt("b1", "codex-1", ws.path, ws.branch)
-    expect(await wm2.restoreUndo(undoEntries(ev, new Map([["a1", "b1"]])))).toBe(1)
+    wm2.adopt("a1", "codex-1", ws.path, ws.branch)
+    expect(await wm2.restoreUndo(undoEntries(ev))).toBe(1)
     const u = await wm2.undoMerge()
     expect(u.ok).toBe(true)
     expect(readFileSync(join(root, "a.ts"), "utf8")).toBe("export const a = 1\n")
     expect(await refs()).toEqual([])
-    expect((await wm2.refresh("b1"))?.files.map((f) => f.path)).toEqual(["a.ts"])
+    expect((await wm2.refresh("a1"))?.files.map((f) => f.path)).toEqual(["a.ts"])
   })
 
   test("undone merges are not restored; missing commits are skipped", async () => {

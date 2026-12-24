@@ -50,7 +50,8 @@ export function discoverSocket(projectRoot: string): string {
 export class BatonClient {
   private peer: JsonRpcPeer
   private socket?: { write(b: Uint8Array): number; end(): void; terminate(): void }
-  private buf = ""
+  /** The line still being received, in pieces (joined once: a huge event comes in many chunks). */
+  private partial: string[] = []
   private retry?: ReturnType<typeof setTimeout>
   private decoder = new TextDecoder()
   private eventHandlers = new Map<string, (e: BatonEvent) => void>()
@@ -127,18 +128,22 @@ export class BatonClient {
   static async open(socketPath: string, clientName = "sdk", user?: string): Promise<BatonClient> {
     const c = new BatonClient()
     const onData = (chunk: Uint8Array) => {
-      c.buf += c.decoder.decode(chunk, { stream: true })
-      let nl = c.buf.indexOf("\n")
+      const text = c.decoder.decode(chunk, { stream: true })
+      let from = 0
+      let nl = text.indexOf("\n")
       while (nl >= 0) {
-        const line = c.buf.slice(0, nl)
-        c.buf = c.buf.slice(nl + 1)
+        c.partial.push(text.slice(from, nl))
+        const line = c.partial.length === 1 ? (c.partial[0] as string) : c.partial.join("")
+        c.partial = []
+        from = nl + 1
         if (line.trim()) {
           try {
             void c.peer.handle(JSON.parse(line))
           } catch {}
         }
-        nl = c.buf.indexOf("\n")
+        nl = text.indexOf("\n", from)
       }
+      if (from < text.length) c.partial.push(text.slice(from))
     }
     if (process.platform === "win32") {
       // node:net on the daemon's named pipe: it queues writes itself (Bun's sockets stall on busy pipes)
@@ -189,7 +194,10 @@ export class BatonClient {
   }
 
   /** Subscribe to events; returns an unsubscribe function. */
-  async subscribe(handler: (e: BatonEvent) => void, opts: { fromSeq?: number; types?: string[]; agentId?: string } = {}): Promise<() => Promise<void>> {
+  async subscribe(
+    handler: (e: BatonEvent) => void,
+    opts: { fromSeq?: number; types?: string[]; agentId?: string; slim?: boolean } = {},
+  ): Promise<() => Promise<void>> {
     this.subscribing++
     let subscriptionId: string
     let replay: boolean | undefined
@@ -309,10 +317,13 @@ export class BatonClient {
     return this.call("daemon.shutdown", { update: { version, ...opts } })
   }
 
-  /** Build a live, self-updating RunState (snapshot + full replay + subscription). */
-  async live(): Promise<LiveRun> {
+  /**
+   * Build a live, self-updating RunState (snapshot + full replay + subscription). `wait: false`
+   * returns before the replay is in: a long run fills up while its screen already shows (`ready`).
+   */
+  async live(opts: { wait?: boolean } = {}): Promise<LiveRun> {
     const run = new LiveRun(this)
-    await run.start()
+    await run.start(opts.wait === false)
     return run
   }
 
@@ -328,25 +339,51 @@ export class LiveRun {
   state = new RunState()
   private listeners = new Set<(e: BatonEvent) => void>()
   private unsub?: () => Promise<void>
+  /** The run's whole past is applied (events from here on are news). */
+  caughtUp = false
+  /** Settles when the replay is in (or the connection is gone). */
+  ready: Promise<void> = Promise.resolve()
+  /** The newest event when the replay started. */
+  replayTo = 0
+  private stopped = false
 
   constructor(readonly client: BatonClient) {}
 
-  async start() {
+  async start(background = false) {
     const snap = await this.client.call("state.snapshot", {})
     this.state.runId = snap.runId
     this.state.projectRoot = snap.projectRoot
     this.state.projectName = snap.projectName
     this.state.branch = snap.branch
-    // Replay the whole run so per-agent feeds are complete, then follow live.
-    this.unsub = await this.client.subscribe(
+    this.replayTo = snap.lastSeq
+    this.ready = this.follow(snap)
+    if (background) this.ready.catch(() => {})
+    else await this.ready
+  }
+
+  /** Replay the whole run so per-agent feeds are complete, then follow live. */
+  private async follow(snap: { projectName: string; branch?: string }) {
+    let newest = 0
+    const unsub = await this.client.subscribe(
       (e) => {
         this.state.apply(e)
+        // a resumed run is sent from its first event: that is history, not news
+        if (!e.live && e.seq <= newest) return
+        newest = Math.max(newest, e.seq)
         for (const l of this.listeners) l(e)
       },
-      { fromSeq: 0 },
+      { fromSeq: 0, slim: true },
     )
     this.state.projectName = snap.projectName
     this.state.branch = snap.branch
+    this.unsub = unsub
+    this.caughtUp = true
+    if (this.stopped) await unsub()
+  }
+
+  /** `e` is from before this client attached: already over, not news. */
+  isPast(e: BatonEvent): boolean {
+    return !this.caughtUp && (!!e.live || e.seq <= this.replayTo)
   }
 
   onEvent(l: (e: BatonEvent) => void): () => void {
@@ -354,7 +391,9 @@ export class LiveRun {
     return () => this.listeners.delete(l)
   }
 
+  /** During the replay this doesn't wait for it: the subscription ends once it is in. */
   async stop() {
+    this.stopped = true
     await this.unsub?.()
   }
 }

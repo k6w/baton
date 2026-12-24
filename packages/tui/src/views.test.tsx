@@ -1,5 +1,5 @@
 /** Snapshot tests for the team views (timeline, conversations, radar, digest, take-over) on a fixed run. */
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { BatonConfig, digest, RunState } from "@batonsh/kernel"
 import type { BatonClient } from "@batonsh/sdk"
 import { loadTheme } from "@batonsh/themes"
@@ -14,6 +14,9 @@ import { UiContext } from "./context.ts"
 import type { DigestJump } from "./digest.ts"
 import { createUiState, type UiState } from "./state.ts"
 import { T0, teamRun } from "./team-fixture.ts"
+
+// whole-app tests: 5 s is too tight on a busy machine
+setDefaultTimeout(30_000)
 
 const events = teamRun()
 const disposers: (() => void)[] = []
@@ -240,7 +243,7 @@ test("take over: hand-back waits for the CLI to exit (killing it after a timeout
     () => (
       <TakeOverView
         agentId="a2"
-        exitWaitMs={300}
+        exitWaitMs={1500}
         onClose={() => (closed = true)}
         spawn={() => ({
           write: () => {},
@@ -263,7 +266,7 @@ test("take over: hand-back waits for the CLI to exit (killing it after a timeout
   // asked to quit, still running: Baton doesn't resume the session under it
   expect(signals).toEqual(["term"])
   expect(calls).toEqual(["agent.takeover"])
-  await Bun.sleep(450)
+  for (let i = 0; i < 400 && !closed; i++) await Bun.sleep(25)
   expect(signals).toEqual(["term", "kill"])
   expect(calls).toEqual(["agent.takeover", "agent.handback"])
   expect(closed).toBe(true)

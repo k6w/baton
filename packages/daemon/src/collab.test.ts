@@ -97,6 +97,7 @@ describe("collaboration", () => {
     expect(matchGlob("src", "src/a.ts")).toBe(true)
   })
 
+  // a dozen git-heavy steps: ~30s on a busy machine, past this file's default
   test("changes are tracked, conflicts predicted, review gate enforced, merge lands the work", async () => {
     const w1 = d.runtime.findAgent("w1")!
     const w2 = d.runtime.findAgent("w2")!
@@ -149,7 +150,7 @@ describe("collaboration", () => {
     expect(unreviewed.isError).toBe(true)
     expect(text(unreviewed)).toContain("without reviewing")
     await lead.close()
-  })
+  }, 120_000)
 
   test("plans wait for the user's approval and track task progress", async () => {
     const lead = await mcpFor("orchestrator")

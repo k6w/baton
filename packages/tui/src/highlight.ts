@@ -609,7 +609,14 @@ const tokenBytes = (toks: readonly Token[] | null | undefined) => 64 + (toks?.le
 /** Cache key: language, length and a hash of the code (the code itself would keep up to 64 KB per key alive). */
 const codeKey = (code: string, lang: string) => `${lang}:${code.length}:${Bun.hash(code).toString(36)}`
 
-const tsResults = new BoundedCache<Token[] | null>(500, 8 * 1024 * 1024)
+const tsResults = new BoundedCache<Token[]>(500, 8 * 1024 * 1024)
+/**
+ * Code already sent to tree-sitter (keys). Each is parsed once: with more code on show than
+ * `tsResults` holds, asking again for evicted results would re-render the views, which evicts
+ * others, and so on without end. Full: new code keeps the built-in colours.
+ */
+const tsAsked = new Set<string>()
+const MAX_ASKED = 20_000
 /** Tree-sitter parses started (tests). */
 let tsRequests = 0
 let notifyTimer: ReturnType<typeof setTimeout> | undefined
@@ -621,7 +628,7 @@ function notifySoon() {
     notifyTimer = undefined
     version++
     for (const l of listeners) l()
-  }, 50)
+  }, 200)
 }
 
 /** Cache sizes and tree-sitter parses started (tests, diagnostics). */
@@ -689,9 +696,9 @@ export function fromHighlights(code: string, hl: readonly Highlight[]): Token[] 
 }
 
 function requestTreeSitter(key: string, code: string, lang: string) {
-  tsResults.set(key, null, 64)
   const ft = TS_FILETYPE[lang]
-  if (!ft) return
+  if (!ft || tsAsked.has(key) || tsAsked.size >= MAX_ASKED) return
+  tsAsked.add(key)
   tsRequests++
   void (async () => {
     try {
@@ -717,14 +724,17 @@ const cache = new BoundedCache<Token[] | null>(800, 8 * 1024 * 1024)
 /** Above this size a block is shown plain (scanning it isn't worth it on every frame). */
 const MAX_CODE = 64 * 1024
 
-/** `partial`: a code block still being written (no closing fence yet): changes every delta, so no tree-sitter and no caching. */
-function tokensFor(code: string, lang: string, partial = false): Token[] | undefined {
+/**
+ * `partial`: a code block still being written (no closing fence yet): changes every delta, so no tree-sitter and no caching.
+ * `refine: false`: never tree-sitter (a line on its own, like a diff's: a parser has nothing to add there).
+ */
+function tokensFor(code: string, lang: string, partial = false, refine = true): Token[] | undefined {
   if (partial) return tokenize(code, lang)
   const key = codeKey(code, lang)
-  if (tsEnabled && TS_FILETYPE[lang]) {
+  if (refine && tsEnabled && TS_FILETYPE[lang]) {
     const ts = tsResults.get(key)
     if (ts) return ts
-    if (ts === undefined) requestTreeSitter(key, code, lang)
+    requestTreeSitter(key, code, lang)
   }
   const hit = cache.get(key)
   if (hit !== undefined) return hit ?? undefined
@@ -742,11 +752,11 @@ export function highlightCode(
   lang: string | undefined,
   t: ResolvedTheme,
   base: Omit<Seg, "text"> = {},
-  opts: { partial?: boolean } = {},
+  opts: { partial?: boolean; refine?: boolean } = {},
 ): Seg[][] | undefined {
   const l = normalizeLang(lang) ?? (lang && SPECS[lang] ? lang : undefined)
   if (!l || code.length > MAX_CODE) return undefined
-  const toks = tokensFor(code, l, opts.partial)
+  const toks = tokensFor(code, l, opts.partial, opts.refine)
   if (!toks) return undefined
   const colors = syntaxColors(t)
   const lines: Seg[][] = [[]]

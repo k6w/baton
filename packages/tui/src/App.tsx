@@ -49,6 +49,7 @@ import { openDigest, openTakeover, openTalk, TeamViews } from "./components/Team
 import { ChangesOverlay, DiffOverlay, TasksOverlay } from "./components/Workspace.tsx"
 import { ZoomView } from "./components/ZoomView.tsx"
 import { useUi } from "./context.ts"
+import { dictationStore } from "./dictation/store.ts"
 import type { DigestJump } from "./digest.ts"
 import { clippedMessages, latestResult, resultsByAgent } from "./full-result.ts"
 import { editMemory, loginInApp } from "./inapp.ts"
@@ -128,6 +129,8 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
   // first run: welcome (once per machine; /welcome reopens it)
   if (ui.persistent && !loadOnboarding().welcomed && process.env.BATON_NO_WELCOME !== "1")
     setTimeout(() => ui.overlay() === null && ui.setOverlay("welcome"), 300)
+
+  if (ui.persistent && !ui.replay && process.env.BATON_NO_WELCOME !== "1") void dictationStore(ui).announce()
 
   onFocus(() => ui.setTermFocused(true))
   onBlur(() => ui.setTermFocused(false))
@@ -618,6 +621,7 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       case "input.editor":
       case "input.stash":
       case "input.undoClear":
+      case "input.dictate":
         // from the palette: the composer runs it (focused first)
         ui.setFocus({ kind: "input" })
         ui.composerAction()?.(id)
@@ -850,7 +854,7 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       }
       case "budget": {
         if (!arg) {
-          ui.report("/budget", formatBudget(budgetView(ui.run.budgetUsd ?? ui.config.budget.run_usd, ui.run.totals.costUsd)))
+          ui.report("/budget", formatBudget(budgetView(ui.run.budgetUsd ?? ui.config.budget.run_usd, ui.run.budgetSpentUsd)))
           break
         }
         const usd = Number(arg.replace(/^\$/, ""))
@@ -978,6 +982,9 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         setPref("vim", arg === "on" ? true : arg === "off" ? false : !ui.prefs.vim)
         ui.toast(`vim mode ${ui.prefs.vim ? "on: esc for normal mode, i to insert" : "off"}`)
         break
+      case "dictate":
+        void dictationStore(ui).command(arg)
+        break
       case "verbose":
         run("view.verbose")
         break
@@ -1055,6 +1062,7 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
   }
 
   const submit = (text: string, opts: { plain?: boolean } = {}) => {
+    dictationStore(ui).seen()
     const lead = text.trimStart()
     ui.noteUse(opts.plain ? "input.submit" : lead.startsWith("/") ? "input.slash" : lead.startsWith("@") ? "input.mention" : "input.submit")
     if (!opts.plain && localCommand(text)) return

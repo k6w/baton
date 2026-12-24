@@ -269,32 +269,50 @@ export function highlight(code: string, lang: string): string {
   return out + esc(code.slice(last))
 }
 
-/** A paste this big goes in as a chip: more than 10 lines or 800 characters. */
+/** A paste this big becomes a chip: more than 10 lines, or 800 characters over several lines. One line stays text unless it's huge. */
 export function isLongPaste(text: string): boolean {
-  return text.replace(/\n$/, "").split("\n").length > 10 || text.length > 800
+  const lines = text.replace(/\r?\n$/, "").split("\n").length
+  return lines > 10 || text.length > (lines > 1 ? 800 : 4000)
 }
 
-/** The chip a long paste shows as in the composer: `[Pasted text #1 · 214 lines]`. */
+/** The name of a long paste's chip: `Pasted text #1 · 214 lines`. */
 export function pasteLabel(n: number, text: string): string {
-  return `[Pasted text #${n} · ${text.replace(/\n$/, "").split("\n").length} lines]`
+  const lines = text.replace(/\r?\n$/, "").split("\n").length
+  return `Pasted text #${n} · ${lines} ${lines === 1 ? "line" : "lines"}`
 }
 
-/** The message with every chip still in it put back as the text it stands for. */
-export function expandPastes(text: string, pastes: { n: number; text: string }[]): string {
-  return text.replace(/\[Pasted text #(\d+) · \d+ lines?\]/g, (whole, n) => {
-    const p = pastes.find((x) => String(x.n) === n)
-    return p ? p.text : whole
-  })
+/** The message as it's sent: what you typed, then every paste beside it, whole. */
+export function withPastes(text: string, pastes: { text: string }[]): string {
+  const all = pastes.map((p) => p.text).join("\n\n")
+  if (!all) return text
+  // a paste on its own is never a command or an agent's name
+  if (!text) return /^\s*[/@]/.test(all) ? `Pasted text:\n\n${all}` : all
+  return `${text}${/^(\/.*|@\S+)$/.test(text) ? " " : "\n\n"}${all}`
 }
 
 /**
- * Which tab of the phone's tab bar is lit for a route: an agent's page sits under Agents, a
- * diff review under Changes, and Activity and the Plan (and the open run sheet) under Run, which holds them.
+ * Which tab of the phone's tab bar is lit for a route: an agent's page and the live view sit under Agents, a
+ * diff review under Changes, and Activity, the Plan and the usage (and the open run sheet) under Run, which holds them.
  */
 export function tabFor(route: string, menu: boolean): string {
   if (menu) return "run"
-  if (route === "agent") return "agents"
+  if (route === "agent" || route === "live") return "agents"
   if (route === "diff") return "changes"
-  if (route === "activity" || route === "plan") return "run"
+  if (route === "activity" || route === "plan" || route === "usage") return "run"
   return route
+}
+
+/**
+ * What the spend meter shows. A resumed run's budget counts from the resume while its total is the whole run's, so
+ * with a budget everything comes from the forecast's shares of it; `whole` is the run's total when that differs.
+ */
+export function spending(
+  total: number,
+  f?: { projectedUsd?: number; budgetUsd?: number; budgetUsed?: number; budgetProjected?: number },
+): { spent: number; end: number; limit?: number; used?: number; whole?: number } {
+  const limit = f?.budgetUsd
+  if (!limit || f?.budgetUsed === undefined) return { spent: total, end: f?.projectedUsd ?? 0 }
+  const spent = f.budgetUsed * limit
+  const same = Math.abs(total - spent) < 0.01
+  return { spent, end: (f.budgetProjected ?? 0) * limit, limit, used: f.budgetUsed, ...(same ? {} : { whole: total }) }
 }

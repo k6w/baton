@@ -30,6 +30,10 @@ and on a big screen:
 - **Agents:** cards with status, current step, progress, changes, cost, elapsed time, todo count, context and an
   ETA; sleeping agents have their own status light; filter by working / needs you /
   idle / stopped. An agent's page has Message, Interrupt, Merge and Stop.
+- **Live** (`V`): every working agent side by side, each with its latest calls, output and words, how long it has
+  been at it, and a line to steer it. Questions and approvals are answered in the agent's own pane. An agent that
+  finishes stays until you leave the page; **Everyone** adds the idle ones. On a phone it is one column, opened from
+  the Team page.
 - **Activity:** the plan with its progress, and what agents tell each other, newest first.
 - **Changes:** every worktree with unmerged work, its files and a Merge button. **Review diff** opens the
   worker's diff: tap a line (tap another in the same file for a range), **Comment**, and the comment shows
@@ -37,13 +41,27 @@ and on a big screen:
   as one message: steered into its current turn if it's working, else its next prompt (the same review block
   as the TUI's `C`). Sent comments stay on their line as threads, are marked **addressed?** once the worker
   changes those lines, and are kept on the device until you resolve them. Needs `diff` in `[remote] commands`.
+  **Merge** and **Ask for a review** are on the same page; merging says so when comments haven't been sent yet.
+- **History** (`H`): every chat in this project. The search box looks through titles and through what was said, by you
+  and by agents, the latest chats first; a result opens its chat. Secrets are masked before anything is matched, so
+  a search can't confirm one.
+- **Usage** (`U`, or **Details** beside the spending): cost, tokens and time in turns for each agent and model in this
+  chat, and per day over all of this project's chats (7, 30 or 90 days), as a chart or a table.
 - **The autonomy switch** (normal · auto · YOLO · ask) and an input for tasks, `@agent` messages and `/commands`,
   with fuzzy suggestions as you type (`@` for agents and project files, `/` for commands). ↑ goes through earlier
   messages; the history and your unsent draft are kept per device. A long paste becomes a chip. While the agent
   you're writing to is busy, **Auto / Steer / Queue** picks how the message reaches it (Auto steers when the agent
   can take it, else waits for its turn to end).
 - **Ctrl K** opens a command menu (go to any view or agent, merge, interrupt, switch autonomy, show coordination
-  calls). Single keys: `I` inbox, `L` lead, `A` agents, `T` activity, `C` changes, `/` to type.
+  calls). `?` shows every keyboard shortcut.
+- **Notify me when I'm away** (off until you turn it on, in the details on the right): a browser notification, without a
+  sound, when an agent needs you or the team is done while the page is in the background. The tab's title and icon
+  always show that something needs you. Only on this computer or over HTTPS: browsers don't allow it elsewhere.
+- **Install:** Chrome and Edge offer to install the page as an app with its own window and icon (also as **Install
+  Baton as an app** in the details). Like notifications, this needs this computer or HTTPS with a trusted certificate.
+- **Dictation:** the microphone button beside the message box (<kbd>alt</kbd>+<kbd>v</kbd>) turns speech into text for
+  you to edit; it never sends. From another device it needs HTTPS (`--https` or `--tailscale`). See
+  [Dictation](dictation.md).
 
 Come back after five minutes or more with the page in the background and a **While you were away** card sums
 up what happened (merges, failures, results, reviews, cost) and what is waiting on you. Secrets in it are
@@ -54,6 +72,29 @@ the plan and what's waiting to be merged). On a phone the views are tabs at the 
 
 It updates live and keeps running inside the daemon after the command exits; `baton web --stop` turns it off.
 `[remote] autostart = true` starts it with the daemon.
+
+## Without a terminal
+
+```
+baton web --install-shortcut             # Start menu, ~/Applications or your Linux app menu
+baton web --install-shortcut --desktop   # Windows: on the desktop too
+baton web --remove-shortcut
+```
+
+The shortcut opens the web view in your default browser, already paired, with no terminal window. It runs
+`baton web --app`, which you can also type yourself.
+
+- **Project:** it opens the one you used last. Run the install command inside a project to start with that one,
+  or `baton web --app --root <dir>` to open another.
+- **Stopping:** if Baton is already running there, the shortcut only opens the page. If it started Baton, closing the
+  page stops the team once it has finished its work. A queued message, or an approval or question waiting for you,
+  keeps it up too. Then it waits 15 seconds, or 10 minutes when the page disappeared without closing properly (the
+  browser crashed or unloaded the tab). Opening the page again cancels the wait. With `daemon.background = true` it
+  keeps running.
+- **When it fails:** a page in the browser says why and shows the end of the log. The launcher's own log is
+  `app/launcher.log` in Baton's state folder (`~/.local/state/baton`).
+- **After you move or reinstall Baton,** or on macOS and Linux when an agent's command moved to another folder,
+  run the install command again: the shortcut remembers where Baton is, and there also your `PATH`.
 
 ## Reconnecting
 
@@ -181,7 +222,8 @@ token. It works once and for 15 minutes: after that, or once the request was ans
 another notification), it shows "Already answered" or "This link expired". Opening a link in a browser (or a chat
 app's link preview) only shows the confirm page: nothing is answered without a POST.
 
-**Web Push** (notifications from the browser itself, without ntfy) isn't built in: it needs the web view served
+**Web Push** isn't built in: the web view's own notifications need its page open somewhere (a tab in the background is
+enough). Push to a closed page needs the web view served
 over a certificate your phone fully trusts plus a service worker. ntfy is the recommended path: install the app,
 subscribe to a topic only you know (or self-host ntfy), and set `notify.webhook` to it.
 
@@ -219,7 +261,7 @@ What a viewer gets:
 - The same live page (inbox, the lead's thread, agents, activity, changes and diffs), with a
   **watching (read-only)** badge that says who shared it and how long the link has left.
 - Every control that acts on the run is gone: no composer, autonomy switch, approvals, answers, merges,
-  interrupts, sleep, command menu or device list. The server enforces it, not the page: every action route
+  interrupts, sleep, command menu or device list, and no past chats, search or usage. The server enforces it, not the page: every action route
   (and any route that isn't explicitly a reading one) answers **403** for a share key.
 - Everything it receives — feeds, tool output, diffs, names — goes through Baton's secret redaction first.
 - The viewer shows up in presence under the link's name, marked read-only: the status bar's `{viewers}`

@@ -196,6 +196,7 @@ const SPECS: Spec[] = [
   view("border", "/border <style>", LOOK),
   view("look", "/look <native|unified>", LOOK),
   view("vim", "/vim [on|off]", TERMINAL),
+  view("dictate", "/dictate", "use the message box's microphone button"),
   view("bus", "/bus"),
   view("thoughts", "/thoughts"),
   view("verbose", "/verbose"),
@@ -314,7 +315,7 @@ const LOCAL: Record<string, (c: LocalCtx) => string | Promise<string>> = {
       if (!Number.isFinite(usd) || usd <= 0) throw new Error("usage: /budget <usd> — e.g. /budget 20")
       rt.setRunBudget(usd, who ?? "user")
     }
-    return formatBudget(budgetView(rt.state.budgetUsd ?? rt.config.budget.run_usd, rt.state.totals.costUsd))
+    return formatBudget(budgetView(rt.state.budgetUsd ?? rt.config.budget.run_usd, rt.state.budgetSpentUsd))
   },
   clean: async ({ rt, arg }) => {
     const r = await cleanNow(rt, { dryRun: /^(dry|--dry-run|-n)$/.test(arg) })

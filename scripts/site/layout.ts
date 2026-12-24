@@ -6,7 +6,8 @@ export const VERSION = BATON_VERSION
 export const REPO = process.argv.includes("--repo") ? process.argv[process.argv.indexOf("--repo") + 1] : (process.env.BATON_REPO ?? "k6w/baton")
 export const GH = `https://github.com/${REPO}`
 const [OWNER = "k6w", NAME = "baton"] = REPO.split("/")
-export const SITE = `https://${OWNER}.github.io/${NAME}`
+// baton.drwn.net passes GitHub Pages on (scripts/site/cloudflare); a fork's site is on its own Pages address
+export const SITE = REPO === "k6w/baton" ? "https://baton.drwn.net" : `https://${OWNER}.github.io/${NAME}`
 // the site serves install.sh too: a shorter line to copy
 export const INSTALL = `curl -fsSL ${SITE}/install.sh | sh`
 export const INSTALL_WIN = `irm ${SITE}/install.ps1 | iex`
@@ -42,6 +43,7 @@ export function head(title: string, description: string, path: string): string {
 <meta name="description" content="${esc(description)}">
 <meta name="theme-color" content="#000000">
 <meta property="og:type" content="website"><meta property="og:title" content="${esc(title)}">
+<link rel="canonical" href="${SITE}/${path}">
 <meta property="og:description" content="${esc(description)}"><meta property="og:url" content="${SITE}/${path}">
 <meta property="og:image" content="${SITE}/assets/social.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="${SITE}/assets/social.png">

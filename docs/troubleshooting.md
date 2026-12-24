@@ -156,7 +156,7 @@ notifications through.
 
 **Windows**
 Baton runs natively on Windows 10 and 11 (x64; Windows on Arm runs it through emulation). Install
-with `irm https://k6w.github.io/baton/install.ps1 | iex` in PowerShell, and use Windows Terminal.
+with `irm https://baton.drwn.net/install.ps1 | iex` in PowerShell, and use Windows Terminal.
 - It needs [Git for Windows](https://git-scm.com/download/win) for worktrees. Its bash is also
   what the Baton agent runs commands with (PowerShell otherwise).
 - Agent CLIs installed with npm (`codex.cmd`, `claude.cmd`, …) are found and started like any

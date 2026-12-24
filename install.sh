@@ -47,7 +47,7 @@ arch=$(uname -m)
 case "$os" in
   Darwin) os=darwin ;;
   Linux) os=linux ;;
-  MINGW* | MSYS* | CYGWIN*) die "on Windows, run this in PowerShell instead:  irm https://k6w.github.io/baton/install.ps1 | iex" ;;
+  MINGW* | MSYS* | CYGWIN*) die "on Windows, run this in PowerShell instead:  irm https://baton.drwn.net/install.ps1 | iex" ;;
   *) die "unsupported OS: $os" ;;
 esac
 case "$arch" in

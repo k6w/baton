@@ -5,6 +5,8 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+## 0.7.0 — 2026-12-24
+
 - Dictation in the terminal app and the web app: press `alt+v` or `f8` (or `/dictate`, or the web app's microphone button), speak, and the text appears in the message box for you to edit; it is never sent by itself. It runs on your computer, in 25 European languages or about 100 with Whisper, and works offline after a one-time download that Baton asks about first. Your own command or an OpenAI-compatible API can be used instead (`[dictation]`): see `docs/dictation.md`.
 - Voice dictation is optional when you install Baton: `install.sh` and `install.ps1` ask once (Enter installs it), and `--dictation` / `--no-dictation`, `-Dictation` / `-NoDictation` or `BATON_DICTATION=yes|no` answer without a question. After a no, the key, `/dictate` and the web app's microphone say it isn't installed and how to install it, and nothing offers the download by itself. `baton dictation install | remove | skip` does it from the command line. Alpine Linux, which has no speech engine, is no longer offered the download.
 - After an update to this version, one line at the message box (terminal and web app) says once that voice dictation is there and how to set it up. Nothing is downloaded without your yes.
@@ -17,6 +19,7 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 - The terminal app stays quick in long conversations: opening every folded block no longer freezes it, and long runs use less processor time and memory.
 - After a merge, the worker, its reviewer and their worktrees are removed.
 - Fixed: a long paste could be sent as its placeholder instead of the text, in the terminal and the web view.
+- The website and the install scripts are at [baton.drwn.net](https://baton.drwn.net); the old address keeps working.
 - New logo: a carrot, on the website, the web view, the browser tab and the VS Code extension. How to use it: `docs/brand.md`.
 - A launch film, and new screenshots, demo recording and social card of the current version. The scripts that make them are in `scripts/media`.
 - Baton without a terminal: `baton web --install-shortcut` adds it to the Start menu (`--desktop`: the desktop too), macOS Applications or the Linux app menu. The shortcut opens your last project in the browser with no console window, and closing the page stops the team once it has finished its work. `baton web --app` does the same from a terminal, `--remove-shortcut` takes the entry away.

@@ -45,7 +45,7 @@ export function budgetWarning(f: RunForecast, warnAt: number, soonMs: number): s
     f.budgetHitInMs !== undefined
       ? ` — at ${`$${f.spendPerHour.toFixed(2)}`}/h it is reached in ${formatEta({ etaMs: f.budgetHitInMs, confidence: 1, basis: "progress" }) || "<1m"}`
       : ""
-  return `Budget forecast: $${f.costUsd.toFixed(2)} of $${f.budgetUsd.toFixed(2)} spent (${pct}%)${when}; projected ~$${f.projectedUsd.toFixed(2)} for the work in flight. Baton stops new work at the budget: wrap up, reuse idle agents, or ask the user to raise budget.run_usd.`
+  return `Budget forecast: $${(f.budgetUsed * f.budgetUsd).toFixed(2)} of $${f.budgetUsd.toFixed(2)} spent (${pct}%)${when}; projected ~$${((f.budgetProjected ?? f.budgetUsed) * f.budgetUsd).toFixed(2)} for the work in flight. Baton stops new work at the budget: wrap up, reuse idle agents, or ask the user to raise budget.run_usd.`
 }
 
 export function watchForecast(rt: Runtime): () => void {
@@ -89,7 +89,7 @@ export function watchForecast(rt: Runtime): () => void {
     if (e.type === "agent.spawned") prime()
     if (e.type !== "usage.updated" || !rt.config.budget.run_usd) return
     // over the warn line: check at once; else at most every few seconds (usage events come in bursts)
-    const over = rt.state.totals.costUsd >= rt.config.budget.run_usd * (rt.config.budget.warn_at ?? 0.8)
+    const over = rt.state.budgetSpentUsd >= rt.config.budget.run_usd * (rt.config.budget.warn_at ?? 0.8)
     if (!over && e.ts - lastCheck < CHECK_EVERY_MS) return
     lastCheck = e.ts
     check(e.ts)

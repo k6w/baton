@@ -144,6 +144,21 @@ test("a ts block still streaming (no closing fence) never starts a tree-sitter p
   off()
 })
 
+test("more code on show than the cache holds: each block is parsed once, a diff's lines never", async () => {
+  const off = enableTreeSitter()
+  const before = highlightStats().tsRequests
+  const blocks = Array.from({ length: 700 }, (_, i) => `const block${i} = ${i}`)
+  // three redraws of the same screen
+  for (let k = 0; k < 3; k++) {
+    for (const b of blocks) highlightCode(b, "ts", t)
+    await Bun.sleep(100)
+  }
+  expect(highlightStats().tsRequests - before).toBe(700)
+  highlightCode("const line = 1 // of a diff", "ts", t, {}, { refine: false })
+  expect(highlightStats().tsRequests - before).toBe(700)
+  off()
+}, 30_000)
+
 test("highlight caches are keyed by a hash and bounded in bytes", () => {
   const c = new BoundedCache<string>(10, 1000)
   for (let i = 0; i < 5; i++) c.set(`k${i}`, "v", 300)

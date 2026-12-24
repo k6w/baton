@@ -16,11 +16,12 @@
  * shutdown and every `storage.sweep_every_min`, `baton clean` runs it by hand.
  */
 import { existsSync, realpathSync } from "node:fs"
-import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rmdir } from "node:fs/promises"
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, rmdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, relative, resolve } from "node:path"
 import type { BatonConfig, EventStore } from "@batonsh/kernel"
 import { projectPaths, stateDir } from "@batonsh/kernel"
+import { newId } from "@batonsh/protocol"
 import { findDepDirs, provisionDeps, removeTree } from "./deps.ts"
 import { diffStat, git, headCommit, repoPrefix, runtimeExcludes, snapshotTree, treeOf } from "./git.ts"
 import { pruneRewindRefs } from "./rewind.ts"
@@ -179,9 +180,9 @@ export async function saveWork(dir: string, o: { exclude?: string[]; name?: stri
   const branch = ref.slice("refs/heads/".length)
   const head = await headCommit(dir)
   // saved already, and the folder is what's left of a deletion that didn't finish (a locked file):
-  // that commit is the full copy, a second one would record the half-deleted folder on top of it
-  if (head && (await isWip(dir, head))) return { branch }
+  // that commit is the full copy, so only what was written since is added, never what is missing
   const present = await presentExcludes(dir, o.exclude ?? [])
+  if (head && (await isWip(dir, head))) return { branch, saved: await saveLate(dir, ref, head, present, o.name ?? basename(dir)) }
   const tree = await snapshotTree(dir, present, { seed: false })
   if (head && (await treeOf(dir, head)) === tree) return { branch }
   const name = o.name ?? basename(dir)
@@ -190,6 +191,58 @@ export async function saveWork(dir: string, o: { exclude?: string[]; name?: stri
   // compare-and-swap: never clobber a commit made meanwhile
   await git(dir, ["update-ref", "-m", "baton wip", ref, commit, ...(head ? [head] : [])])
   return { saved: commit, branch }
+}
+
+/**
+ * After a half-finished deletion: commit the files that are new or changed against the saved `head`.
+ * Missing ones are what the deletion took, so they stay as `head` has them. The new commit takes
+ * `head`'s place rather than stacking on it: resume pops one wip commit, and a tip still wip would
+ * have later deletions taken for half-finished ones.
+ * shortcut: a folder that outlived every retry is resumed without that pop, so its tip stays wip and
+ * deletions made there aren't recorded; popping it in adopt() would close that.
+ */
+async function saveLate(dir: string, ref: string, head: string, exclude: string[], name: string): Promise<string | undefined> {
+  const changes = async () => {
+    const tree = await snapshotTree(dir, exclude, { seed: false })
+    const out = (await git(dir, ["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", head, tree])).stdout.split("\0")
+    const list: { mode: string; sha: string; status: string; path: string }[] = []
+    for (let i = 0; i + 1 < out.length; i += 2) {
+      const [, mode = "", , sha = "", status = ""] = (out[i] as string).split(" ")
+      list.push({ mode, sha, status, path: out[i + 1] as string })
+    }
+    return list
+  }
+  let found = await changes()
+  // a deleted .gitignore would turn every ignored file into a "new" one
+  const ignores = found.filter((c) => c.status === "D" && basename(c.path) === ".gitignore")
+  if (ignores.length) {
+    await git(dir, ["checkout", "-q", head, "--", ...ignores.map((c) => `:(top,literal)${c.path}`)])
+    found = await changes()
+  }
+  const late = found.filter((c) => c.status !== "D")
+  if (!late.length) return undefined
+  const parent = (await git(dir, ["rev-parse", "-q", "--verify", `${head}^`], { allowFail: true })).stdout.trim()
+  const index = join(tmpdir(), newId("baton-late"))
+  const env = { GIT_INDEX_FILE: index }
+  try {
+    await git(dir, ["read-tree", head], { env })
+    await git(dir, ["update-index", "--add", "--replace", "-z", "--index-info"], { env, input: late.map((c) => `${c.mode} ${c.sha}\t${c.path}\0`).join("") })
+    const tree = (await git(dir, ["write-tree"], { env })).stdout.trim()
+    const commit = (await git(dir, ["commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", `${WIP_SUBJECT}${name}`])).stdout.trim()
+    await git(dir, ["update-ref", "-m", "baton wip", ref, commit, head])
+    return commit
+  } finally {
+    await rm(index, { force: true })
+  }
+}
+
+/** An empty `baton wip:` commit on the branch (see saveWork: it is not saved a second time). */
+async function markSaved(projectRoot: string, branch: string, name: string): Promise<void> {
+  const ref = `refs/heads/${branch}`
+  const head = (await git(projectRoot, ["rev-parse", "-q", "--verify", ref], { allowFail: true })).stdout.trim()
+  if (!head) return
+  const commit = await git(projectRoot, ["commit-tree", `${head}^{tree}`, "-p", head, "-m", `${WIP_SUBJECT}${name}`], { allowFail: true })
+  if (commit.code === 0) await git(projectRoot, ["update-ref", "-m", "baton wip", ref, commit.stdout.trim(), head], { allowFail: true })
 }
 
 /** Runs (their last 6 characters, as in `baton/<run>/<agent>`) that still have a branch. */
@@ -243,6 +296,12 @@ export async function retireWorktree(projectRoot: string, wtRoot: string, o: { d
     await git(projectRoot, ["worktree", "prune"], { allowFail: true })
     return { removed: true }
   }
+  // only the folder itself was held last time (a program's working directory): nothing in it to save
+  if ((await readdir(wtRoot).catch(() => undefined))?.length === 0) {
+    const r = await removeTree(wtRoot)
+    await git(projectRoot, ["worktree", "prune"], { allowFail: true })
+    return r.ok ? { removed: true } : { removed: false, reason: "its empty folder is in use by a running program" }
+  }
   let saved: { saved?: string; branch: string }
   try {
     saved = await saveWork(o.dir && existsSync(o.dir) ? o.dir : wtRoot, o)
@@ -250,6 +309,9 @@ export async function retireWorktree(projectRoot: string, wtRoot: string, o: { d
     return { removed: false, reason: `couldn't save its work, so the folder was kept: ${lastLine(e)}` }
   }
   const r = await removeWorktreeDir(wtRoot)
+  // half deleted with nothing to save: mark the branch as holding everything (an empty wip commit),
+  // or the next try would record the missing files as the agent's work
+  if (!r.ok && !saved.saved && !(await isWip(projectRoot, `refs/heads/${saved.branch}`))) await markSaved(projectRoot, saved.branch, o.name ?? basename(wtRoot))
   await git(projectRoot, ["worktree", "prune"], { allowFail: true })
   try {
     await rmdir(dirname(wtRoot)) // only succeeds when no other worktrees remain
@@ -496,12 +558,19 @@ export async function gcWorktrees(projectRoot: string, opts: GcOptions = {}): Pr
         keep(it, r.reason ?? "couldn't remove it")
         continue
       }
-      // never delete a branch in the call that saved to it, nor one whose tip is saved work:
-      // branch clean-up (branchVerdict) decides that on a later sweep, from the branch alone
-      if (it.action === "remove" && !r.saved && !(await isWip(projectRoot, `refs/heads/${it.branch}`))) {
+      // a branch this call saved to goes only when what was saved is nothing but the base (merged work
+      // the worktree still held uncommitted); one that was saved to earlier is judged like any branch
+      const wip = await isWip(projectRoot, `refs/heads/${it.branch}`)
+      const merged = r.saved
+        ? it.action === "remove" && !!base && (await diffStat(projectRoot, base, r.saved).catch(() => undefined))?.length === 0
+        : wip
+          ? (await branchVerdict(projectRoot, it.branch, base)).merged
+          : it.action === "remove"
+      if (merged) {
+        it.action = "remove"
         await git(projectRoot, ["branch", "-D", it.branch], { allowFail: true })
         if (it.pin) await git(projectRoot, ["update-ref", "-d", it.pin], { allowFail: true })
-      } else if (it.action === "remove") it.action = "save"
+      } else it.action = "save"
       continue
     }
     // a stray folder: one of this repository's is saved first (its files as a commit under refs/baton/stray/)

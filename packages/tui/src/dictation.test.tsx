@@ -1,0 +1,397 @@
+/** Dictation in the terminal app: the setup question, recording with a fake microphone, inserting at the cursor, cancelling. */
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test"
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { type Daemon, startDaemon } from "@batonsh/daemon"
+import type { loadConfig } from "@batonsh/kernel"
+import { type DictationStatus, SPEECH_RATE } from "@batonsh/protocol"
+import { BatonClient, type LiveRun } from "@batonsh/sdk"
+import { loadTheme } from "@batonsh/themes"
+import { testRender } from "@opentui/solid"
+import { Dictation, setDictation } from "../../daemon/src/dictation/service.ts"
+import { App } from "./App.tsx"
+import { setupLines } from "./components/Dictation.tsx"
+import { UiContext } from "./context.ts"
+import { type Recorder, type RecordOptions, recordProblem, recordTools, toolRecorder } from "./dictation/recorder.ts"
+import { bar, clock, dictationStore, megabytes, spaced } from "./dictation/store.ts"
+import { waveFormat } from "./dictation/winmm.ts"
+import { createUiState } from "./state.ts"
+
+let daemon: Daemon
+let client: BatonClient
+let live: LiveRun
+let fetched = 0
+let service: Dictation
+const root = mkdtempSync(join(tmpdir(), "baton-dictui-"))
+/** What the default model and this platform's engine come to (681 MB on Windows). */
+const size = (d = service) => megabytes(d.status().offer?.models[0]?.bytes ?? 0)
+/** What the "speech engine" (a shell command) prints. */
+const says = (text: string, seconds = 0) => {
+  daemon.runtime.config.dictation.command = `${seconds ? `sleep ${seconds}; ` : ""}echo "${text}" #`
+}
+
+async function until(pred: () => boolean, ms = 10_000) {
+  const end = Date.now() + ms
+  while (!pred()) {
+    if (Date.now() > end) throw new Error("timeout")
+    await Bun.sleep(20)
+  }
+}
+
+beforeAll(async () => {
+  process.env.BATON_CONFIG_DIR = mkdtempSync(join(tmpdir(), "baton-cfg-"))
+  process.env.BATON_STATE_DIR = mkdtempSync(join(tmpdir(), "baton-state-"))
+  daemon = await startDaemon({
+    projectRoot: root,
+    ephemeral: true,
+    socketPath: join(root, "t.sock"),
+    overrides: { orchestrator: { agent: "mock" }, dictation: { max_seconds: 5 } },
+  })
+  service = new Dictation({
+    config: () => daemon.runtime.config.dictation,
+    retryMs: 0,
+    fetch: async () => {
+      fetched++
+      throw new Error("offline")
+    },
+  })
+  setDictation(daemon.runtime, service)
+  client = await BatonClient.open(daemon.socketPath, "test")
+  live = await client.live()
+  await until(() => !!live.state.projectRoot)
+})
+afterAll(async () => {
+  await live?.stop()
+  client?.close()
+  await daemon?.stop()
+})
+beforeEach(() => {
+  daemon.runtime.config.dictation.command = undefined
+})
+
+/** A loaded machine may take seconds to start a fake recorder. */
+const SLOW_START = 30_000
+
+class FakeMic implements Recorder {
+  open: RecordOptions | undefined
+  starts = 0
+  problem: Error | undefined
+  async start(o: RecordOptions) {
+    this.starts++
+    if (this.problem) throw this.problem
+    this.open = o
+    return {
+      stop: async () => {
+        this.open = undefined
+      },
+    }
+  }
+  devices = async () => ["Fake mic", "Other mic"]
+  speak(seconds: number, loud = 6000) {
+    for (let i = 0; i < seconds * 10; i++) this.open?.onAudio(Int16Array.from({ length: SPEECH_RATE / 10 }, (_, k) => Math.round(loud * Math.sin(k / 8))))
+  }
+}
+
+async function mount(size = { width: 120, height: 36 }) {
+  const config = (await client.call("config.get", {})).config as ReturnType<typeof loadConfig>["config"]
+  const ui = createUiState({ client, run: live.state, config, theme: loadTheme("baton", { appearance: "dark" }), persist: false })
+  const off = live.onEvent(() => ui.bump())
+  const mic = new FakeMic()
+  dictationStore(ui).recorder = mic
+  const t = await testRender(
+    () => (
+      <UiContext.Provider value={ui}>
+        <App onExit={() => {}} />
+      </UiContext.Provider>
+    ),
+    { ...size, kittyKeyboard: true },
+  )
+  const frame = async () => {
+    await Bun.sleep(30)
+    await t.renderOnce()
+    return t.captureCharFrame()
+  }
+  await frame()
+  return {
+    t,
+    ui,
+    mic,
+    frame,
+    key: () => t.mockInput.pressKey("v", { meta: true }),
+    kind: () => dictationStore(ui).phase.kind,
+    dispose() {
+      off()
+      ui.dispose()
+      t.renderer.destroy()
+    },
+  }
+}
+
+test("the first time it asks: what, from where, how big; esc and enter download nothing, y does", async () => {
+  const m = await mount()
+  m.key()
+  await until(() => m.ui.overlay() === "dictation")
+  await Bun.sleep(100)
+  const f = await m.frame()
+  for (const s of [
+    "one-time download",
+    "Parakeet v3",
+    size(),
+    "Whisper small",
+    "registry.npmjs.org, huggingface.co",
+    "CC-BY-4.0",
+    "Apache-2.0",
+    "SHA-256",
+    "y download",
+  ])
+    expect(f).toContain(s)
+  m.t.mockInput.pressEnter()
+  await m.frame()
+  m.t.mockInput.pressKey("n")
+  await until(() => m.ui.overlay() === null)
+  expect([fetched, m.mic.starts]).toEqual([0, 0])
+  // the closing key didn't land in the box
+  expect(m.ui.input()).toBe("")
+  await Bun.sleep(20)
+  await m.t.mockInput.typeText("/dictate")
+  m.t.mockInput.pressEnter()
+  await until(() => m.ui.overlay() === "dictation")
+  await Bun.sleep(100)
+  m.t.mockInput.pressKey("y")
+  await until(() => m.ui.toasts().some((x) => x.text.includes("offline")))
+  expect(fetched).toBeGreaterThan(0)
+  m.dispose()
+})
+
+test("after a no in the installer the key and /dictate say how to install it; /dictate install opens the question", async () => {
+  service.decline()
+  const before = fetched
+  const m = await mount()
+  const told = () => m.ui.toasts().filter((x) => x.text === `voice dictation isn't installed: /dictate install adds it (${size()})`).length
+  m.key()
+  await until(() => told() > 0)
+  expect([m.kind(), m.ui.overlay(), m.mic.starts]).toEqual(["idle", null, 0])
+  await dictationStore(m.ui).command("")
+  expect([m.kind(), m.ui.overlay(), m.mic.starts]).toEqual(["idle", null, 0])
+  await dictationStore(m.ui).command("install")
+  expect(m.ui.overlay()).toBe("dictation")
+  await Bun.sleep(100)
+  expect(await m.frame()).toContain("y download")
+  m.t.mockInput.pressKey("n")
+  await until(() => m.ui.overlay() === null)
+  expect(fetched).toBe(before)
+  m.dispose()
+})
+
+test("/dictate setup on a working install offers the other models", () => {
+  const model = (id: string, bytes: number) => ({ id, title: id, blurb: "", license: "MIT", source: "src", bytes, hosts: bytes ? ["files.test"] : [] })
+  const s: DictationStatus = {
+    state: "ready",
+    engine: "local",
+    where: "this machine",
+    maxSeconds: 5,
+    model: { id: "parakeet", title: "parakeet", blurb: "" },
+    offer: { dir: "/d", engine: { name: "e", license: "l", source: "s" }, models: [model("parakeet", 0), model("whisper-small", 385e6)] },
+  }
+  const show = (x: DictationStatus, sel: number) =>
+    setupLines(x, sel, loadTheme("baton", { appearance: "dark" }), 90)
+      .map((l) => l.segs.map((g) => g.text).join(""))
+      .join("\n")
+  expect(show(s, 0)).toMatch(/set up.*with parakeet[\s\S]*another model[\s\S]*› parakeet +on disk[\s\S]*whisper-small +385 MB[\s\S]*Already downloaded/)
+  expect(show(s, 1)).toMatch(/From: files\.test/)
+  expect(show({ ...s, offer: undefined, progress: { done: 1, total: 2 } }, 0)).toContain("download is running")
+})
+
+test("key, speak, key: the text goes in at the cursor and is not sent", async () => {
+  says("add a test for it")
+  const m = await mount()
+  await m.t.mockInput.typeText("please  now")
+  for (let i = 0; i < 4; i++) m.t.mockInput.pressArrow("left")
+  m.key()
+  await until(() => m.kind() === "recording")
+  m.mic.speak(1.5)
+  let f = await m.frame()
+  expect(f).toMatch(/● 0:0\d +[▁▂▃▄▅▆▇█]{12} +alt\+v insert · esc cancel/)
+  m.key()
+  await until(() => m.kind() === "idle")
+  expect(m.mic.open).toBeUndefined()
+  f = await m.frame()
+  expect(m.ui.input()).toBe("please add a test for it now")
+  expect(f).toContain("please add a test for it now")
+  // nothing went to the team
+  expect(daemon.runtime.agents.size).toBe(0)
+  expect(JSON.stringify(daemon.runtime.store.query({ runId: daemon.runtime.runId }))).not.toContain("add a test")
+  m.dispose()
+})
+
+test("esc drops the recording, and the text that is still being written; the draft stays", async () => {
+  says("late words", 1)
+  const m = await mount()
+  await m.t.mockInput.typeText("my draft")
+  m.key()
+  await until(() => m.kind() === "recording")
+  m.mic.speak(1)
+  m.ui.composerAction()?.("input.escape")
+  await m.frame()
+  expect([m.kind(), m.mic.open]).toEqual(["idle", undefined])
+  m.key()
+  await until(() => m.kind() === "recording")
+  m.mic.speak(1)
+  m.key()
+  await until(() => m.kind() === "transcribing")
+  expect(await m.frame()).toContain("writing it down…")
+  m.ui.composerAction()?.("input.escape")
+  await Bun.sleep(1800)
+  await m.frame()
+  expect(m.ui.input()).toBe("my draft")
+  m.dispose()
+})
+
+test("a silent microphone is noticed, a missing one is said, and the longest recording stops by itself", async () => {
+  says("all of it")
+  const m = await mount()
+  m.key()
+  await until(() => m.kind() === "recording")
+  m.mic.speak(0.5, 0)
+  await Bun.sleep(2700)
+  expect(await m.frame()).toContain("nothing heard: is the microphone on?")
+  m.key()
+  await until(() => m.kind() === "idle")
+  expect(m.ui.toasts().at(-1)?.text).toContain("only silence was recorded")
+  m.key()
+  await until(() => m.kind() === "recording")
+  m.mic.speak(9)
+  await until(() => m.kind() === "idle")
+  expect(m.ui.input()).toBe("all of it")
+  m.mic.problem = new Error("no microphone found")
+  m.key()
+  await until(() => m.ui.toasts().some((x) => x.text === "no microphone found"))
+  expect(m.kind()).toBe("idle")
+  m.dispose()
+}, 30_000)
+
+test("/dictate devices lists microphones; the swarm layout shows the recording too", async () => {
+  says("swarm words")
+  const m = await mount()
+  await m.t.mockInput.typeText("/dictate devices")
+  m.t.mockInput.pressEnter()
+  await Bun.sleep(100)
+  expect(await m.frame()).toContain("Other mic")
+  m.ui.setPrefs("layout", "swarm")
+  await m.frame()
+  m.key()
+  await until(() => m.kind() === "recording")
+  m.mic.speak(1)
+  expect(await m.frame()).toContain("insert · esc cancel")
+  m.dispose()
+  // leaving closes the microphone
+  expect(m.mic.open).toBeUndefined()
+})
+
+test("small things: spacing, meter, clock, the Windows format", () => {
+  expect(spaced("hi", "", "")).toBe("hi")
+  expect(spaced("hi", "say", "now")).toBe(" hi ")
+  expect(spaced("hi", "say ", ", ok")).toBe("hi")
+  expect([bar(0), bar(0.001), bar(0.1), bar(1)]).toEqual([" ", " ", "▆", "█"])
+  expect(clock(67_000)).toBe("1:07")
+  const f = new DataView(waveFormat().buffer)
+  expect([f.getUint16(0, true), f.getUint16(2, true), f.getUint32(4, true), f.getUint32(8, true), f.getUint16(12, true), f.getUint16(14, true)]).toEqual([
+    1, 1, 16_000, 32_000, 2, 16,
+  ])
+})
+
+test("macOS and Linux: the first recorder that works is used, its samples arrive whole, and problems are explained", async () => {
+  expect(recordTools("darwin").map((t) => t.argv[0])).toEqual(["sox", "ffmpeg"])
+  expect(recordTools("linux", "usb").map((t) => t.argv[0])).toEqual(["parecord", "arecord", "sox", "ffmpeg", "ffmpeg"])
+  const dir = mkdtempSync(join(tmpdir(), "baton-rec-"))
+  const script = (name: string, code: string) => {
+    const p = join(dir, `${name}.ts`)
+    writeFileSync(p, code)
+    chmodSync(p, 0o755)
+    return { argv: [process.execPath, p] }
+  }
+  const broken = script("broken", `console.error("cannot open audio device"); process.exit(1)`)
+  // an odd number of bytes per write
+  const good = script(
+    "good",
+    `const b = Buffer.alloc(3201); for (let i = 0; i < 3200; i += 2) b.writeInt16LE(1000, i)
+     process.stdout.write(b.subarray(0, 1601)); await Bun.sleep(50); process.stdout.write(b.subarray(1601, 3200)); setInterval(() => {}, 1000)`,
+  )
+  const got: number[] = []
+  const errors: string[] = []
+  const rec = await toolRecorder(
+    "linux",
+    () => [broken, good],
+    (b) => b,
+    SLOW_START,
+  ).start({ onAudio: (p) => got.push(...p), onError: (e) => errors.push(e.message) })
+  await until(() => got.length >= 1600)
+  await rec.stop()
+  expect(got).toEqual(Array(1600).fill(1000))
+  expect(errors).toEqual([])
+  // odd chunks that never add up evenly, as a pipe may cut them (each arrives on its own)
+  const cut = script(
+    "cut",
+    `const b = Buffer.alloc(14); for (let i = 0; i < 7; i++) b.writeInt16LE(i + 1, i * 2)
+     for (const [a, z] of [[0, 3], [3, 7], [7, 11], [11, 14]]) { process.stdout.write(b.subarray(a, z)); await Bun.sleep(80) }
+     setInterval(() => {}, 1000)`,
+  )
+  const seven: number[] = []
+  const odd = await toolRecorder(
+    "linux",
+    () => [cut],
+    (b) => b,
+    SLOW_START,
+  ).start({ onAudio: (p) => seven.push(...p), onError: (e) => errors.push(e.message) })
+  await until(() => seven.length >= 7)
+  await odd.stop()
+  expect([seven, errors]).toEqual([[1, 2, 3, 4, 5, 6, 7], []])
+  // sound that can't be taken in is reported, once, not swallowed
+  let n = 0
+  await toolRecorder(
+    "linux",
+    () => [cut],
+    (b) => b,
+    SLOW_START,
+  ).start({
+    onAudio: () => {
+      if (++n === 2) throw new Error("no room")
+    },
+    onError: (e) => errors.push(e.message),
+  })
+  await until(() => errors.length > 0)
+  await Bun.sleep(400)
+  expect(errors).toEqual(["the recording broke off: no room"])
+  const none = { onAudio: () => {}, onError: () => {} }
+  await expect(
+    toolRecorder(
+      "linux",
+      () => [broken],
+      (b) => b,
+      SLOW_START,
+    ).start(none),
+  ).rejects.toThrow(/cannot open audio device|SSH/)
+  await expect(toolRecorder("darwin", undefined, () => undefined).start(none)).rejects.toThrow("brew install sox")
+  expect(recordProblem("Permission denied", "darwin", {})).toContain("System Settings")
+  expect(recordProblem("", "linux", { SSH_TTY: "/dev/pts/1" })).toContain("over SSH")
+}, 60_000)
+
+test("after an update one line says that dictation exists; sending a message ends it for good", async () => {
+  const before = fetched
+  // a computer where nobody was told yet
+  const fresh = new Dictation({ config: () => daemon.runtime.config.dictation, dir: mkdtempSync(join(tmpdir(), "baton-news-")) })
+  setDictation(daemon.runtime, fresh)
+  const m = await mount()
+  await dictationStore(m.ui).announce()
+  expect(await m.frame()).toContain(`New: voice dictation. alt+v sets it up (${size(fresh)}, runs on this computer)`)
+  await m.t.mockInput.typeText("yes")
+  // typing answers nothing
+  expect([m.ui.overlay(), fetched, m.ui.input()]).toEqual([null, before, "yes"])
+  m.t.mockInput.pressEnter()
+  await until(() => fresh.status().news === undefined)
+  expect(await m.frame()).not.toContain("New: voice dictation")
+  await dictationStore(m.ui).announce()
+  expect(await m.frame()).not.toContain("New: voice dictation")
+  m.dispose()
+})

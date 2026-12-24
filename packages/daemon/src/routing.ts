@@ -82,7 +82,7 @@ export async function routeSpawn(rt: Runtime, a: SpawnAsk, rows?: readonly Score
 
 /** "$1.20 spent · $8.80 left of $10 · forecast $1.10/h · ~$3.40 of $10". */
 export function budgetStatus(rt: Runtime): string {
-  const b = budgetView(rt.config.budget.run_usd, rt.state.totals.costUsd)
+  const b = budgetView(rt.config.budget.run_usd, rt.state.budgetSpentUsd)
   const f = rt.state.forecaster.forecast(rt.state, Date.now())
   return `${formatBudget(b)} · forecast ${formatForecast(f)}`
 }
@@ -102,7 +102,7 @@ export async function budgetGate(
   if (!budget) return undefined
   const kind = (o.kind ?? classifyTask(o.task)) as ReturnType<typeof classifyTask>
   const per = o.costPerTask ?? projectedWorkerCost(rows ?? getScorecards(rt), o.adapter, o.model, kind)
-  const view = budgetView(budget, rt.state.totals.costUsd)
+  const view = budgetView(budget, rt.state.budgetSpentUsd)
   const c = budgetCheck(view, per, o.n)
   if (c.ok) return undefined
   const who = `${o.n > 1 ? `${o.n} × ` : ""}${o.adapter}${o.model ? ` (${o.model})` : ""}`

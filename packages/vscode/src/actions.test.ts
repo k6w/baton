@@ -127,6 +127,15 @@ describe("commands", () => {
     expect(opened).toEqual(["http://127.0.0.1:7777/#t=abc"])
   })
 
+  test("open web view prefers this machine's pairing link: that browser gets full control", async () => {
+    const ctl = fakeControl({
+      "remote.start": { url: "http://10.0.0.2:7777", openUrl: "http://10.0.0.2:7777/#t=abc", localPairUrl: "http://127.0.0.1:7777/#p=ABCD-EFGH" },
+    })
+    const { ui, opened } = fakeUi()
+    await act.openWebView(ctl, ui)
+    expect(opened).toEqual(["http://127.0.0.1:7777/#p=ABCD-EFGH"])
+  })
+
   test("take over parks the agent, opens its CLI on the session, hands back on exit", async () => {
     const ctl = fakeControl({ "agent.takeover": { agentId: "w2", name: "codex-1", adapter: "codex", sessionId: "s-9", cwd: "/p/wt" } })
     const { ui, terminals } = fakeUi()

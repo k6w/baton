@@ -116,8 +116,8 @@ export function CostsOverlay(props: { onClose: () => void }) {
       out.push({
         segs: [
           { text: "Run budget    ", fg: t.textMuted },
-          ...gauge(total, b.run_usd, 40, colors),
-          { text: `  of $${b.run_usd} · ${formatCost(Math.max(0, b.run_usd - total))} left`, fg: t.textSubtle },
+          ...gauge(run.budgetSpentUsd, b.run_usd, 40, colors),
+          { text: `  of $${b.run_usd} · ${formatCost(Math.max(0, b.run_usd - run.budgetSpentUsd))} left`, fg: t.textSubtle },
         ],
       })
     if (b.per_agent_usd) {

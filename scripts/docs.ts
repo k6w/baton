@@ -17,6 +17,7 @@ const PAGES: [string, string, string, string][] = [
   ["docs/concepts.md", "concepts", "How Baton works", "Start here"],
   ["docs/troubleshooting.md", "troubleshooting", "Troubleshooting & FAQ", "Start here"],
   ["docs/tui.md", "tui", "The terminal app", "Guides"],
+  ["docs/dictation.md", "dictation", "Dictation", "Guides"],
   ["docs/roles.md", "roles", "Roles, skills & notes", "Guides"],
   ["docs/orchestration.md", "orchestration", "Running a team", "Guides"],
   ["docs/workspaces.md", "workspaces", "Workspaces & reviews", "Guides"],
@@ -31,6 +32,7 @@ const PAGES: [string, string, string, string][] = [
   ["docs/keybindings.md", "keybindings", "Keybindings", "Reference"],
   ["docs/themes.md", "themes", "Themes & styles", "Reference"],
   ["docs/sdk.md", "sdk", "SDK & protocol", "Reference"],
+  ["docs/brand.md", "brand", "The logo", "Reference"],
   ["CHANGELOG.md", "changelog", "Changelog", "Reference"],
 ]
 const byFile = new Map<string, string>([["README.md", "index"], ...PAGES.map(([f, p]): [string, string] => [f.replace(/^docs\//, ""), p])])

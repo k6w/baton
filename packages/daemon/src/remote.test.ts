@@ -56,7 +56,8 @@ const pair = async (ua = IPHONE) => {
   const { pairCode } = remotePairing(d.runtime)
   const r = await fetch(`${base()}/api/pair`, {
     method: "POST",
-    headers: { "user-agent": ua, "content-type": "application/json" },
+    // a phone: it doesn't arrive as this machine's own browser, so it has no full control
+    headers: { "user-agent": ua, "content-type": "application/json", "x-forwarded-for": "192.168.1.20" },
     body: JSON.stringify({ code: pairCode }),
   })
   return { status: r.status, code: pairCode, ...((await r.json()) as { token?: string; device?: { id: string; name: string } }) }
@@ -474,7 +475,8 @@ token ${secret} rejected`,
     expect(q[0]).toMatch(/^█+$/)
   })
 
-  test("https: Baton's own certificate, its fingerprint, and the page served over TLS", async () => {
+  // the certificate comes from openssl, which a plain Windows shell may not have on PATH
+  test.skipIf(!Bun.which("openssl"))("https: Baton's own certificate, its fingerprint, and the page served over TLS", async () => {
     const s = ensureRemote(d.runtime, { tls: true })
     expect(s.tls).toBe(true)
     expect(s.openUrl.startsWith("https://127.0.0.1:")).toBe(true)
@@ -512,6 +514,25 @@ token ${secret} rejected`,
     const file = join(dir, readdirSync(dir).find((f) => f.endsWith(".devices.json"))!)
     expect((await Bun.file(file).text()).includes(p.token!)).toBe(false)
     if (process.platform !== "win32") expect(statSync(file).mode & 0o077).toBe(0)
+  })
+
+  test("each click on the desktop shortcut replaces the device of the last one, unless a page still uses it", () => {
+    let t = 1_000_000
+    const store = new DeviceStore(`${d.runtime.projectRoot}-launcher`, () => t)
+    const click = (open: string[] = []) => {
+      t += 120_000
+      return store.pair(store.newCode(true).code, "Edge", "", true, (id) => open.includes(id))!.device.id
+    }
+    const phone = store.pair(store.newCode().code, "phone")!.device.id
+    const a = click()
+    const b = click()
+    expect(store.list().map((x) => x.id)).toEqual([phone, b])
+    const c = click([b])
+    expect(store.list().map((x) => x.id)).toEqual([phone, b, c])
+    expect(a).not.toBe(b)
+    // the link opened on another machine is a device like any other
+    store.pair(store.newCode(true).code, "laptop", "10.0.0.5", false, () => false)
+    expect(store.list().length).toBe(4)
   })
 
   test("pairing codes expire after 10 minutes", () => {

@@ -21,6 +21,7 @@ interface RemoteInfo {
   lan: boolean
   qr: string[]
   pairUrl?: string
+  localPairUrl?: string
   pairCode?: string
   pairExpiresAt?: number
   tls?: boolean
@@ -279,6 +280,11 @@ export function RemoteOverlay(props: { onClose: () => void }) {
         { text: i.lan ? "scan it with your phone" : "press l to allow your phone (same Wi-Fi)", fg: i.lan ? t.success : t.warning },
       ],
     })
+    // opened on this machine, this one pairs the browser with full control
+    if (!hidden && i.localPairUrl && i.localPairUrl !== link) {
+      out.push({ segs: [{ text: "on this machine (full control):", fg: t.textMuted }] })
+      for (const row of chunks(i.localPairUrl, inner() - 2)) out.push({ segs: [{ text: `  ${row}`, fg: t.accent }] })
+    }
     const more = hidden ? [] : others(i)
     if (more.length) {
       out.push({ segs: [{ text: "also at:", fg: t.textMuted }] })

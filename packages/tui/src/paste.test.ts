@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { imagePath, lineCount, MAX_IMAGE_BYTES, PasteStore, shouldCollapse } from "./paste.ts"
+import { growEdit, imagePath, lineCount, MAX_IMAGE_BYTES, PasteStore, shouldCollapse } from "./paste.ts"
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13])
 const tmp = () => mkdtempSync(join(tmpdir(), "baton-paste-"))
@@ -31,14 +31,41 @@ test("text chips expand on submit; numbering; prune", () => {
   expect(s.addText("x").n).toBe(1)
 })
 
-test("backspace target: the chip ending at the cursor", () => {
+test("one line is a line", () => {
+  expect(new PasteStore(tmp()).addText("x".repeat(900)).label).toBe("[Pasted text #1 · 1 line]")
+})
+
+test("only a whole label sends its paste: words like one, or what is left of one, stay words", () => {
   const s = new PasteStore(tmp())
-  const a = s.addText(many(20))
-  const text = `hi ${a.label} there`
-  const end = 3 + a.label.length
-  expect(s.chipBefore(text, end)).toBe(a)
-  expect(s.chipBefore(text, end - 1)).toBeUndefined()
-  expect(s.chipBefore(text, text.length)).toBeUndefined()
+  const { label, body } = s.addText("<paste>")
+  const shot = s.addImageBytes(PNG, "image/png")!
+  expect(s.expand(`a ${label} b`)).toBe(`a ${body} b`)
+  for (const t of [
+    "why does Pasted text show up twice?",
+    "see issue [Pasted text] handling",
+    "step #1 · 1 line of the log",
+    "add an [image] to the README",
+    label.slice(1),
+    label.replace("text", "te xt"),
+    shot.label.slice(0, -1),
+  ])
+    expect(s.expand(t)).toBe(t)
+  expect(s.startsWithChip(label.slice(0, -1))).toBe(false)
+})
+
+test("an edit that cuts into a chip takes all of it", () => {
+  const s = new PasteStore(tmp())
+  const { label } = s.addText(many(20))
+  const text = `hi ${label} there`
+  const end = 3 + label.length
+  const grow = (after: string) => growEdit(text, after, s.ranges(text))
+  expect(grow(text.slice(0, end - 1) + text.slice(end))).toEqual({ start: 3, end, insert: "" })
+  expect(grow(`h${text.slice(end - 4)}`)).toEqual({ start: 1, end, insert: "" })
+  expect(grow(text.replace("hi", "ho"))).toBeUndefined()
+  expect(grow(text.slice(0, 3) + text.slice(end))).toBeUndefined()
+  // the same deletion can be read one character further: the neighbour stays
+  const twin = `a${label}[b`
+  expect(growEdit(twin, "a[b", s.ranges(twin))).toBeUndefined()
 })
 
 test("images: pasted bytes and pasted paths are saved under .baton/attachments", () => {

@@ -11,6 +11,7 @@ import { App } from "./App.tsx"
 import { onBtwEvent } from "./btw-state.ts"
 import { copyText } from "./clipboard.ts"
 import { UiContext } from "./context.ts"
+import { followLoading, isNews } from "./loading.ts"
 import { Replay, replayState } from "./replay.ts"
 import { playSound } from "./sound.ts"
 import { createUiState, notableEvent } from "./state.ts"
@@ -108,7 +109,14 @@ export async function runTui(opts: RunTuiOptions): Promise<RunTuiResult> {
   const readOnly = (vs: { name: string; readOnly?: boolean }[], n: string) => vs.some((v) => v.name === n && v.readOnly)
   const off = opts.live ? opts.live.onEvent((e: BatonEvent) => onLiveEvent(e)) : () => {}
   const workers = new WorkerNotifier(ui.config.ui.notify)
+  // attached before the run's past is in: show how far it is, then draw it all at once
+  const live = opts.live
+  if (live)
+    followLoading(ui, live, () => {
+      watching = new Set(state.viewers.map((v) => v.name).filter((n) => n !== ui.me))
+    })
   function onLiveEvent(e: BatonEvent) {
+    if (live && !isNews(ui, live, e)) return
     // `/btw` side answers: their own panel, opened when a question is asked (never an agent's feed)
     if (onBtwEvent(ui, e)) return
     ui.bump()

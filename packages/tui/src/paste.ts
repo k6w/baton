@@ -5,7 +5,7 @@
  * `.baton/attachments/` (git-ignored, at most MAX_IMAGE_BYTES, real image bytes only) and shown as
  * `[image 1: shot.png 240 KB]`; on submit the chip becomes `[image: /abs/path]`, which the daemon
  * attaches as an image (daemon/src/attachments.ts) and shows as `[image: shot.png]`.
- * Backspace right after a chip removes the whole chip.
+ * A chip is one unit in the box (ui/atomic-chips.ts): it stays whole or goes as a whole.
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { basename, extname, isAbsolute, join, resolve } from "node:path"
@@ -70,6 +70,45 @@ export function imagePath(text: string, cwd: string): string | undefined {
   }
 }
 
+/** A chip's place in the draft. */
+export interface ChipRange {
+  chip: Chip
+  start: number
+  end: number
+}
+
+/**
+ * An edit that cut into a chip, widened to the whole chip: replace `start`–`end` of `before` with
+ * `insert`. Undefined when every chip is untouched or gone completely.
+ */
+export function growEdit(before: string, after: string, chips: ChipRange[]): { start: number; end: number; insert: string } | undefined {
+  if (before === after || !chips.length) return undefined
+  let start = 0
+  while (start < before.length && start < after.length && before[start] === after[start]) start++
+  let end = before.length
+  let to = after.length
+  while (end > start && to > start && before[end - 1] === after[to - 1]) {
+    end--
+    to--
+  }
+  const insert = after.slice(start, to)
+  const splits = (s: number, e: number) => chips.some((c) => s < c.end && c.start < e && (c.start < s || e < c.end))
+  if (!insert) {
+    // "[" deleted out of "[[": the same edit can be read at several places, one of them may leave every chip whole
+    let s = start
+    let e = end
+    while (s > 0 && before[s - 1] === before[e - 1]) {
+      s--
+      e--
+      if (!splits(s, e)) return undefined
+    }
+  }
+  const cut = chips.filter((c) => c.start < end && start < c.end && !after.includes(c.chip.label))
+  const from = Math.min(start, ...cut.map((c) => c.start))
+  const until = Math.max(end, ...cut.map((c) => c.end))
+  return from === start && until === end ? undefined : { start: from, end: until, insert }
+}
+
 export class PasteStore {
   private chips: Chip[] = []
   private next = 1
@@ -85,7 +124,8 @@ export class PasteStore {
 
   addText(text: string): Chip {
     const n = this.next++
-    const chip: Chip = { n, kind: "text", body: text, label: `[Pasted text #${n} · ${lineCount(text)} lines]` }
+    const rows = lineCount(text)
+    const chip: Chip = { n, kind: "text", body: text, label: `[Pasted text #${n} · ${rows} ${rows === 1 ? "line" : "lines"}]` }
     this.chips.push(chip)
     return chip
   }
@@ -157,14 +197,25 @@ export class PasteStore {
     return chip
   }
 
-  /** The text to send: every chip still in `text` replaced by its content. */
-  expand(text: string): string {
+  /** Where each chip's untouched label is in `text`, in order. */
+  ranges(text: string): ChipRange[] {
     const live = this.chips.filter((c) => text.includes(c.label))
-    if (!live.length) return text
-    // one pass: a pasted text that contains another chip's label stays as pasted
+    if (!live.length) return []
+    const byLabel = new Map(live.map((c) => [c.label, c]))
     const re = new RegExp(live.map((c) => c.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g")
-    const byLabel = new Map(live.map((c) => [c.label, c.kind === "text" ? c.body : `[image: ${c.body}]`]))
-    return text.replace(re, (m) => byLabel.get(m) ?? m)
+    return [...text.matchAll(re)].map((m) => ({ chip: byLabel.get(m[0]) as Chip, start: m.index, end: m.index + m[0].length }))
+  }
+
+  /** The text to send: every chip still in `text`, label untouched, replaced by its content. One that was deleted is never sent. */
+  expand(text: string): string {
+    let out = ""
+    let at = 0
+    // one pass: a pasted text that contains another chip's label stays as pasted
+    for (const { chip, start, end } of this.ranges(text)) {
+      out += text.slice(at, start) + (chip.kind === "text" ? chip.body : `[image: ${chip.body}]`)
+      at = end
+    }
+    return out + text.slice(at)
   }
 
   /**
@@ -173,18 +224,12 @@ export class PasteStore {
    */
   startsWithChip(text: string): boolean {
     const t = text.trimStart()
-    return this.chips.some((c) => t.startsWith(c.label))
+    return this.ranges(t)[0]?.start === 0
   }
 
   /** Images still referenced by `text` (for adapters that take attachments). */
   images(text: string): string[] {
     return this.chips.filter((c) => c.kind === "image" && text.includes(c.label)).map((c) => c.body)
-  }
-
-  /** The chip ending exactly at `cursor` in `text` (backspace there removes it whole). */
-  chipBefore(text: string, cursor: number): Chip | undefined {
-    const before = text.slice(0, cursor)
-    return this.chips.find((c) => before.endsWith(c.label))
   }
 
   /** Forget chips no longer in the text (after submit or a clear). */

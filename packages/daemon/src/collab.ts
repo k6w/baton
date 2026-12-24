@@ -6,11 +6,12 @@ import { addNote } from "@batonsh/kernel"
 import type { BatonEvent, TaskState } from "@batonsh/protocol"
 import { deferred, newId } from "@batonsh/protocol"
 import type { Hunk } from "./git.ts"
+import { MergeCleanup } from "./merge-cleanup.ts"
 import { staticRulesActive, staticViolations } from "./rules.ts"
 import type { AgentRuntime, Runtime } from "./runtime.ts"
 import { matchGlob, outsideScope } from "./scope.ts"
 import { holdStop } from "./stop-guard.ts"
-import { type MergeOutcome, mergeMessage, type Overlap, type Workspace, WorkspaceManager } from "./workspace.ts"
+import { type MergeOutcome, mergeMessage, type Overlap, type Removal, type Workspace, WorkspaceManager } from "./workspace.ts"
 
 /** Conflict prevention: `agentId` yields to `to` until its overlapping change is merged (or stops overlapping). */
 interface Pause {
@@ -67,6 +68,8 @@ function vendorOf(adapter: string): string {
 const REFRESH_BUSY_MS = 3000
 /** …but at least this often. */
 const REFRESH_MAX_WAIT_MS = 10_000
+/** Waits between the tries to delete a worktree folder something still holds. */
+const REMOVE_RETRY_MS = [500, 1500, 4000, 10_000, 30_000]
 
 /** Identity of the reviewed content: the snapshot's git tree hash (exact bytes, not just +/- counts). */
 function signature(ws: Workspace | undefined): string {
@@ -75,6 +78,8 @@ function signature(ws: Workspace | undefined): string {
 
 export class Collaboration {
   readonly workspaces: WorkspaceManager
+  /** Stops merged workers and their reviewers. */
+  readonly cleanup: MergeCleanup
   private leases = new Map<string, Lease>()
   private reviews = new Map<string, Review>()
   private refreshTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -90,6 +95,7 @@ export class Collaboration {
 
   constructor(private rt: Runtime) {
     this.workspaces = new WorkspaceManager(rt.projectRoot, rt.config.workspace, rt.runId)
+    this.cleanup = new MergeCleanup(rt, this.workspaces, (id) => this.closeReviewsBy(id))
   }
 
   // ───────────────────────────── workspaces ─────────────────────────────
@@ -573,7 +579,7 @@ export class Collaboration {
       for (const p of [...this.pauses.values()]) if (p.to === agentId) await this.resumePaused(p, "merged")
       // merged changes can resolve or create conflicts for everyone else
       for (const other of this.workspaces.byAgent.keys()) if (other !== agentId) this.scheduleRefresh(other, 200)
-      await this.stopMerged(agent)
+      await this.cleanup.landed(agent)
     } else if (r.status === "empty") {
       // nothing to wait for any more
       for (const p of [...this.pauses.values()]) if (p.to === agentId) await this.resumePaused(p, "no-overlap")
@@ -588,25 +594,9 @@ export class Collaboration {
     return r
   }
 
-  /**
-   * A worker whose work just landed is done: stop it so it leaves the swarm (its worktree is
-   * cleaned up as `workspace.cleanup` says). Not the lead, not a worker that has new work (running,
-   * queued, owed to a dispatcher, or changes in its worktree since the merge), not when
-   * `workspace.kill_merged` is off.
-   */
-  private async stopMerged(agent: AgentRuntime) {
-    const id = agent.info.agentId
-    if (!this.rt.config.workspace.kill_merged || agent.info.isOrchestrator || agent.closing || agent.held) return
-    if (this.workspaces.byAgent.get(id)?.mode !== "worktree") return
-    if (agent.busy || agent.inputs.length || agent.inbox.length || agent.resultTo.size) return
-    const left = await this.workspaces.refresh(id, { exact: true }).catch(() => undefined)
-    if (!left || left.files.length || agent.busy || agent.closing) return
-    this.rt.emit({ type: "orch.note", data: { level: "info", text: `${agent.info.name}'s work is merged: stopping it (workspace.kill_merged)` } }, id)
-    void this.rt.kill(id).catch(() => {})
-  }
-
   async undoMerge(agentId?: string) {
     const r = await this.workspaces.undoMerge(agentId)
+    if (r.ok && r.agentId) this.cleanup.undone(r.agentId)
     // the worker may be gone (stopped after its merge): the record still names it
     if (r.ok && r.agentId && this.rt.state.agents.has(r.agentId)) {
       this.rt.emit({ type: "workspace.merge", data: { status: "undone", files: r.files, ...(r.after ? { undo: { after: r.after } } : {}) } }, r.agentId)
@@ -656,12 +646,29 @@ export class Collaboration {
     const release = holdStop(this.rt, `saving ${this.rt.agents.get(agentId)?.info.name ?? agentId}'s work`)
     const r = await this.workspaces
       .remove(agentId)
-      .catch((e) => ({ kept: true, reason: String(e) }))
+      .catch((e): Removal => ({ kept: true, reason: String(e) }))
       .finally(release)
-    if (this.rt.state.workspaces.has(agentId)) this.rt.emit({ type: "workspace.removed", data: r }, agentId)
+    if (r.retry) this.retryRemoval(agentId, r.retry)
+    if (this.rt.state.workspaces.has(agentId)) this.rt.emit({ type: "workspace.removed", data: { kept: r.kept, reason: r.reason } }, agentId)
     // "cleanup = never" is the user's own setting: nothing to warn about
     if (r.kept && r.reason && this.rt.config.workspace.cleanup !== "never")
       this.rt.emit({ type: "orch.note", data: { level: "warn", text: r.reason } }, agentId)
+  }
+
+  /**
+   * A program (often one the agent started, or its reviewer) still had a file in the folder open:
+   * try again as it lets go. Still held after the last try: the next sweep finishes the job.
+   */
+  private retryRemoval(agentId: string, retry: NonNullable<Removal["retry"]>, attempt = 0) {
+    const delay = REMOVE_RETRY_MS[attempt]
+    if (delay === undefined) return
+    setTimeout(async () => {
+      const r = await retry().catch((e): Removal => ({ kept: true, reason: String(e) }))
+      if (r.retry) return this.retryRemoval(agentId, r.retry, attempt + 1)
+      try {
+        if (this.rt.state.workspaces.has(agentId)) this.rt.emit({ type: "workspace.removed", data: { kept: r.kept, reason: r.reason } }, agentId)
+      } catch {} // the daemon is shutting down
+    }, delay).unref?.()
   }
 
   // ───────────────────────────── leases ─────────────────────────────
@@ -794,6 +801,7 @@ When done, call the baton tool submit_review with verdict "approve" or "changes_
         : ""
     }`
     let reviewerId: string
+    const handedOver = this.cleanup.reviewing(authorId, existing?.info.agentId)
     if (existing) {
       reviewerId = existing.info.agentId
       await this.rt.promptAgent(reviewerId, task, { from: opts.requester })
@@ -820,6 +828,7 @@ When done, call the baton tool submit_review with verdict "approve" or "changes_
       })
       reviewerId = info.agentId
     }
+    handedOver(reviewerId, !existing)
     this.reviews.set(reviewId, { reviewId, author: authorId, reviewer: reviewerId, requester: opts.requester, signature: signature(ws) })
     this.rt.emit({ type: "review.requested", data: { reviewId, author: authorId, reviewer: reviewerId } }, authorId)
     return { reviewId, reviewer: this.rt.agents.get(reviewerId)?.info.name ?? reviewerId }

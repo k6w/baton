@@ -111,18 +111,22 @@ export interface AgentFeed {
 }
 
 const MAX_FEED = 400
+/** The event (seq) that made each feed item: where to look for what came before it. */
+const itemSeqs = new WeakMap<FeedItem, number>()
+export const itemSeq = (it: FeedItem): number | undefined => itemSeqs.get(it)
 /** An agent that's gone keeps only its latest items (its card and history). */
 const MAX_FEED_EXITED = 100
 const MAX_BUS = 1000
 /** Tool output kept per feed item (the tail): the screen shows a few lines of it. */
 export const MAX_ITEM_OUTPUT = 32 * 1024
 /** Diff lines kept per file per tool call; counts stay exact. */
-const MAX_DIFF_LINES = 2000
+export const MAX_DIFF_LINES = 2000
 
 /** How long a delivered input's text may still turn up as a turn's prompt (a steer run as the next turn). */
 const ECHO_MS = 10 * 60_000
 
-const tailOf = (s: string) => (s.length > MAX_ITEM_OUTPUT ? s.slice(-MAX_ITEM_OUTPUT) : s)
+/** What an item keeps of an output. */
+export const tailOf = (s: string) => (s.length > MAX_ITEM_OUTPUT ? s.slice(-MAX_ITEM_OUTPUT) : s)
 
 export interface SpecView {
   specId: string
@@ -153,6 +157,12 @@ export class RunState {
   autonomy: "normal" | "ask" | "auto" | "yolo" = "normal"
   /** The run budget set for this run (`/budget`, an approved raise); undefined: the config's. */
   budgetUsd?: number
+  /** What the run had cost when the user last resumed it: its budget counts from there. */
+  private costAtResume = 0
+  /** Spent since the run was started or last resumed by the user (a restart in between changes nothing): what its budget is measured against (`totals` is the whole run). */
+  get budgetSpentUsd(): number {
+    return Math.max(0, this.totals.costUsd - this.costAtResume)
+  }
   /** Who is watching (shared runs). */
   viewers: { name: string; via: string; readOnly?: boolean }[] = []
   /** agentId → person whose message starts that agent's next turn. */
@@ -190,6 +200,12 @@ export class RunState {
   /** Bumped on every applied event; per-agent versions let UIs re-render selectively. */
   version = 0
   agentVersions = new Map<string, number>()
+  /** Items kept per feed; views that read a stretch of the log on their own lift it. */
+  maxFeed = MAX_FEED
+  /** agentId → items its feed no longer holds (they are still in the event log). */
+  feedDropped = new Map<string, number>()
+  /** agentId → the newest event (seq) behind one of those. */
+  feedDroppedTo = new Map<string, number>()
   /** Agents that stopped keep only their latest items (live state); exports and replays turn this off. */
   trimExited = true
   busVersion = 0
@@ -260,10 +276,21 @@ export class RunState {
     const f = this.feed(agentId)
     f.items.push(item)
     f.index.set(item.id, item)
-    if (f.items.length > MAX_FEED) {
-      const removed = f.items.splice(0, f.items.length - MAX_FEED)
-      for (const r of removed) f.index.delete(r.id)
+    itemSeqs.set(item, this.lastSeq)
+    this.trim(agentId, f, this.maxFeed)
+  }
+
+  /** Drop a feed's oldest items beyond `max`. */
+  private trim(agentId: string, f: AgentFeed, max: number) {
+    const over = f.items.length - max
+    if (over <= 0) return
+    let to = this.feedDroppedTo.get(agentId) ?? 0
+    for (const r of f.items.splice(0, over)) {
+      f.index.delete(r.id)
+      to = Math.max(to, itemSeqs.get(r) ?? 0)
     }
+    this.feedDroppedTo.set(agentId, to)
+    this.feedDropped.set(agentId, (this.feedDropped.get(agentId) ?? 0) + over)
   }
 
   /** A turn's prompt is the text of inputs already shown as delivered (one, or several sent as one prompt). */
@@ -294,6 +321,9 @@ export class RunState {
   }
 
   apply(e: BatonEvent): void {
+    // another run in the same daemon: a new chat (/new), or a past run that is resumed and replaces
+    // the one on screen — its log then starts over, below the seqs seen so far
+    if (this.runId && e.runId && this.runId !== e.runId) this.leaveRun()
     if (!e.live) {
       if (e.seq <= this.lastSeq && this.lastSeq !== 0) return
       this.lastSeq = e.seq
@@ -302,13 +332,14 @@ export class RunState {
     this.forecaster.observe(this, e)
   }
 
+  /** Start from an empty chat, keeping what belongs to the project (and versions: they only ever go up). */
+  private leaveRun(): void {
+    const { projectRoot, projectName, branch, mode, autonomy, viewers, version, agentVersions, trimExited, maxFeed, budgetUsd } = this
+    this.reset()
+    Object.assign(this, { projectRoot, projectName, branch, mode, autonomy, viewers, version: version + 1, agentVersions, trimExited, maxFeed, budgetUsd })
+  }
+
   private fold(e: BatonEvent): void {
-    // a new run in the same daemon (/new): start from an empty chat, keeping what belongs to the project
-    if (e.type === "run.started" && this.runId && this.runId !== e.runId) {
-      const { lastSeq, projectName, branch, autonomy, viewers, version, trimExited, budgetUsd } = this
-      this.reset()
-      Object.assign(this, { lastSeq, projectName, branch, autonomy, viewers, version: version + 1, trimExited, budgetUsd })
-    }
     if (!this.runId) this.runId = e.runId
     const aid = e.agentId
     const agent = aid ? this.agents.get(aid) : undefined
@@ -327,6 +358,9 @@ export class RunState {
       case "run.started":
         this.projectRoot = e.data.cwd
         this.mode = e.data.mode
+        break
+      case "run.resumed":
+        if (e.data.byUser) this.costAtResume = this.totals.costUsd
         break
       case "orch.model":
         this.leadModel = e.data.model
@@ -407,6 +441,9 @@ export class RunState {
           diff: { added: 0, removed: 0 },
         })
         if (d.isOrchestrator) this.orchestratorId = d.agentId
+        // the same agent again: it was resumed, and its feed goes on below what it said before
+        if (agent && this.feeds.get(d.agentId)?.items.length)
+          this.push(d.agentId, { kind: "note", id: `n_${e.id}`, text: "↑ earlier in this conversation", ts: e.ts })
         this.bump(d.agentId)
         return
       }
@@ -443,9 +480,10 @@ export class RunState {
             if (it && it.kind === "question" && !it.resolved) it.resolved = "cancelled"
           }
         if (aid && this.pendingInputs.delete(aid)) this.inputVersion++
-        if (aid && this.trimExited) {
+        // (a lead's conversation stays whole: resuming the run goes on with it)
+        if (aid && this.trimExited && !agent?.isOrchestrator) {
           const f = this.feeds.get(aid)
-          if (f && f.items.length > MAX_FEED_EXITED) for (const r of f.items.splice(0, f.items.length - MAX_FEED_EXITED)) f.index.delete(r.id)
+          if (f) this.trim(aid, f, MAX_FEED_EXITED)
         }
         break
       case "agent.history": {
@@ -454,8 +492,11 @@ export class RunState {
         const old = (e.data.items as FeedItem[]).map((it) => ({ ...it, id: `h_${it.id}` }) as FeedItem)
         const marker: FeedItem = { kind: "note", id: `n_${e.id}`, text: "↑ earlier, from the resumed run", ts: e.ts }
         f.items.unshift(...old, marker)
-        for (const it of [...old, marker]) f.index.set(it.id, it)
-        if (f.items.length > MAX_FEED) for (const r of f.items.splice(0, f.items.length - MAX_FEED)) f.index.delete(r.id)
+        for (const it of [...old, marker]) {
+          f.index.set(it.id, it)
+          itemSeqs.set(it, e.seq)
+        }
+        this.trim(aid, f, this.maxFeed)
         break
       }
       case "turn.started":
@@ -1069,7 +1110,15 @@ export class Forecaster {
       agents[id] = e
       if (a.status === "busy" || a.status === "awaiting_approval") busy.push(e)
     }
-    return forecastRun({ costSamples: this.cost, costUsd: state.totals.costUsd, now, budgetUsd: this.budgetUsd, busy, agents })
+    return forecastRun({
+      costSamples: this.cost,
+      costUsd: state.totals.costUsd,
+      budgetSpentUsd: state.budgetSpentUsd,
+      now,
+      budgetUsd: this.budgetUsd,
+      busy,
+      agents,
+    })
   }
 }
 

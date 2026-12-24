@@ -62,6 +62,9 @@ beforeAll(async () => {
     overrides: { project: { name: "portfolio" }, bus: { heartbeat_s: 1 } },
   })
   client = await BatonClient.open(daemon.socketPath, "tui")
+  // the daemon looks for the installed agents 1.5 s after its start, which holds up this process (it runs in it):
+  // now, not in the middle of a test
+  await client.call("agents.detect", {})
   live = await client.live()
 })
 

@@ -4,10 +4,13 @@
 #   BATON_VERSION=0.2.0   install that version (default: latest release)
 #   BATON_INSTALL_DIR=…   where the binary goes (default: ~/.local/bin)
 #   BATON_REPO=owner/name GitHub repository to download from
+#   BATON_DICTATION=yes|no  install voice dictation, or don't, without being asked. The same as flags:
+#                         curl … | sh -s -- --dictation      (or --no-dictation)
 #   BATON_DOWNLOAD_BASE=… mirror holding v<version>/<archive> and v<version>/SHA256SUMS
 #
 # Downloads the release archive for this OS/CPU from GitHub, verifies its SHA-256 against the
-# release's SHA256SUMS, and puts `baton` on your PATH. Nothing else is touched.
+# release's SHA256SUMS, and puts `baton` on your PATH. Then it asks whether to download voice
+# dictation too (with no terminal to ask on, it doesn't). Nothing else is touched.
 set -eu
 
 REPO="${BATON_REPO:-k6w/baton}"
@@ -17,6 +20,21 @@ VERSION="${BATON_VERSION:-}"
 say() { printf '%s\n' "$*"; }
 die() { printf 'baton install: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
+
+voice="${BATON_DICTATION:-}"
+for arg in "$@"; do
+  case "$arg" in
+    --dictation) voice=yes ;;
+    --no-dictation) voice=no ;;
+    *) die "unknown option: $arg (there are --dictation and --no-dictation)" ;;
+  esac
+done
+case "$voice" in
+  "") ;;
+  1 | [Yy] | [Yy][Ee][Ss] | [Tt][Rr][Uu][Ee]) voice=yes ;;
+  0 | [Nn] | [Nn][Oo] | [Ff][Aa][Ll][Ss][Ee]) voice=no ;;
+  *) die "BATON_DICTATION must be yes or no, not: $voice" ;;
+esac
 
 fetch() { # url → stdout
   if have curl; then curl -fsSL --retry 3 "$1"
@@ -83,6 +101,42 @@ mv -f "$DIR/.baton.new" "$DIR/baton"
 
 say "Installed baton $VERSION → $DIR/baton"
 [ -n "${musl_note:-}" ] && say "$musl_note"
+
+# Voice dictation is optional and nothing below may fail the install. Baton itself downloads it and remembers
+# a no. Its input is never ours: under `curl | sh` that is the rest of this script.
+baton() { "$DIR/baton" "$@" </dev/null; }
+add_voice="baton dictation install"
+voice_size=""
+ask_voice() { # sets voice to yes or no; leaves it empty when there is nobody to ask
+  [ -z "${CI:-}" ] && (: </dev/tty >/dev/tty) 2>/dev/null || return 0
+  trap 'say ""; exit 130' INT
+  while [ -z "$voice" ]; do
+    printf 'Install voice dictation (%s MB, runs on this computer)? [Y/n] ' "$voice_size" >/dev/tty
+    IFS= read -r reply </dev/tty || { say ""; break; }
+    case "$reply" in
+      "" | [Yy] | [Yy][Ee][Ss]) voice=yes ;;
+      [Nn] | [Nn][Oo]) voice=no ;;
+    esac
+  done
+  trap 'rm -rf "$tmp"' INT
+}
+setup_voice() {
+  # an older version has no such command and would take its words for a task
+  case "$(baton --help 2>/dev/null || true)" in *"baton dictation"*) ;; *) return 0 ;; esac
+  state=$(baton dictation --short 2>/dev/null || true)
+  voice_size=${state#* }
+  case "$state" in
+    "missing "*) [ -n "$voice" ] || { say ""; ask_voice; } ;;
+    "declined "*) ;; # they said no before: only a flag changes that
+    *) [ "$voice" = yes ] || return 0 ;;
+  esac
+  case "$voice" in
+    yes) baton dictation install --yes || say "Voice dictation was not installed; Baton itself is. To try again:  $add_voice" ;;
+    no) baton dictation skip || true ;;
+    *) say "Voice dictation is not installed. To add it ($voice_size MB):  $add_voice" ;;
+  esac
+}
+setup_voice
 case ":$PATH:" in
   *":$DIR:"*) ;;
   *)

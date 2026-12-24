@@ -6,14 +6,18 @@
  * Off until started (`baton web`, `/web`). Bound to 127.0.0.1 unless `lan` is asked for. A phone pairs
  * by scanning a QR code with a one-time code (in the URL fragment, which browsers never send to servers)
  * and gets its own token (`Authorization: Bearer …`), revocable on its own; the older shared link token
- * still works until revoked ("legacy link"). Whatever the token, the API is a fixed allowlist and slash
- * commands are limited to `[remote] commands` (remote-allow.ts). One-tap approve/deny links in
+ * still works until revoked ("legacy link"). The API is a fixed allowlist. A device paired from a browser
+ * on this machine has full control (every command; `[remote] full_control`); every other one is held to
+ * `[remote] commands` (remote-allow.ts). Shell commands stay in the terminal. One-tap approve/deny links in
  * notifications use per-request HMAC signatures instead, so no token leaves the machine.
  *
  * Read-only share links (`baton web --share`, `/share`; remote-shares.ts) carry their own `v_` token: such a
  * viewer may only use the routes marked `viewer` below (reading the run), gets everything with secrets
  * redacted, and shows up in presence as read-only. Every other route — and any route added later
  * without the mark — refuses it with 403.
+ *
+ * A paired device keeps working across daemon restarts: the port is remembered per project (the page's key is
+ * stored per address), and a web view that was on when the daemon updated or crashed is started again.
  */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -22,10 +26,12 @@ import { join } from "node:path"
 import { digest, digestText, MASK, projectName, redactDeep, redactSecrets, stateDir } from "@batonsh/kernel"
 import type { PendingQuestion, WrongProjectView } from "@batonsh/protocol"
 import qrcode from "qrcode-generator"
+import { dictationOf } from "./dictation/service.ts"
+import { type Reply, webSetup, webStatus, webTranscribe } from "./dictation/web.ts"
 import { hostAllowed, hostOf, misdirected } from "./host-guard.ts"
-import { handleInput } from "./input.ts"
 import { ignoreProjectWarning, moveSession, projectWarning } from "./move.ts"
 import { pickOption } from "./policy.ts"
+import { openProject, projectList } from "./projects.ts"
 import { handleLink, mintLink } from "./remote-act.ts"
 import { remoteAutonomyRefusal, remoteInputRefusal } from "./remote-allow.ts"
 import { type Caller, type DeviceInfo, deviceName, deviceStore } from "./remote-devices.ts"
@@ -35,6 +41,12 @@ import { formatSpan, parseDuration, SHARE_DEFAULT_TTL_MS, type ShareInfo, shareS
 import { sleepNow } from "./resources.ts"
 import type { Runtime } from "./runtime.ts"
 import { maskShown, streamerMode } from "./streamer.ts"
+import { catalog, newFromWeb, pinRun, renameRun, resumeFromWeb, spawnFromWeb, spawnRefusal, spawnRequest, webRuns } from "./web-api.ts"
+import { serveAsset, serveManifest } from "./web-assets.ts"
+import { commandCatalog, isWebCommand, Refused, runWebCommand, type WebDeps } from "./web-commands.ts"
+import { pendingText, redeliver, submitFromWeb, webDelivery } from "./web-delivery.ts"
+import { searchChats, webUsage } from "./web-insight.ts"
+import { isWebSession, markWebSession, pageLeaves, pageOpened } from "./web-session.ts"
 import { buildView, memoryPanel, type WebView } from "./web-view.ts"
 
 export interface RemoteServer {
@@ -57,6 +69,8 @@ export interface RemoteServer {
 /** A one-time pairing link for a new device: what the QR code carries. */
 export interface Pairing {
   pairUrl: string
+  /** The same link by 127.0.0.1: opened on this machine, the browser gets full control. */
+  localPairUrl: string
   pairCode: string
   pairExpiresAt: number
 }
@@ -69,7 +83,38 @@ interface Secrets {
 }
 
 const remoteDir = () => join(stateDir(), "remote")
-const secretsFile = (projectRoot: string) => join(remoteDir(), `${createHash("sha1").update(projectRoot).digest("hex").slice(0, 16)}.json`)
+const projectKey = (projectRoot: string) => createHash("sha1").update(projectRoot).digest("hex").slice(0, 16)
+const secretsFile = (projectRoot: string) => join(remoteDir(), `${projectKey(projectRoot)}.json`)
+
+/** How the web view last ran here: a new daemon listens on the same port, and restores it when it was cut off. */
+interface ServerState {
+  port: number
+  lan: boolean
+  tls: boolean
+  tailscale: boolean
+  /** Still on: cleared by `baton web --stop` and by stopping Baton, kept through an update or a crash. */
+  on: boolean
+  /** Its pages hold the session (web-session.ts): so they do after an update. */
+  session?: boolean
+}
+
+const stateFile = (projectRoot: string) => join(remoteDir(), `${projectKey(projectRoot)}.server.json`)
+
+function readServerState(projectRoot: string): ServerState | undefined {
+  try {
+    const s = JSON.parse(readFileSync(stateFile(projectRoot), "utf8")) as ServerState
+    return Number.isInteger(s.port) && s.port > 0 && s.port < 65536 ? s : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function writeServerState(projectRoot: string, s: ServerState): void {
+  try {
+    mkdirSync(remoteDir(), { recursive: true, mode: 0o700 })
+    writeFileSync(stateFile(projectRoot), JSON.stringify(s), { mode: 0o600 })
+  } catch {}
+}
 
 function writeSecrets(projectRoot: string, s: Secrets): void {
   mkdirSync(remoteDir(), { recursive: true, mode: 0o700 })
@@ -154,6 +199,8 @@ export function renameDevice(projectRoot: string, deviceId: string, name: string
 
 /** Open streams per caller, so a revoked device is cut off at once (not just on its next request). */
 const streams = new Map<string, Set<() => void>>()
+/** The stream each open page (x-baton-client) holds. */
+const tabs = new Map<string, () => void>()
 function closeStreams(projectRoot: string, caller: string): void {
   for (const close of [...(streams.get(`${projectRoot}|${caller}`) ?? [])]) close()
 }
@@ -339,24 +386,63 @@ interface RouteCtx {
   /** The person on the other end, as they introduced themselves. */
   who?: string
   caller: Caller
+  /** The owner's browser: every command (`[remote] full_control`). */
+  full: boolean
+  deps: WebDeps
   respond: (agentId: string, requestId: string, decision: string, who?: string, reason?: string) => Promise<boolean>
 }
 
 interface Route {
+  /** It reads the request body itself (not JSON). */
+  raw?: true
   /** A read-only share-link viewer may use it. Only reading routes are marked; anything unmarked refuses viewers. */
   viewer?: true
   run(c: RouteCtx): Response | Promise<Response>
 }
 
+async function reply(r: Reply | Promise<Reply>): Promise<Response> {
+  const { status, body } = await r
+  const res = json(body, status)
+  // answered before the upload was read: what is still coming must not be taken for the next request
+  if (status === 413) res.headers.set("connection", "close")
+  return res
+}
+
+/** An action that, without full control, needs `name` in `[remote] commands`. */
+async function act({ rt, full }: RouteCtx, name: string, run: () => unknown): Promise<Response> {
+  const refused = full ? undefined : remoteInputRefusal(rt, `/${name}`)
+  if (refused) return json({ ok: false, error: refused, refused: true }, 403)
+  return json(await run())
+}
+
+const OWNER_ONLY = "Only a browser with full control can switch projects."
+
 /** GET routes: reading the run. */
 const GET_ROUTES: Record<string, Route> = {
   "/api/view": { viewer: true, run: ({ rt, caller }) => json(viewFor(rt, caller)) },
-  "/api/stream": { viewer: true, run: ({ rt, req, who, caller }) => stream(rt, req.signal, who, caller) },
+  "/api/stream": { viewer: true, run: ({ rt, req, who, caller }) => stream(rt, req, who, caller) },
+  // every slash command, and which this device may run
+  "/api/commands": { run: ({ rt, full }) => json({ full, commands: commandCatalog(rt, full) }) },
+  // agents, models and roles for the spawn dialog
+  "/api/catalog": { run: async ({ rt }) => json(shown(rt, await catalog(rt))) },
+  "/api/runs": { run: ({ rt, url }) => json(shown(rt, webRuns(rt, Number(url.searchParams.get("limit") ?? 30), url.searchParams.get("q") ?? ""))) },
+  // words in what was said in this project's chats (secrets masked before anything is matched)
+  "/api/search": { run: async ({ rt, url }) => json(shown(rt, await searchChats(rt, url.searchParams.get("q") ?? "", streamerOn(rt)))) },
+  // cost, tokens and time: this chat by agent and model, every chat by day
+  "/api/usage": { run: async ({ rt, url }) => json(shown(rt, await webUsage(rt, Number(url.searchParams.get("days") ?? 30)))) },
+  // the recent projects, to switch to (their paths are the owner's business only)
+  "/api/projects": {
+    run: ({ rt, full }) => (full ? json(shown(rt, { projects: projectList(rt) })) : json({ error: OWNER_ONLY, refused: true }, 403)),
+  },
   // what Baton learned from your corrections (the inbox lists it; undo is a POST)
   "/api/learned": { run: ({ rt }) => json(shown(rt, rt.learning.list())) },
   "/api/devices": { run: ({ rt, caller }) => json(shown(rt, { ...remoteDevices(rt.projectRoot), current: callerId(caller) })) },
+  // speech to text for the message box: is it set up, what would setup download
+  "/api/dictate": { run: ({ rt, full }) => json(shown(rt, webStatus(dictationOf(rt), full))) },
   // names of the project's files for @path completion: read-only, git ls-files only (viewers have no composer)
   "/api/files": { run: async ({ rt, url }) => json(await projectFiles(rt.projectRoot, url.searchParams.get("q") ?? "")) },
+  // the whole text of a message that is still waiting (the view cuts long ones), to change it in the message box
+  "/api/pending": { run: ({ rt, url }) => json({ text: pendingText(rt, url.searchParams.get("id") ?? "", streamerOn(rt)) }) },
   // the whole text of a result / message the bus clipped ("Open full result"); not for read-only viewers
   "/api/full": {
     run: ({ rt, url }) => {
@@ -366,8 +452,9 @@ const GET_ROUTES: Record<string, Route> = {
   },
   // a worker's diff for the review screen; like /diff: off when "diff" is taken out of [remote] commands
   "/api/diff": {
-    run: async ({ rt, url }) => {
-      if (!rt.config.remote.commands.includes("diff")) return json({ error: 'showing diffs here is off ("diff" in [remote] commands)', refused: true }, 403)
+    run: async ({ rt, url, full }) => {
+      if (!full && !rt.config.remote.commands.includes("diff"))
+        return json({ error: 'showing diffs here is off ("diff" in [remote] commands)', refused: true }, 403)
       const agentId = url.searchParams.get("agentId") ?? ""
       if (!rt.agents.has(agentId) && !rt.state.workspaces.has(agentId)) return json({ error: "no such agent" }, 404)
       const patch = await rt.collab.diff(agentId, [])
@@ -407,18 +494,78 @@ const GET_ROUTES: Record<string, Route> = {
 /** POST routes: everything that acts on the run. None is open to viewers. */
 const POST_ROUTES: Record<string, Route> = {
   "/api/submit": {
-    run: async ({ rt, body, who }) => {
+    run: async ({ rt, body, who, full, deps }) => {
       const text = String(body.text ?? "").trim()
       if (!text) return json({ error: "empty" }, 400)
-      const refused = remoteInputRefusal(rt, text)
+      const refused = full ? undefined : remoteInputRefusal(rt, text)
       if (refused) return json({ error: refused, refused: true }, 403)
-      const delivery = body.delivery === "steer" || body.delivery === "queue" ? body.delivery : undefined
-      return json(await handleInput(rt, text, { who, delivery, origin: "remote" }))
+      // the terminal's panels (/costs, /history, …) typed in the message box
+      if (text.startsWith("/") && isWebCommand(text)) {
+        const r = await runWebCommand(rt, text, { full, who, deps })
+        return json(shown(rt, { routedTo: [], command: r.title.slice(1), output: r.output }))
+      }
+      return json(await submitFromWeb(rt, text, webDelivery(body.delivery), { who, origin: "remote", owner: full }))
+    },
+  },
+  // a recording (WAV) to text; the text goes back to this browser only
+  "/api/dictate": { raw: true, run: ({ rt, req }) => reply(webTranscribe(dictationOf(rt), req)) },
+  // recording began: load the model meanwhile
+  "/api/dictate/warm": {
+    run: ({ rt }) => {
+      dictationOf(rt).warm()
+      return json({ ok: true })
+    },
+  },
+  "/api/dictate/setup": { run: ({ rt, body, full }) => reply(webSetup(dictationOf(rt), body, full)) },
+  // any slash command, answering with what it printed
+  "/api/command": {
+    run: async ({ rt, body, who, full, deps }) => {
+      const text = String(body.text ?? "").trim()
+      if (!text.startsWith("/")) return json({ ok: false, error: "send a /command" }, 400)
+      try {
+        const r = await runWebCommand(rt, text, { full, who, deps })
+        return json({ ok: true, ...shown(rt, r) })
+      } catch (e) {
+        const error = e instanceof Error ? e.message : String(e)
+        return e instanceof Refused ? json({ ok: false, error, refused: true }, 403) : json({ ok: false, error })
+      }
+    },
+  },
+  "/api/spawn": {
+    run: async ({ rt, body, who, full }) => {
+      const s = spawnRequest(body)
+      const refused = full ? undefined : spawnRefusal(rt, s)
+      if (refused) return json({ ok: false, error: refused, refused: true }, 403)
+      return json(await spawnFromWeb(rt, s, who))
+    },
+  },
+  "/api/runs/resume": { run: (c) => act(c, "resume", () => resumeFromWeb(c.rt, String(c.body.runId), c.body.force === true)) },
+  "/api/runs/new": { run: (c) => act(c, "new", () => newFromWeb(c.rt, c.body.force === true)) },
+  "/api/runs/rename": { run: (c) => act(c, "history", () => renameRun(c.rt, String(c.body.runId), String(c.body.name ?? ""))) },
+  "/api/runs/pin": { run: (c) => act(c, "history", () => pinRun(c.rt, String(c.body.runId), c.body.pinned === true)) },
+  // start (or find) another recent project's Baton: answers with a one-time link that pairs this browser there
+  "/api/projects/open": {
+    run: async ({ rt, body, full }) => (full ? json(await openProject(rt, String(body.id ?? ""))) : json({ ok: false, error: OWNER_ONLY, refused: true }, 403)),
+  },
+  // the page is being closed (pagehide)
+  "/api/leave": {
+    run: ({ rt, req }) => {
+      pageLeaves(rt, tabOf(req) ?? "")
+      return json({ ok: true })
     },
   },
   "/api/cancel": {
     run: ({ rt, body }) => {
       rt.cancelInput(String(body.inputId))
+      return json({ ok: true })
+    },
+  },
+  // a message that is still waiting: into the running turn after all, or stop the turn for it
+  "/api/deliver": {
+    run: async ({ rt, body }) => {
+      const delivery = webDelivery(body.delivery)
+      if (!delivery) return json({ error: "delivery: steer, queue or interrupt" }, 400)
+      await redeliver(rt, String(body.inputId), delivery)
       return json({ ok: true })
     },
   },
@@ -492,10 +639,10 @@ const POST_ROUTES: Record<string, Route> = {
     },
   },
   "/api/autonomy": {
-    run: async ({ rt, body }) => {
+    run: async ({ rt, body, full }) => {
       const mode = String(body.mode)
       if (!["normal", "ask", "auto", "yolo"].includes(mode)) return json({ error: "bad mode" }, 400)
-      const refused = remoteAutonomyRefusal(rt, mode)
+      const refused = full ? undefined : remoteAutonomyRefusal(rt, mode)
       if (refused) return json({ error: refused, refused: true }, 403)
       return json(await rt.setAutonomy(mode as "normal"))
     },
@@ -572,6 +719,32 @@ export function remoteRoutes(): { method: "GET" | "POST"; path: string; viewer: 
 
 export const READ_ONLY_REFUSAL = "This is a read-only link: you can watch the run, not act on it."
 
+/** Headers a proxy adds (tailscale serve, tunnels, reverse proxies): the request came from somewhere else. */
+const FORWARDED = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "x-real-ip", "cf-connecting-ip", "tailscale-user-login"]
+
+/**
+ * Is this a browser on this machine talking to it directly? The socket address decides; the headers can only
+ * say no (a proxy on this machine connects from loopback too, and names itself or the public host).
+ */
+export function fromThisMachine(req: Request, address: string): boolean {
+  if (!/^(::1|(::ffff:)?127\.\d+\.\d+\.\d+)$/.test(address)) return false
+  if (!["localhost", "127.0.0.1", "::1"].includes(hostOf(req.headers.get("host")))) return false
+  return !FORWARDED.some((h) => req.headers.has(h))
+}
+
+/**
+ * From this machine, as far as Baton can tell. With `public_url` set a proxy fronts it, and one that adds no
+ * forwarding header (nginx by default) is indistinguishable from the owner's browser: nobody counts as local.
+ */
+const isLocal = (rt: Runtime, req: Request, address: string) => !rt.config.remote.public_url && fromThisMachine(req, address)
+
+/** Whether `caller`, asking from `local` or not, has full control (`[remote] full_control`). */
+function hasFullControl(rt: Runtime, caller: Caller, local: boolean): boolean {
+  const who = rt.config.remote.full_control
+  if (caller.kind === "viewer" || who === "none") return false
+  return who === "all" || (local && caller.kind === "device" && !!caller.device.local)
+}
+
 export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: number; tls?: boolean } = {}): RemoteServer {
   const certificate = opts.tls ? remoteCertificate(rt.projectRoot) : undefined
   const { secret } = remoteSecrets(rt.projectRoot)
@@ -592,6 +765,10 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
     // read each time: revoking or rotating the link applies to a running server
     const s = remoteSecrets(rt.projectRoot)
     return !s.legacyRevoked && same(t, s.token) ? { kind: "legacy" } : undefined
+  }
+  const deps: WebDeps = {
+    share: (name, expires) => remoteShare(rt, { name, expires }),
+    devices: () => remoteDevices(rt.projectRoot),
   }
   const respond = async (agentId: string, requestId: string, decision: "allow" | "deny" | string, who?: string, reason?: string) => {
     const p = rt.state.approvals.get(requestId)
@@ -615,6 +792,8 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
         return new Response(REMOTE_PAGE, {
           headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" },
         })
+      if (req.method === "GET" && path.startsWith("/assets/")) return serveAsset(path)
+      if (req.method === "GET" && path === "/manifest.webmanifest") return serveManifest()
       // one-tap answers from a notification: signed per request, expiring, single use, no token needed
       const link = await handleLink(rt, req, url, secret, respond, rt.state.projectName || projectName(rt.projectRoot))
       if (link) return link
@@ -626,12 +805,13 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
         const name = typeof body.name === "string" && body.name.trim() ? body.name : deviceName(req.headers.get("user-agent"))
         const from = srv.requestIP(req)?.address ?? ""
         if (devices.pairBlocked(from)) return json({ error: "Too many wrong pairing codes from this device. Try again later." }, 429)
-        const paired = devices.pair(String(body.code ?? ""), name, from)
+        const paired = devices.pair(String(body.code ?? ""), name, from, isLocal(rt, req, from), (id) => !!streams.get(`${rt.projectRoot}|${id}`)?.size)
         if (!paired) return json({ error: "This pairing code is wrong, used or expired. Show a new one with baton web (or /web)." }, 403)
         rt.emit({ type: "log", data: { level: "info", message: `web view: paired ${paired.device.name}` } })
         return json(paired)
       }
-      const caller = authed(req, url, srv.requestIP(req)?.address ?? "")
+      const address = srv.requestIP(req)?.address ?? ""
+      const caller = authed(req, url, address)
       if (caller === "blocked") return json({ error: "Too many wrong links from this device. Try again later." }, 429)
       if (!caller) return json({ error: "unauthorized" }, 401)
       // the person on the other end, as they introduced themselves (shared runs)
@@ -647,8 +827,9 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
       if (caller.kind === "viewer" && !route?.viewer) return json({ error: READ_ONLY_REFUSAL, readOnly: true }, 403)
       if (!route) return json({ error: req.method === "POST" ? "not found" : "method not allowed" }, req.method === "POST" ? 404 : 405)
       try {
-        const body = req.method === "POST" ? ((await req.json().catch(() => ({}))) as Record<string, unknown>) : {}
-        return await route.run({ rt, req, url, body, who, caller, respond })
+        const body = req.method === "POST" && !route.raw ? ((await req.json().catch(() => ({}))) as Record<string, unknown>) : {}
+        const full = hasFullControl(rt, caller, isLocal(rt, req, address))
+        return await route.run({ rt, req, url, body, who, caller, full, deps, respond })
       } catch (e) {
         return json({ error: e instanceof Error ? e.message : String(e) }, 400)
       }
@@ -672,11 +853,19 @@ export function startRemoteServer(rt: Runtime, opts: { lan?: boolean; port?: num
   }
 }
 
+/** Which open page a request comes from. */
+const tabOf = (req: Request) => req.headers.get("x-baton-client")?.slice(0, 64) || undefined
+
 /** Newline-delimited JSON views, pushed when the run changes (at most ~4 per second). */
-function stream(rt: Runtime, signal: AbortSignal, who: string | undefined, from: Caller): Response {
+function stream(rt: Runtime, req: Request, who: string | undefined, from: Caller): Response {
+  const signal = req.signal
   const caller = callerId(from)
   const liveKey = `${rt.projectRoot}|${caller}`
   const share = from.kind === "viewer" ? from.share : undefined
+  // the same page reconnecting (after sleep or a network change its old connection can linger): drop the old one
+  const tab = tabOf(req)
+  const tabKey = tab ? `${liveKey}|${tab}` : undefined
+  if (tabKey) tabs.get(tabKey)?.()
   // a share link lets a few browsers watch at once, not everyone it gets forwarded to
   if (share && (streams.get(liveKey)?.size ?? 0) >= share.maxViewers)
     return json({ error: `This link is already open in ${share.maxViewers} browser${share.maxViewers === 1 ? "" : "s"}: ask for a new one.` }, 429)
@@ -695,8 +884,12 @@ function stream(rt: Runtime, signal: AbortSignal, who: string | undefined, from:
   let flip: ReturnType<typeof setInterval> | undefined
   let expiry: ReturnType<typeof setTimeout> | undefined
   let cut: (() => void) | undefined
+  // a read-only viewer doesn't keep your session up
+  const closed = share ? undefined : pageOpened(rt, tab)
   const forget = () => {
+    closed?.()
     if (cut) streams.get(liveKey)?.delete(cut)
+    if (tabKey && tabs.get(tabKey) === cut) tabs.delete(tabKey)
   }
   const body = new ReadableStream<Uint8Array>({
     start(ctrl) {
@@ -718,12 +911,12 @@ function stream(rt: Runtime, signal: AbortSignal, who: string | undefined, from:
       off = rt.store.subscribe(() => {
         if (!timer) timer = setTimeout(send, 250)
       })
-      // keep proxies / phones from closing an idle connection
+      // keep proxies / phones from closing an idle connection, and let the page tell a dead one (30 s of silence)
       ping = setInterval(() => {
         try {
           ctrl.enqueue(enc.encode("\n"))
         } catch {}
-      }, 15_000)
+      }, 10_000)
       // the toggle changes no event: look for it every 2 s (a stat of ui.json while nothing changed)
       flip = setInterval(() => {
         if (streamerOn(rt) !== masked && !timer) timer = setTimeout(send, 0)
@@ -747,6 +940,7 @@ function stream(rt: Runtime, signal: AbortSignal, who: string | undefined, from:
       }
       if (!streams.has(liveKey)) streams.set(liveKey, new Set())
       streams.get(liveKey)?.add(cut)
+      if (tabKey) tabs.set(tabKey, cut)
       // an expiring link ends on time, not on the viewer's next request
       if (share) expiry = setTimeout(() => cut?.(), Math.max(0, share.expiresAt - Date.now()))
     },
@@ -772,21 +966,30 @@ export function remoteServer(rt: Runtime): RemoteServer | undefined {
 }
 
 /** Start the web view (or return the running one; a different `lan` setting restarts it). */
-export function ensureRemote(rt: Runtime, opts: { lan?: boolean; port?: number; rotate?: boolean; tls?: boolean; tailscale?: boolean } = {}): RemoteServer {
+export function ensureRemote(
+  rt: Runtime,
+  opts: { lan?: boolean; port?: number; rotate?: boolean; tls?: boolean; tailscale?: boolean; session?: boolean } = {},
+): RemoteServer {
+  if (opts.session) markWebSession(rt)
   const cur = running.get(rt)
   // anything not asked for keeps what is running (reopening /web after pressing l stays on the
   // network instead of restarting), else the config
   const lan = opts.lan ?? cur?.lan ?? rt.config.remote.lan
   const port = opts.port ?? rt.config.remote.port
+  const before = readServerState(rt.projectRoot)
   const tls = opts.tls ?? cur?.tls ?? rt.config.remote.tls === "self-signed"
   const tailscale = opts.tailscale ?? (cur ? !!cur.publicUrl : rt.config.remote.tailscale)
-  if (cur && !opts.rotate && cur.lan === lan && cur.tls === tls && !!cur.publicUrl === tailscale && (!port || cur.port === port)) return cur
+  if (cur && !opts.rotate && cur.lan === lan && cur.tls === tls && !!cur.publicUrl === tailscale && (!port || cur.port === port)) {
+    if (opts.session) writeServerState(rt.projectRoot, { port: cur.port, lan, tls, tailscale, on: true, session: true })
+    return cur
+  }
   cur?.stop()
   running.delete(rt)
   if (cur?.publicUrl) tailscaleUnserve()
   if (opts.rotate) remoteSecrets(rt.projectRoot, true)
   // tailscale terminates TLS itself and proxies to the local (plain) server
-  const s = listenWithRetry(rt, { lan, tls: tls && !tailscale }, port, cur?.port)
+  // the port of last time, so paired devices find it again (their key is stored per address)
+  const s = listenWithRetry(rt, { lan, tls: tls && !tailscale }, port, cur?.port ?? before?.port)
   if (tailscale) {
     try {
       s.publicUrl = tailscaleServe(s.port)
@@ -799,6 +1002,7 @@ export function ensureRemote(rt: Runtime, opts: { lan?: boolean; port?: number; 
     }
   }
   running.set(rt, s)
+  writeServerState(rt.projectRoot, { port: s.port, lan, tls, tailscale, on: true, ...(isWebSession(rt) ? { session: true } : {}) })
   rt.emit({ type: "log", data: { level: "info", message: `web view at ${s.url}${lan ? " (reachable on your network)" : ""}` } })
   return s
 }
@@ -828,17 +1032,39 @@ function listenWithRetry(rt: Runtime, o: { lan: boolean; tls: boolean }, configu
 }
 
 /** A fresh one-time pairing link (10 minutes) for the running web view: what the QR code shows. */
-export function remotePairing(rt: Runtime): Pairing {
+export function remotePairing(rt: Runtime, opts: { launcher?: boolean } = {}): Pairing {
   const s = running.get(rt)
   if (!s) throw new Error("the web view isn't running")
-  const { code, expiresAt } = deviceStore(rt.projectRoot).newCode()
-  return { pairUrl: `${s.url.replace(/\/$/, "")}/#p=${code}`, pairCode: code, pairExpiresAt: expiresAt }
+  const { code, expiresAt } = deviceStore(rt.projectRoot).newCode(opts.launcher)
+  const local = `${s.tls && !s.publicUrl ? "https" : "http"}://127.0.0.1:${s.port}`
+  const pairUrl = `${s.url.replace(/\/$/, "")}/#p=${code}`
+  // behind public_url no link gives full control, so there is no separate one to point at
+  const localPairUrl = rt.config.remote.public_url ? pairUrl : `${local}/#p=${code}`
+  return { pairUrl, localPairUrl, pairCode: code, pairExpiresAt: expiresAt }
 }
 
-export function stopRemote(rt: Runtime): void {
+/** `keep`: the daemon is being replaced (an update): the next one starts the web view again. */
+export function stopRemote(rt: Runtime, opts: { keep?: boolean } = {}): void {
   if (running.get(rt)?.publicUrl) tailscaleUnserve()
   running.get(rt)?.stop()
   running.delete(rt)
+  const state = opts.keep ? undefined : readServerState(rt.projectRoot)
+  if (state?.on) writeServerState(rt.projectRoot, { ...state, on: false, session: false })
+}
+
+/** Start the web view again if the last daemon here was cut off with it on (an update, a crash, a reboot). */
+export function restoreRemote(rt: Runtime, opts: { updated?: boolean } = {}): RemoteServer | undefined {
+  const s = readServerState(rt.projectRoot)
+  return s?.on ? ensureRemote(rt, { lan: s.lan, tls: s.tls, tailscale: s.tailscale, session: s.session && opts.updated }) : undefined
+}
+
+/**
+ * The web view as a starting daemon should have it: as it was when the last one was cut off (that wins over the
+ * config, so `baton web --lan` survives), else started when `autostart` says so. `updated`: `baton update` restarted
+ * it, so the session goes on as it was; after a crash whoever starts the daemon decides what holds it.
+ */
+export function startRemoteOnBoot(rt: Runtime, opts: { updated?: boolean } = {}): void {
+  if (!restoreRemote(rt, opts) && rt.config.remote.autostart) ensureRemote(rt)
 }
 
 /** Where a phone reaches the web view (for links in notifications), if it can. */

@@ -1,13 +1,35 @@
 import { expect, test } from "bun:test"
-import { REMOTE_PAGE } from "../remote-page.ts"
-import { webClient } from "./client.ts"
+import { REMOTE_PAGE, REMOTE_SCRIPT } from "../remote-page.ts"
 import { readOnlyBadge, readOnlyCss, readOnlySelectors, shareTokenFromHash, watchersText } from "./readonly.ts"
 
-const CLIENT = webClient.toString()
+const CLIENT = REMOTE_SCRIPT
 
 test("read-only mode hides every action control: composer, autonomy, approvals, merge, interrupt, sleep, devices", () => {
   const css = readOnlyCss()
-  for (const s of ["#composer", "#auto", "[data-merge]", "[data-int]", "[data-sleep]", "[data-qsend]", "[data-dev-revoke]", "[data-palette]", "[data-cmd]"])
+  for (const s of [
+    "#composer",
+    "#auto",
+    "[data-merge]",
+    "[data-int]",
+    "[data-sleep]",
+    "[data-qsend]",
+    "[data-dev-revoke]",
+    "[data-palette]",
+    "[data-cmd]",
+    "[data-run]",
+    "[data-form]",
+    "[data-new]",
+    "[data-newchat]",
+    "[data-resume]",
+    "[data-commands]",
+    "[data-rvopen]",
+    "[data-dlv]",
+    "[data-qdlv]",
+    "[data-to]",
+    "[data-attach]",
+    "[data-model]",
+    "[data-projects]",
+  ])
     expect(css).toContain(`html.ro ${s}`)
   // approvals hide, but opening an agent or dismissing an item (what you see, not the run) stays
   expect(css).toContain('[data-a]:not([data-a="open"]):not([data-a="dismiss"])')
@@ -27,7 +49,15 @@ test("read-only mode hides every action control: composer, autonomy, approvals, 
 test("every action the page can send goes through api(), which refuses on a read-only page", () => {
   // all POSTs are api(path, body) / act(path, body): no direct fetch to an action route
   const directPosts = [...CLIENT.matchAll(/fetch\("(\/api\/[\w/]+)"/g)].map((m) => m[1])
-  expect(directPosts.sort()).toEqual(["/api/pair", "/api/stream"])
+  // leaving is a beacon as the page closes: it acts on nothing, and a share link doesn't send it
+  // a pairing link first asks (a GET) whether this browser's key still works
+  expect(directPosts.sort()).toEqual(["/api/commands", "/api/dictate", "/api/leave", "/api/pair", "/api/stream"])
+  // a recording is binary, so it is posted directly: on a share link the microphone is never wired up
+  expect(CLIENT).toMatch(/if \(viewOnly\) \{\s+\$\("mic"\)\.hidden = (true|!0);?\s+return/)
+  const keyCheck = /fetch\("\/api\/commands",[\s\S]*?\.then\(/.exec(CLIENT)?.[0]
+  expect(keyCheck).toContain("Authorization")
+  expect(keyCheck).not.toMatch(/method|body/)
+  expect(CLIENT).toMatch(/if \(viewOnly \|\| !tab[^)]*\)\s+return;?\s+fetch\("\/api\/leave"/)
   expect(CLIENT).toMatch(/function api\(path, body\) \{\s+if \(viewOnly && body\)\s+return Promise\.reject/)
   // the command menu doesn't open either
   expect(CLIENT).toMatch(/e\.preventDefault\(\);?\s+if \(viewOnly\)\s+return/)

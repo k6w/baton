@@ -35,7 +35,7 @@ The first time Baton opens a git repository that has no `.baton/` folder, it set
 | --- | --- |
 | `initialize` | No authentication. Starts opening the project's daemon (`--root`, or the folder it runs in). |
 | `session/new` | The project's current run. The session id is the run id. A second thread in the same project starts a fresh conversation, like `/new`. |
-| `session/load` | The current run, with the conversation with the lead replayed. A past run is brought back through `/resume`. |
+| `session/load` | The current run, with the conversation with the lead replayed. A past run is brought back as itself (same id, same conversation). |
 | `session/prompt` | Input to the lead (`/commands` work too). The turn ends when the whole team has been idle for a moment. |
 | `session/update` | The lead's messages and thoughts as chunks. Every agent's tool calls with their status (a worker's are prefixed with its name). Workers' replies as thoughts. The task plan, or the lead's todo list, as the plan. |
 | `session/request_permission` | Approvals the policy left to a person, the lead's proposed plan, and agents' multiple-choice questions. |

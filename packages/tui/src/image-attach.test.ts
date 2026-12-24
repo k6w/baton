@@ -95,9 +95,8 @@ test("attachClipboardImage: saved as a chip `[image N: name size]`; non-images r
   expect(readFileSync(chip.body)).toEqual(Buffer.from(PNG))
   // on submit the chip becomes the path marker the daemon attaches
   expect(store.expand(`what is this ${chip.label}`)).toBe(`what is this [image: ${chip.body}]`)
-  // backspace right after the chip removes it whole
-  const text = `x ${chip.label}`
-  expect(store.chipBefore(text, text.length)).toBe(chip)
+  // the message box treats it as one unit
+  expect(store.ranges(`x ${chip.label}`)).toMatchObject([{ start: 2, end: 2 + chip.label.length }])
   // bytes that claim to be PNG but aren't
   const bad = await attachClipboardImage(
     store,

@@ -30,6 +30,11 @@ export interface QueryOptions {
   limit?: number
   /** Only the newest `last` matching events (still returned oldest first). */
   last?: number
+  /**
+   * Only events whose stored JSON contains every one of these (any case for a-z). A quick first pass before the text is
+   * looked at: a word JSON would escape, or with letters beyond ASCII, isn't filtered on.
+   */
+  contains?: string[]
 }
 
 export interface RunRow {
@@ -185,15 +190,39 @@ export class EventStore {
     return runId
   }
 
+  /** Runs, the latest active one first (a run resumed today comes before one started yesterday). */
   listRuns(limit = 50): RunRow[] {
     this.flush()
     return this.db
       .query(
         `SELECT r.run_id as runId, r.started_at as startedAt, r.title, r.cwd,
                 COALESCE((SELECT MAX(seq) FROM events e WHERE e.run_id = r.run_id), 0) as lastSeq
-           FROM runs r ORDER BY r.started_at DESC LIMIT ?`,
+           FROM runs r ORDER BY lastSeq DESC, r.started_at DESC LIMIT ?`,
       )
       .all(limit) as RunRow[]
+  }
+
+  /**
+   * Which runs carried on another one's conversation, oldest link first. Before 0.6.3 resuming a run
+   * started a new one and copied the old feeds into it (`agent.history`, which names the run it came
+   * from). Only the lead's copy is a link: a copied worker must not hide a run that has a
+   * conversation of its own. Nor does every lead's: one that was busy kept its own conversation and
+   * was only shown the copy. That copy looks the same, but such a lead already had a turn before it
+   * (a lead that was started to carry the conversation on had none), so it is left out.
+   */
+  resumeLinks(): { runId: string; from: string }[] {
+    this.flush()
+    return this.db
+      .query(
+        `SELECT runId, origin AS "from" FROM (
+           SELECT e.seq, e.run_id AS runId, e.agent_id AS agentId, json_extract(e.data, '$.fromRun') AS origin
+             FROM events e WHERE e.run_id IN (SELECT run_id FROM runs) AND e.type = 'agent.history') h
+          WHERE origin <> runId AND origin IN (SELECT run_id FROM runs)
+            AND EXISTS (SELECT 1 FROM events s WHERE s.agent_id = h.agentId AND s.type = 'agent.spawned' AND json_extract(s.data, '$.isOrchestrator'))
+            AND NOT EXISTS (SELECT 1 FROM events t WHERE t.agent_id = h.agentId AND t.type = 'turn.started' AND t.seq < h.seq)
+          ORDER BY seq`,
+      )
+      .all() as { runId: string; from: string }[]
   }
 
   append(runId: string, ev: AgentEvent, opts: AppendOptions = {}): BatonEvent {
@@ -265,6 +294,11 @@ export class EventStore {
     if (opts.agentId) {
       where.push("agent_id = ?")
       args.push(opts.agentId)
+    }
+    for (const w of opts.contains ?? []) {
+      if (!/^[ !#-[\]-~]+$/.test(w)) continue
+      where.push("data LIKE ? ESCAPE '\\'")
+      args.push(`%${w.replace(/[%_]/g, "\\$&")}%`)
     }
     // filter types in SQL so LIMIT counts matching events, not all events; exact types as IN (…)
     // so the (run_id, type, seq) index finds them without reading the rest of the run

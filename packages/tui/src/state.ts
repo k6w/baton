@@ -233,6 +233,7 @@ export type Overlay =
   | "planmd"
   | "permissions"
   | "btw"
+  | "dictation"
 export type Focus = { kind: "input" } | { kind: "agent"; agentId: string }
 
 export interface Toast {
@@ -310,6 +311,9 @@ export interface UiState {
   /** Diff review comments per worker (agent id): pending until sent, then threads until resolved. Survive closing the diff view. */
   reviewComments: Accessor<ReadonlyMap<string, readonly ReviewComment[]>>
   setReviewComments: (agentId: string, f: (cs: readonly ReviewComment[]) => readonly ReviewComment[]) => void
+  /** Attached while the run's past still comes in: how much of it is here (0–100). */
+  loading: Accessor<number | undefined>
+  setLoading: Setter<number | undefined>
   page: Accessor<number>
   setPage: Setter<number>
   toasts: Accessor<Toast[]>
@@ -452,6 +456,7 @@ export function createUiState(opts: {
     setOverlaySig(() => o)
   }
   const [page, setPage] = createSignal(0)
+  const [loading, setLoading] = createSignal<number | undefined>(undefined)
   const [diffAgent, setDiffAgent] = createSignal<string | null>(null)
   const [reviewComments, setReviewMap] = createSignal<ReadonlyMap<string, readonly ReviewComment[]>>(new Map())
   const setReviewComments = (agentId: string, f: (cs: readonly ReviewComment[]) => readonly ReviewComment[]) =>
@@ -613,6 +618,8 @@ export function createUiState(opts: {
     overlay,
     setOverlay,
     overlayClosing,
+    loading,
+    setLoading,
     page,
     setPage,
     diffAgent,

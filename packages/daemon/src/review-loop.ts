@@ -300,7 +300,7 @@ export class ReviewLoops {
     if (loop.ownReviewer && loop.reviewer) {
       const rid = loop.reviewer
       // its turn may still be ending: stop it once the result is out
-      setTimeout(() => void this.rt.kill(rid).catch(() => {}), 0)
+      setTimeout(() => this.rt.collab.cleanup.dismiss(rid), 0)
     }
   }
 }

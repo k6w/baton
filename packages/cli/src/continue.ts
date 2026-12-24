@@ -7,6 +7,8 @@
 export interface RunListing {
   runId: string
   startedAt: number
+  /** Its last event (older daemons don't say). */
+  lastActiveAt?: number
   title: string
   agents: number
   added: number
@@ -16,11 +18,18 @@ export interface RunListing {
   pinned?: boolean
   unfinished?: boolean
   continued?: boolean
+  /** Earlier parts of the same conversation, folded into this entry. */
+  earlier?: string[]
 }
 
-/** The latest past run that had agents (the list puts pinned runs first: this goes by time). */
+const activity = (r: RunListing) => r.lastActiveAt ?? r.startedAt
+
+/**
+ * The latest run that had agents (the list puts pinned runs first: this goes by time). The daemon
+ * may have continued it already: it is the current one then, not the one before it.
+ */
 export function lastRun<R extends RunListing>(runs: R[]): R | undefined {
-  return [...runs].filter((r) => !r.current && r.agents > 0).sort((a, b) => b.startedAt - a.startedAt)[0]
+  return [...runs].filter((r) => r.agents > 0).sort((a, b) => activity(b) - activity(a))[0]
 }
 
 /**

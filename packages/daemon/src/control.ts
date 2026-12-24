@@ -26,6 +26,7 @@ import {
 } from "@batonsh/protocol"
 import { ensureA2A, stopA2A } from "./a2a-server.ts"
 import { askBtw, closeBtw } from "./btw.ts"
+import { dictationOf } from "./dictation/service.ts"
 import { coalesceDeltas, eventLine } from "./event-batch.ts"
 import { forkAgent, reviveAgent } from "./fork-cmd.ts"
 import { exportRun, listRunSummaries, resumeRun, setRunMeta } from "./history.ts"
@@ -39,6 +40,7 @@ import { ensureRemote, qrLines, remoteDevices, remotePairing, remoteShare, renam
 import { sleepNow } from "./resources.ts"
 import type { Runtime } from "./runtime.ts"
 import { getScorecards, pickForTask } from "./scores.ts"
+import { completedIn, slimPage } from "./slim-replay.ts"
 import { detachHolds, forkRun, handBack, takeOver } from "./takeover.ts"
 
 export const DAEMON_VERSION = BATON_VERSION
@@ -59,6 +61,10 @@ interface Sub {
   replaying: boolean
   /** Last seq queued for this subscription. */
   cursor: number
+  /** It follows the whole run (a client's RunState): a resumed run is sent to it from its first event. */
+  whole?: boolean
+  /** History (up to `to`) goes out without what the client's RunState drops (slim-replay.ts); `completed`: its finished messages, read with the first page. */
+  slim?: { to: number; completed?: Map<string, number> }
 }
 
 /** What a queued message is, so a client that falls behind can have its events dropped and replayed. */
@@ -165,7 +171,13 @@ export function startControlServer(
     "events.subscribe": (p, conn) => {
       const subscriptionId = newId("sub")
       const replay = p.fromSeq !== undefined
-      conn.subs.set(subscriptionId, { types: p.types, agentId: p.agentId, replaying: replay, cursor: p.fromSeq ?? rt.state.lastSeq })
+      conn.subs.set(subscriptionId, {
+        types: p.types,
+        agentId: p.agentId,
+        replaying: replay,
+        cursor: p.fromSeq ?? rt.state.lastSeq,
+        ...(p.fromSeq === 0 && !p.types && !p.agentId ? { whole: true, ...(p.slim ? { slim: { to: rt.state.lastSeq } } : {}) } : {}),
+      })
       // the backlog follows the response in paced pages (live events wait until it catches up),
       // so the client never misses events between snapshot and subscribe
       if (replay) schedulePump(conn, 0)
@@ -217,6 +229,19 @@ export function startControlServer(
       return r
     },
     "btw.close": (p) => ({ ok: closeBtw(rt, p.threadId) }),
+    "dictation.status": () => dictationOf(rt).status(),
+    "dictation.setup": (p) => dictationOf(rt).setup(p),
+    "dictation.seen": () => {
+      dictationOf(rt).seen()
+      return { ok: true }
+    },
+    "dictation.cancel": () => ({ ok: dictationOf(rt).cancelSetup() }),
+    "dictation.remove": () => dictationOf(rt).remove(),
+    "dictation.warm": () => {
+      dictationOf(rt).warm()
+      return { ok: true }
+    },
+    "dictation.transcribe": async (p) => ({ text: await dictationOf(rt).transcribe(Buffer.from(String(p.wav), "base64")) }),
     "process.kill": async (p) => {
       if (!rt.agents.has(p.agentId)) throw new Error(`no agent ${p.agentId}`)
       const pid = Number(p.pid)
@@ -278,7 +303,7 @@ export function startControlServer(
     "remote.start": (p) => {
       const s = ensureRemote(rt, p ?? {})
       // every call shows a fresh one-time pairing code: that is what the QR code carries
-      const pair = remotePairing(rt)
+      const pair = remotePairing(rt, { launcher: p?.launcher })
       return {
         url: s.url,
         openUrl: s.openUrl,
@@ -369,7 +394,13 @@ export function startControlServer(
       const text = exportRun(rt, p.runId, p.format, { redacted: p.redact !== false })
       return { text: p.redact === false ? text : redactSecrets(text).text }
     },
-    "run.resume": async (p) => ({ agents: await resumeRun(rt, p.runId) }),
+    "run.resume": async (p, conn) => {
+      const agents = await resumeRun(rt, p.runId)
+      // "resumed" is only said once the client has the conversation (a big one takes a few pages)
+      for (const end = Date.now() + 30_000; !conn.closed && Date.now() < end && [...conn.subs.values()].some((s) => s.whole && s.replaying); )
+        await Bun.sleep(5)
+      return { agents }
+    },
     "run.fork": (p) => forkRun(rt, p),
     "workspaces.inUse": () => rt.collab.workspaces.inUse(),
     "storage.clean": async (p) => (await import("./gc.ts")).cleanNow(rt, { dryRun: !!p?.dryRun }),
@@ -541,7 +572,13 @@ export function startControlServer(
       while (sub.replaying && budget-- > 0 && backlog(conn) < REPLAY_LOW_BYTES && conn.subs.get(subscriptionId) === sub) {
         const page = rt.store.query({ runId: rt.runId, fromSeq: sub.cursor, types: sub.types, agentId: sub.agentId, limit: REPLAY_PAGE })
         let reset = false
-        for (const e of page) {
+        let events = page
+        if (sub.slim && rt.state.runId === rt.runId) {
+          const { to } = sub.slim
+          sub.slim.completed ??= completedIn(rt.store.query({ runId: rt.runId, types: ["message.completed"], toSeq: to }))
+          events = slimPage(page, rt.state, { to, completed: sub.slim.completed })
+        }
+        for (const e of events) {
           sub.cursor = e.seq
           conn.peer.notify("event", { subscriptionId, event: e })
           if (sub.cursor !== e.seq || conn.closed) {
@@ -553,6 +590,7 @@ export function startControlServer(
         if (!reset && page.length < REPLAY_PAGE) {
           // caught up, synchronously with the query: nothing stored in between was missed
           sub.replaying = false
+          if (sub.slim) sub.slim.completed = undefined
           conn.peer.notify("events.replayed", { subscriptionId, lastSeq: sub.cursor })
         }
       }
@@ -643,7 +681,18 @@ export function startControlServer(
         }
       })
     }
+    let run = rt.runId
     conn.unsubscribe = rt.store.subscribe((event) => {
+      if (event.runId !== run) {
+        run = event.runId
+        // a past run goes on (a new one starts with run.started): its log is older than what the
+        // client has, so it is replayed from the start and takes the place of the run on screen
+        if (event.type !== "run.started") {
+          sendOutbox(conn)
+          for (const s of conn.subs.values()) if (s.whole) Object.assign(s, { cursor: 0, replaying: true, ...(s.slim ? { slim: { to: event.seq } } : {}) })
+          schedulePump(conn, 0)
+        }
+      }
       // live output is superseded by the next chunk: a client that's behind doesn't need it
       if (event.live && backlog(conn) > LAGGING_BYTES) return
       for (const [subscriptionId, f] of conn.subs) {

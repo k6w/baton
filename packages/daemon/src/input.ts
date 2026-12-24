@@ -173,6 +173,8 @@ export async function handleInput(
     delivery?: "auto" | "steer" | "queue"
     /** `remote`: typed in the web view: commands it schedules are held to `[remote] commands` too. */
     origin?: "remote"
+    /** The web view's owner (full control): may change memory and skills, and what they schedule isn't held to `[remote] commands`. */
+    owner?: boolean
     /** A plain message for the lead: no /command, !interrupt, !!shell or @mention, whatever it starts with. */
     plain?: boolean
   } = {},
@@ -300,13 +302,20 @@ export function startScheduler(rt: Runtime, clock?: Clock) {
   )
 }
 
+/** What a command scheduled now is held to: the web view's allowlist, unless the owner scheduled it. */
+const scheduledOrigin = (opts: { origin?: "remote"; owner?: boolean }) => (opts.owner ? undefined : opts.origin)
+
 /** A command a phone schedules must itself pass the phone's allowlist. */
 function checkScheduled(rt: Runtime, command: string, origin: "remote" | undefined) {
   const refused = origin === "remote" ? remoteInputRefusal(rt, command) : undefined
   if (refused) throw new Error(refused)
 }
 
-async function handleCommand(rt: Runtime, text: string, opts: { who?: string; origin?: "remote"; shell?: boolean } = {}): Promise<InputResult> {
+async function handleCommand(
+  rt: Runtime,
+  text: string,
+  opts: { who?: string; origin?: "remote"; shell?: boolean; owner?: boolean } = {},
+): Promise<InputResult> {
   const [cmdRaw, ...args] = text.slice(1).split(/\s+/)
   const cmd = (cmdRaw ?? "").toLowerCase()
   /** The command's text after its name, as typed (quotes kept). */
@@ -325,7 +334,7 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
   warnCustomCommands(rt)
   switch (cmd) {
     case "memory":
-      return { routedTo: [], command: cmd, ...runMemoryCommand(rt, args, rest, opts) }
+      return { routedTo: [], command: cmd, ...runMemoryCommand(rt, args, rest, { shell: opts.shell || opts.owner }) }
     case "doctor":
       return { routedTo: [], command: cmd, output: await runDoctor(rt) }
     case "init":
@@ -388,7 +397,7 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
       const sub = args[0]?.toLowerCase()
       if (sub === "add" || sub === "install" || sub === "confirm" || sub === "cancel" || sub === "remove") {
         // installing writes files agents will follow: only for the person at this machine's terminal
-        if (!opts.shell)
+        if (!opts.shell && !opts.owner)
           throw new Error(`/skills ${sub} only works in Baton's own terminal app (or baton skills ${sub === "confirm" ? "add" : sub} in a shell)`)
         const output =
           sub === "confirm"
@@ -779,8 +788,8 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
       }
       const parsed = splitSchedule(rest, Date.now())
       if (!parsed?.command) throw new Error(`usage: ${DAEMON_COMMANDS.schedule}`)
-      checkScheduled(rt, parsed.command, opts.origin)
-      const e = sched.add(parsed.when.text, parsed.command, opts.who, opts.origin)
+      checkScheduled(rt, parsed.command, scheduledOrigin(opts))
+      const e = sched.add(parsed.when.text, parsed.command, opts.who, scheduledOrigin(opts))
       return { routedTo: [], command: "schedule", output: `${e.id}: ${describeWhen(e)} → ${e.command} (next ${new Date(e.nextAt as number).toLocaleString()})` }
     }
     case "selftest": {
@@ -810,8 +819,8 @@ async function handleCommand(rt: Runtime, text: string, opts: { who?: string; or
       const agent = args[0]
       const command = rest.slice((agent ?? "").length).trim()
       if (!agent || !command) throw new Error(`usage: ${DAEMON_COMMANDS.after}`)
-      checkScheduled(rt, command, opts.origin)
-      const e = sched.after(agent.replace(/^@/, ""), command, opts.who, opts.origin)
+      checkScheduled(rt, command, scheduledOrigin(opts))
+      const e = sched.after(agent.replace(/^@/, ""), command, opts.who, scheduledOrigin(opts))
       return { routedTo: [], command: "after", output: `${e.id}: when ${e.agent} reports → ${e.command}` }
     }
     case "rewind":

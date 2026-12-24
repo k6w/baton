@@ -10,6 +10,7 @@ import { useUi } from "../context.ts"
 import { AwayTracker, type DigestJump, digestAfterS, loadDigest, shouldShowDigest } from "../digest.ts"
 import type { UiState } from "../state.ts"
 import { ConversationView } from "./Conversation.tsx"
+import { DictationSetup } from "./Dictation.tsx"
 import { DigestCard } from "./Digest.tsx"
 import { LearnedView } from "./Learned.tsx"
 import { MemoryView } from "./Memory.tsx"
@@ -122,6 +123,9 @@ export function TeamViews(props: { onJump: (j: DigestJump) => void }) {
       </Match>
       <Match when={ui.overlay() === "learned"}>
         <LearnedView onClose={close} />
+      </Match>
+      <Match when={ui.overlay() === "dictation"}>
+        <DictationSetup onClose={close} />
       </Match>
       <Match when={ui.overlay() === "permissions"}>
         <PermissionsView onClose={close} />

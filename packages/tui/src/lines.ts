@@ -12,7 +12,7 @@ import type { AgentView } from "@batonsh/protocol"
 import { mix, type ResolvedTheme } from "@batonsh/themes"
 import { type CommandItem, isCommandItem, renderCommandBlock } from "./command-result.ts"
 import { highlightCode, langFromPath } from "./highlight.ts"
-import { renderMarkdown } from "./markdown.ts"
+import { type MarkdownResume, renderMarkdown } from "./markdown.ts"
 import { modelWithEffort } from "./models.ts"
 import { maskDeep, maskGen } from "./ui/mask.ts"
 import { WAIT_SERIES, waitRow } from "./waits.ts"
@@ -54,12 +54,16 @@ export interface RenderCtx {
   markdown?: boolean
   /** Syntax-highlight code fences and diffs (default true). */
   syntax?: boolean
+  /** highlightVersion(): finer colours arrived, so messages with code in them are drawn again. */
+  codeVersion?: number
   /** Verbose: thoughts in full, long tool output, diff context, raw tool input. */
   verbose?: boolean
   /** Zoom: tool calls collapse to one summary row unless expanded (or verbose); thoughts to one row. */
   collapsible?: boolean
   /** Tool calls the user expanded (ids). */
   expanded?: { has(id: string): boolean }
+  /** Expanded tool calls shown to their last line, past maxDiffLines / maxOutputLines (ids). */
+  full?: { has(id: string): boolean }
   /** Key shown in "(ctrl+o)" hints for the verbose toggle. */
   verboseKey?: string
   /** Draw every wait call as the plain tool row (the feed was not folded: see waits.ts). */
@@ -313,6 +317,34 @@ export function itemStamp(it: FeedItem): string {
   }
 }
 
+/** Lines with a prefix, one object per source line: an unchanged line stays the same object, so it isn't measured or sent again. */
+const prefixed = new WeakMap<Line, { text: string; fg?: string; line: Line }>()
+function withPrefix(l: Line, p: Seg): Line {
+  const hit = prefixed.get(l)
+  if (hit && hit.text === p.text && hit.fg === p.fg) return hit.line
+  const line = { ...l, segs: [p, ...l.segs] }
+  prefixed.set(l, { text: p.text, fg: p.fg, line })
+  return line
+}
+
+/** Per message still streaming: its finished Markdown, for each way it is drawn (lead, card, zoom). */
+const streaming = new WeakMap<FeedItem, Map<string, MarkdownResume>>()
+function resumeOf(item: FeedItem, key: string): MarkdownResume {
+  let m = streaming.get(item)
+  if (!m) {
+    m = new Map()
+    streaming.set(item, m)
+  }
+  let r = m.get(key)
+  if (!r) {
+    // a few widths at most: a resize doesn't leave one behind for each step
+    if (m.size >= 4) m.clear()
+    r = {}
+    m.set(key, r)
+  }
+  return r
+}
+
 /** The live wait row shows a clock: its cache key changes once a second, the rest of the feed's doesn't. */
 const tick = (it: FeedItem, ctx: RenderCtx): string => (it.kind === "tool" && it.name === WAIT_SERIES ? `|${Math.floor((ctx.now ?? 0) / 1000)}` : "")
 
@@ -335,14 +367,15 @@ export class FeedRenderer {
     items.forEach((it, i) => {
       const nextTs = items[i + 1]?.ts
       const m = mark?.(it)
-      const expanded = it.kind === "tool" && ctx.expanded?.has(it.id) ? "x" : ""
+      const expanded = it.kind === "tool" && ctx.expanded?.has(it.id) ? (ctx.full?.has(it.id) ? "xx" : "x") : ""
       // a thought still streaming shows a live duration: never reuse it
-      const key = `${ctxKey}|${maskGen()}|${itemStamp(it)}|${m ? `${m.text}${m.fg}` : ""}|${expanded}|${it.kind === "message" && it.role === "thought" ? nextTs : ""}${tick(it, ctx)}`
+      const code = ctx.codeVersion && it.kind === "message" && /`{3}|~{3}/.test(it.text) ? ctx.codeVersion : ""
+      const key = `${ctxKey}|${code}|${maskGen()}|${itemStamp(it)}|${m ? `${m.text}${m.fg}` : ""}|${expanded}|${it.kind === "message" && it.role === "thought" ? nextTs : ""}${tick(it, ctx)}`
       let hit = this.cache.get(it.id)
       if (!hit || hit.key !== key) {
         const out: Line[] = []
         renderItem(it, ctx, out, nextTs)
-        hit = { key, lines: m ? out.map((l) => ({ ...l, segs: [m, ...l.segs] })) : out }
+        hit = { key, lines: m ? out.map((l) => withPrefix(l, m)) : out }
         this.rendered++
       }
       next.set(it.id, hit)
@@ -449,17 +482,18 @@ export function renderItem(item: FeedItem, ctx: RenderCtx, out: Line[], nextTs?:
       const lines =
         ctx.markdown === false
           ? wrap(text, w - 2).map((l): Line => ({ segs: [{ text: l, fg: t.text }] }))
-          : renderMarkdown(text, w - 2, t, { fg: t.text }, { syntax: ctx.syntax })
+          : renderMarkdown(text, w - 2, t, { fg: t.text }, { syntax: ctx.syntax }, it.done ? undefined : resumeOf(item, `${w}|${!!ctx.compact}`))
       const cut = ctx.compact && lines.length > 4
       const shown = cut ? lines.slice(-4) : lines
+      const indent: Seg = { text: "  ", fg: claude ? t.text : t.textMuted }
       shown.forEach((l, i) => {
+        if (i > 0) {
+          out.push(withPrefix(l, indent))
+          return
+        }
         out.push({
           ...(l.bg ? { bg: l.bg } : {}),
-          segs: [
-            { text: i === 0 ? (claude ? "● " : "• ") : "  ", fg: claude ? t.text : t.textMuted },
-            ...(i === 0 && cut ? [{ text: "… ", fg: t.textMuted }] : []),
-            ...l.segs,
-          ],
+          segs: [{ text: claude ? "● " : "• ", fg: indent.fg }, ...(cut ? [{ text: "… ", fg: t.textMuted }] : []), ...l.segs],
         })
       })
       return
@@ -812,8 +846,9 @@ function renderTool(it: Extract<FeedItem, { kind: "tool" }>, ctx: RenderCtx, out
   }
 
   const collapsed = isCollapsed(it, ctx)
-  const maxDiff = collapsed ? 0 : ctx.maxDiffLines
-  const maxOut = collapsed ? 1 : ctx.verbose ? Math.max(ctx.maxOutputLines, 40) : ctx.maxOutputLines
+  const full = !collapsed && !!ctx.full?.has(it.id)
+  const maxDiff = collapsed ? 0 : full ? Number.POSITIVE_INFINITY : ctx.maxDiffLines
+  const maxOut = collapsed ? 1 : full ? Number.POSITIVE_INFINITY : ctx.verbose ? Math.max(ctx.maxOutputLines, 40) : ctx.maxOutputLines
   const hideCtx = !ctx.verbose && Number.isFinite(maxDiff) && maxDiff < 12
 
   // verbose: the raw input, as the agent sent it
@@ -861,7 +896,7 @@ function renderTool(it: Extract<FeedItem, { kind: "tool" }>, ctx: RenderCtx, out
       const bg = l.kind === "add" ? t.diffAddedBg : l.kind === "del" ? t.diffRemovedBg : undefined
       const numBg = l.kind === "add" ? t.diffAddedLineNumberBg : l.kind === "del" ? t.diffRemovedLineNumberBg : undefined
       const fg = l.kind === "add" ? t.diffAdded : l.kind === "del" ? t.diffRemoved : t.diffContext
-      let body = (lang && highlightCode(l.text, lang, t, bg ? { bg } : {})?.[0]) || [{ text: l.text, fg, bg }]
+      let body = (lang && highlightCode(l.text, lang, t, bg ? { bg } : {}, { refine: false })?.[0]) || [{ text: l.text, fg, bg }]
       const other = d.lines[partner[li] ?? -1]
       const strong = l.kind === "add" ? strongAdd : strongDel
       if (other && l.kind !== "ctx" && strong) {
@@ -881,6 +916,9 @@ function renderTool(it: Extract<FeedItem, { kind: "tool" }>, ctx: RenderCtx, out
       diffShown++
     })
   }
+  // the zoom view clips a huge diff: enter on the call shows the rest
+  const rest = ctx.collapsible && !collapsed && !full ? it.diffs.reduce((n, d) => n + d.lines.length, 0) - diffShown : 0
+  if (rest > 0) sub(`… +${rest} diff lines (enter: show all)`, t.textSubtle)
   const hidden = it.diffs.reduce((n, d) => n + d.lines.filter((l) => l.kind !== "ctx").length, 0) - diffShown
   // terminal output (codex look shows it; claude look only when no summary; verbose: any tool's output)
   const outLines =

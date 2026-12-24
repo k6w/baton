@@ -15,7 +15,10 @@
  *   baton trust            review + allow this project's commands/plugins (--revoke to undo)
  *   baton history          past runs of this project (resume them from the TUI: ctrl+r)
  *   baton web [--lan]      Baton in your browser, no TUI (also `baton --web`; ctrl+c stops everything) · --no-open · ui.start = "web"
+ *   baton web --app        open the most recent project in the browser and return (--root <dir> for another)
+ *   baton web --install-shortcut  an app entry that does this without a terminal (--desktop: one there too) · --remove-shortcut
  *   baton web --share      a read-only link to watch the run (--expires 2h, --name "Sam", --max-viewers 5)
+ *   baton dictation        voice dictation: status | install | remove | skip
  *   baton mcp              Baton as an MCP server (stdio) for other agents and apps
  *   baton acp              Baton as an ACP agent (stdio) for editors (Zed, …)
  *   baton export <run>     a run as Markdown (--format html for a shareable page, jsonl for raw events; secrets redacted unless --no-redact)
@@ -46,8 +49,10 @@ import {
   notesPath,
   projectPaths,
   readNotes,
+  recentProjects,
   revokeTrust,
   setFeature,
+  touchRecentProject,
   trustDisplayValue,
   trustEntries,
   updateCommand,
@@ -55,6 +60,7 @@ import {
 import { BATON_VERSION, CONTROL_PROTOCOL_VERSION, ControlErrorCode, REQUIRED_PARAMS } from "@batonsh/protocol"
 import { BatonClient, connect, daemonListening, discoverSocket, stopDaemon, waitForDaemonGone } from "@batonsh/sdk"
 import { listThemes, loadTheme } from "@batonsh/themes"
+import { type AppDeps, openForPage, runApp } from "./app.ts"
 import { cmdClean } from "./clean.ts"
 import { lastRun, runLabel, runToContinue } from "./continue.ts"
 import { sessionDaemonArgv } from "./daemon-command.ts"
@@ -115,6 +121,7 @@ function parseArgs(argv: string[]): Args {
           "path",
           "name",
           "ref",
+          "model",
           "output",
           "secret",
           "expires",
@@ -149,6 +156,9 @@ function selfCommand(): string[] {
 function sessionDaemonCommand(root: string): string[] {
   return sessionDaemonArgv(selfCommand(), root)
 }
+
+/** How `baton web --app` starts a project. */
+const appDeps: AppDeps = { daemonCommand: sessionDaemonCommand, prepare: (root) => compactLog(root) }
 
 function overridesFrom(flags: Args["flags"]): Record<string, unknown> {
   const o: Record<string, unknown> = {}
@@ -195,7 +205,8 @@ async function startTui(client: BatonClient, root: string, flags: Args["flags"],
   let overlay = first?.overlay
   let notice = first?.notice
   for (;;) {
-    const live = await client.live()
+    // the screen comes up right away; a long run's past fills in behind it
+    const live = await client.live({ wait: false })
     const res = await runTui({ client, live, config, overlay, notice })
     overlay = undefined
     notice = undefined
@@ -295,8 +306,10 @@ async function cmdStart(args: Args) {
   const upgraded = await upgradeDaemon(root, !!args.flags.yes)
   // (before connect: compacting needs the log to itself, and connect may start a daemon on it)
   await compactLog(root)
+  const attached = daemonListening(discoverSocket(root), root)
   const client = await connect({ cwd: root, daemonCommand: sessionDaemonCommand, clientName: "tui", user: defaultUser() })
   await applyAutonomyFlag(client, args.flags)
+  if (args.flags.new && !attached) await startFresh(client)
   // --continue: the last run · --resume <run>: that one · --resume alone: pick from the list
   // (after an upgrade restart, the run that was just stopped)
   let resume = args.flags.continue || (upgraded && args.flags.resume === undefined) ? "last" : args.flags.resume
@@ -361,6 +374,11 @@ async function upgradeDaemon(root: string, yes: boolean): Promise<boolean> {
   return true
 }
 
+/** `--new`: the daemon this command started has gone on with the last run by itself; leave it (it stays in the history). */
+async function startFresh(client: BatonClient) {
+  await client.submit("/new force").catch((e) => console.error(c.red(`baton: ${e instanceof Error ? e.message : e}`)))
+}
+
 /** Whether a live process holds the daemon lock (its pid comes first in the file). */
 function lockHeld(lock: string): boolean {
   try {
@@ -377,7 +395,7 @@ function lockHeld(lock: string): boolean {
 async function findRun(client: BatonClient, want: string) {
   const runs = (await client.call("runs.list", { limit: 200 })).runs
   // "last": the latest run that had agents (`baton history` and the like start empty ones)
-  const run = want === "last" ? lastRun(runs) : runs.find((r) => r.runId === want || r.runId.endsWith(want))
+  const run = want === "last" ? lastRun(runs) : runs.find((r) => [r.runId, ...(r.earlier ?? [])].some((id) => id.endsWith(want)))
   if (!run) throw new Error(want === "last" ? "no past runs to continue yet" : `no run ${want} (baton history lists them)`)
   return run
 }
@@ -449,6 +467,7 @@ async function cmdDaemon(args: Args) {
       overrides: overridesFrom(args.flags),
       demo: !!args.flags.demo,
       sessionBound: !!args.flags.session,
+      openProject: (to) => openForPage(to, selfCommand()),
       // baton move / /move: the session continues in `to` (clients that reconnect find it running)
       onMoved: (to) => {
         log(`session moved to ${to}: starting the daemon there`)
@@ -1011,7 +1030,31 @@ async function cmdA2A(args: Args) {
   )
 }
 
+/** `baton web --install-shortcut [--desktop]` */
+async function cmdInstallShortcut(args: Args) {
+  const { installShortcut } = await import("./shortcut.ts")
+  // the project you are in is what it opens first
+  const root = findProjectRoot(process.cwd())
+  if (isInitialized(root)) touchRecentProject(root)
+  for (const path of await installShortcut(selfCommand(), VERSION, { desktop: !!args.flags.desktop })) console.log(`${c.green("✓")} ${path}`)
+  const next = recentProjects()[0]
+  console.log(
+    c.dim(
+      `  It opens Baton in your browser with no terminal, in the project you used last (${next ? next.root : "none yet: run `baton` in one first"}).\n  \`baton web --remove-shortcut\` takes it away.`,
+    ),
+  )
+}
+
+async function cmdRemoveShortcut() {
+  const gone = (await import("./shortcut.ts")).removeShortcut()
+  for (const path of gone) console.log(`removed ${path}`)
+  if (!gone.length) console.log(c.dim("no Baton shortcut here"))
+}
+
 async function cmdWeb(args: Args) {
+  if (args.flags["install-shortcut"]) return cmdInstallShortcut(args)
+  if (args.flags["remove-shortcut"]) return cmdRemoveShortcut()
+  if (args.flags.app) process.exit(await runApp(typeof args.flags.root === "string" ? resolve(args.flags.root) : undefined, args.flags, appDeps))
   // plain `baton web` is Baton with the web view as its interface; the flags below manage a running one
   if (!args.flags.stop && !args.flags.share && !args.flags.devices && args.flags.revoke === undefined) return runWebMode(args)
   const cl = await daemonClient()
@@ -1093,6 +1136,8 @@ function printWebView(r: Awaited<ReturnType<typeof startWebView>>, mode: "daemon
   console.log(
     `  ${c.dim(`${mode === "foreground" ? "opens this browser" : "scan it to pair this phone"} · code ${r.pairCode} · works once, for ${mins} minutes`)}`,
   )
+  // the link for this machine's own browser gets full control; the others are held to [remote] commands
+  if (mode !== "foreground" && r.localPairUrl && r.localPairUrl !== r.pairUrl) console.log(`  ${c.dim("on this machine (full control):")} ${r.localPairUrl}`)
   const ending =
     mode === "foreground"
       ? "ctrl+c stops the team and everything it started."
@@ -1140,6 +1185,7 @@ async function runWebMode(args: Args) {
   const client = running ?? (await connect({ cwd: root, daemonCommand: sessionDaemonCommand, clientName: "web-host" }))
   const owned = !running
   await applyAutonomyFlag(client, args.flags)
+  if (args.flags.new && owned) await startFresh(client)
   let resume = args.flags.continue || (upgraded && args.flags.resume === undefined) ? "last" : args.flags.resume
   const task = args._.join(" ").trim()
   if (resume === undefined && !task && !args.flags.new && owned) {
@@ -1157,7 +1203,8 @@ async function runWebMode(args: Args) {
   const r = await startWebView(client, args)
   printWebView(r, "foreground")
   if (shouldOpenBrowser(args.flags)) {
-    if (!openBrowser(r.pairUrl)) console.log(c.dim("\n  (couldn't open a browser here: open the link above)"))
+    // by 127.0.0.1 even with --lan: that pairs this browser with full control
+    if (!openBrowser(r.localPairUrl ?? r.pairUrl)) console.log(c.dim("\n  (couldn't open a browser here: open the link above)"))
   }
   const background = (await tuiConfig(client, root, args.flags)).daemon.background
   await new Promise<void>((done) => {
@@ -1242,7 +1289,9 @@ ${b("Commands")}
   baton clean           free disk: what Baton keeps (per project, per kind) and what can go · --dry-run · --all · --yes (\`baton gc\` too)
   baton web [--lan]     Baton in your browser, no TUI: opens it, ctrl+c stops everything (--no-open · --lan for a phone · --devices · --revoke <id|all> · --stop)
                         \`baton --web\` is the same · set ui.start = "web" to make plain \`baton\` start this way · \`baton --tui\` overrides
+  baton web --install-shortcut   open Baton in the browser from the Start menu / your apps, no terminal (--desktop · --remove-shortcut)
   baton web --share     a read-only link to watch the run (--expires 2h · --name "Sam" · --max-viewers 5)
+  baton dictation [install|remove|skip]   voice dictation: is it set up, download it, delete it, or stop offering it
   baton mcp             Baton as an MCP server: let Claude Desktop / Cursor / any agent run your team
   baton acp             Baton as an ACP agent: add it to Zed (or any ACP editor) as an agent
   baton a2a [--stop]    serve this team as an A2A agent (other agents send it tasks)
@@ -1305,6 +1354,7 @@ const COMMANDS = [
   "clean",
   "export",
   "web",
+  "dictation",
   "mcp",
   "acp",
   "a2a",
@@ -1389,6 +1439,10 @@ async function main() {
       return compactLog(findProjectRoot(process.cwd()), { force: true })
     case "web":
       return cmdWeb(sub)
+    case "dictation":
+      return (await import("./dictation.ts")).cmdDictation(sub._[0], sub.flags, findProjectRoot(process.cwd()))
+    case "dictation-worker": // not for people: the process that holds the speech model (daemon/src/dictation)
+      return (await import("@batonsh/daemon")).dictationWorker()
     case "mcp":
       return cmdMcp(sub)
     case "acp": // logic in acp-server.ts

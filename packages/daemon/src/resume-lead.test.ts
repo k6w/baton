@@ -9,8 +9,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { mockAdapter } from "@batonsh/adapter-mock"
 import { BatonConfig } from "@batonsh/kernel"
-import type { AgentAdapter, AgentSession } from "@batonsh/protocol"
+import type { AgentAdapter, AgentEvent, AgentSession } from "@batonsh/protocol"
+import { findUnfinishedRun } from "./daemon.ts"
 import { listRunSummaries, resumeRun } from "./history.ts"
+import { startNewChat } from "./newchat.ts"
 import { Runtime } from "./runtime.ts"
 
 const runtimes: Runtime[] = []
@@ -26,13 +28,18 @@ async function until(cond: () => boolean, ms = 5000) {
   }
 }
 
-/** The mock adapter under its own id, recording prompts; `resumeFails`: every resume starts a new session. */
-function recorder(over: { resumeFails?: boolean } = {}) {
+/** The mock adapter under its own id, recording prompts; `resumeFails`: every resume starts a new session; `quiet`: no agent.session before the first prompt (as Claude Code does). */
+function recorder(over: { resumeFails?: boolean; quiet?: boolean; startFails?: () => boolean } = {}) {
   const prompts: string[] = []
   const adapter: AgentAdapter = {
     ...mockAdapter,
     id: "rec",
     async start(cfg, ctx): Promise<AgentSession> {
+      if (over.startFails?.()) throw new Error("not logged in")
+      if (over.quiet && cfg.resumeId) {
+        const { emit } = ctx
+        ctx = { ...ctx, emit: (e) => (e.type === "agent.session" ? undefined : emit(e)) }
+      }
       const c = { ...cfg, options: { speed: 0, steps: ["read"] } }
       const s = await mockAdapter.start(over.resumeFails ? { ...c, resumeId: undefined } : c, ctx)
       const prompt = s.prompt.bind(s)
@@ -137,4 +144,70 @@ test("history: a run whose lead was still up when it ended is unfinished (plain 
   const runs = listRunSummaries(rt)
   expect(runs.find((r) => r.runId === a.runId)?.unfinished).toBe(true)
   expect(runs.find((r) => r.runId === rt.runId)?.unfinished).toBeFalsy()
+})
+
+test("resume: a lead that comes back and is never prompted keeps its session for the next resume", async () => {
+  const { root, store } = tmp()
+  const a = await pastRun(store, root, "login")
+  for (let i = 0; i < 2; i++) {
+    const { rt } = open(store, root, recorder({ quiet: true }))
+    await resumeRun(rt, a.runId)
+    expect(rt.runId).toBe(a.runId)
+    expect(rt.orchestrator()?.session?.resumeId()).toBe(a.session)
+    await rt.close()
+    runtimes.splice(runtimes.indexOf(rt), 1)
+  }
+})
+
+test("resume: the lead can't start (logged out): it is said, the conversation shows, and the next prompt tries the same session again", async () => {
+  const { root, store } = tmp()
+  const a = await pastRun(store, root, "login")
+  let down = true
+  const { rt } = open(store, root, recorder({ startFails: () => down }))
+  await expect(resumeRun(rt, a.runId)).rejects.toThrow("not logged in")
+  expect(rt.runId).toBe(a.runId)
+  expect(rt.state.feed(rt.state.orchestratorId!).items.some((it) => it.kind === "user" && it.text.includes("login"))).toBe(true)
+  // still logged out, however often: the conversation is not given up for that
+  for (let i = 0; i < 3; i++) await expect(rt.ensureOrchestrator()).rejects.toThrow("not logged in")
+  down = false
+  expect((await rt.ensureOrchestrator()).session?.resumeId()).toBe(a.session)
+})
+
+for (const [how, signedOut] of [
+  ["while starting", false],
+  ["before it starts (signed out)", true],
+] as const)
+  test(`resume: a lead that failed ${how} was not stopped: the run is continued next time, after a clean end and after a crash`, async () => {
+    const { root, store } = tmp()
+    const a = await pastRun(store, root, "login")
+    const failing = () => {
+      const rec = recorder({ startFails: () => !signedOut })
+      if (signedOut) rec.adapter.detect = async () => ({ installed: true, version: "1", auth: "missing", protocols: ["in-process"] })
+      return open(store, root, rec).rt
+    }
+    const rt = failing()
+    await expect(resumeRun(rt, a.runId)).rejects.toThrow()
+    await expect(rt.ensureOrchestrator()).rejects.toThrow()
+    // the daemon dies here: what is in the log so far
+    expect(findUnfinishedRun(store)).toBe(a.runId)
+    await rt.close()
+    runtimes.splice(runtimes.indexOf(rt), 1)
+    expect(findUnfinishedRun(store)).toBe(a.runId)
+    // left for another chat and still down: the same
+    const again = failing()
+    await expect(resumeRun(again, a.runId)).rejects.toThrow()
+    await startNewChat(again, true)
+    expect(listRunSummaries(again).find((r) => r.runId === a.runId)?.unfinished).toBe(true)
+  })
+
+test("history: a split run whose lead never got a message is unfinished too (its session is in the run it carried on)", async () => {
+  const { root, store } = tmp()
+  const a = await pastRun(store, root, "login")
+  const { rt } = open(store, root)
+  const b = rt.store.createRun(root)
+  const add = (ev: AgentEvent, agentId?: string) => rt.store.append(b, ev, { agentId })
+  add({ type: "agent.spawned", data: { agentId: "b1", name: "orchestrator", adapter: "rec", cwd: root, isOrchestrator: true } }, "b1")
+  add({ type: "agent.history", data: { fromRun: a.runId, items: [] } }, "b1")
+  add({ type: "run.ended", data: { reason: "shutdown", agents: ["b1"] } })
+  expect(listRunSummaries(rt).find((r) => r.runId === b)?.unfinished).toBe(true)
 })

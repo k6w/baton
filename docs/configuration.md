@@ -148,6 +148,7 @@ Those are held back until you run `baton trust` in the project:
 | `workspace.setup`, `workspace.verify`, `workspace.dir` | shell commands, file locations |
 | `rules.format`, `rules.checks` | shell commands run on every finished task |
 | `notify.command`, `notify.webhook`, `telemetry.otlp_endpoint` / `headers` | runs commands / sends run data elsewhere |
+| `dictation.command`, `dictation.endpoint` / `api_key`, `dictation.device` | runs a command / sends your voice elsewhere / picks a microphone |
 | `remote.lan` / `autostart` / `public_url`, `a2a.host` / `autostart` / `public_url` / `token = false` | expose the run on the network |
 | `github.api_url`, `github.token` | a repo-chosen endpoint would receive your GitHub token |
 | `providers.<name>.base_url` / `api_key` / `headers` | `cmd:` secrets run commands; a repo endpoint could receive your key |
@@ -378,8 +379,21 @@ tls = "off"                       # off | self-signed (HTTPS with a certificate 
 tailscale = false                 # publish via `tailscale serve` (real certificate on your tailnet)
 # public_url = "https://my-mac.tailnet.ts.net:4777"   # for one-tap approve buttons in notifications
 # commands = ["agents", "approve", "deny", …]   # slash commands a phone may run (replaces the default list; docs/remote.md)
+full_control = "local"            # who gets every command: local (this machine's browser) | all (every paired device) | none
 share_ttl = "2h"                  # how long a read-only share link works (baton web --share, /share)
 share_max_viewers = 5             # browsers that may watch through one share link at once
+
+[dictation]                       # speak a message (docs/dictation.md)
+enabled = true
+# model = "parakeet"              # parakeet | whisper-small | whisper-base (unset = the one picked at setup)
+language = "auto"                 # or "en", "pt-BR", …
+max_seconds = 120                 # longest recording
+keep_warm_s = 120                 # how long the model stays in memory after the last use
+# device = "Microphone (USB)"     # as /dictate devices lists it
+# command = "my-transcriber {file}"            # your own speech-to-text instead of the local engine
+# endpoint = "https://api.openai.com/v1"       # or an OpenAI-compatible API (recordings are sent there)
+endpoint_model = "whisper-1"
+# api_key = "env:OPENAI_API_KEY"
 
 [a2a]                             # serve the team as an A2A agent (docs/a2a.md)
 autostart = false
@@ -443,6 +457,7 @@ mentions_expand = false           # append small text files you @mention (up to 
 tab_title = true                  # "⚑2 baton · project" in the terminal tab
 notify = "needs-you"              # per-worker notifications: needs-you (asked a question / needs approval) | needs-you-or-finished | off
 icons = "auto"                    # auto (logos if the terminal supports images) | unicode | nerd | ascii
+logo_image = false                # true: the carrot beside the wordmark in an empty chat (needs a terminal that shows images)
 border = "rounded"                # rounded | single | heavy | double | ascii | none
 density = "comfy"                 # comfy | compact
 render_style = "native"           # native (each agent looks like its own CLI) | unified
@@ -480,6 +495,12 @@ persist = true
 background = false                # true: closing Baton leaves the team working (/detach does it once)
 mcp_port = 0                      # 0 = random free port on 127.0.0.1
 ```
+
+`logo_image` (**Carrot logo** in `/settings`) is off by default. When on, the empty lead chat shows Baton's carrot
+beside the wordmark. It needs a terminal that can show images: Kitty graphics (Kitty, Ghostty) or Sixel (Windows
+Terminal 1.22+, foot, WezTerm, iTerm2). In other terminals, inside tmux, or with `BATON_NO_IMAGES=1`, the screen is
+the same as with the setting off. It is also not drawn with `icons = "ascii"`, or when the chat has less than about
+40 columns or 8 free rows. The first message removes it.
 
 ### Layout presets
 

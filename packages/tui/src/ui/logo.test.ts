@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { loadTheme } from "@batonsh/themes"
 import { width } from "../lines.ts"
-import { LOGOS, logoLines, logoSize, pickLogo, watermark } from "./logo.ts"
+import { carrotMark, LOGOS, logoLines, logoSize, pickLogo, watermark } from "./logo.ts"
 
 test("every size is a clean rectangle of block characters", () => {
   for (const [size, rows] of Object.entries(LOGOS)) {
@@ -59,4 +59,23 @@ test("watermark: faint, vertically centered in the free rows, tagline when there
   expect(w.length).toBeLessThanOrEqual(14)
   expect(watermark(t, 76, 3)).toEqual([])
   expect(watermark(t, 10, 30)).toEqual([])
+})
+
+test("carrotMark: the largest lockup that fits, its cells left blank, centered; undefined when cramped", () => {
+  const t = loadTheme("baton", { appearance: "dark" })
+  expect(carrotMark(t, 146, 30)!.spot).toMatchObject({ width: 24, height: 12 })
+  expect(carrotMark(t, 76, 12)!.spot).toMatchObject({ width: 16, height: 8 })
+  expect(carrotMark(t, 76, 9)!.spot).toMatchObject({ width: 12, height: 6 })
+  expect(carrotMark(t, 41, 9)!.spot).toMatchObject({ width: 12, height: 6 })
+  expect(carrotMark(t, 76, 7)).toBeUndefined()
+  expect(carrotMark(t, 40, 30)).toBeUndefined()
+  for (const free of [8, 9, 12, 30]) {
+    const { lines, spot } = carrotMark(t, 76, free)!
+    expect(lines.length).toBeLessThanOrEqual(free)
+    for (const line of lines.slice(spot.top, spot.top + spot.height)) {
+      const [pad] = line.segs
+      if (pad) expect(pad.text.length).toBeGreaterThanOrEqual(spot.left + spot.width)
+      if (pad) expect(pad.text.trim()).toBe("")
+    }
+  }
 })

@@ -284,8 +284,8 @@ export function StatusBar(props: { width: number }) {
       budget: budget
         ? {
             // spent / budget · what is left
-            text: `${formatCost(run.totals.costUsd)}/$${budget} · ${formatCost(Math.max(0, budget - run.totals.costUsd))} left`,
-            fg: run.totals.costUsd >= budget * (ui.config.budget.warn_at ?? 0.8) ? t.warning : t.statusText,
+            text: `${formatCost(run.budgetSpentUsd)}/$${budget} · ${formatCost(Math.max(0, budget - run.budgetSpentUsd))} left`,
+            fg: run.budgetSpentUsd >= budget * (ui.config.budget.warn_at ?? 0.8) ? t.warning : t.statusText,
           }
         : undefined,
       vim: vimMode

@@ -190,8 +190,10 @@ export async function switchAutonomy(ctl: Control, ui: Ui, run: RunState): Promi
 
 export async function openWebView(ctl: Control, ui: Ui): Promise<string> {
   const r = await ctl.call("remote.start", {})
-  await ui.openExternal(r.openUrl || r.url)
-  return r.openUrl || r.url
+  // this machine's own link pairs the browser with full control (an older daemon doesn't send one)
+  const link = r.localPairUrl || r.openUrl || r.url
+  await ui.openExternal(link)
+  return link
 }
 
 /** Park the agent, run its own CLI on its session in a terminal, and hand it back when that closes. */

@@ -17,32 +17,60 @@ export interface ViewAccess {
 /** Every control that acts on the run (or opens something that does), as CSS selectors. */
 export function readOnlySelectors(): string[] {
   return [
-    // typing tasks and commands, how they're delivered, the command menu
+    // typing tasks and commands, how they're delivered, who gets them, which model answers, the command menu
     "#composer",
     "[data-dlv]",
+    "[data-qdlv]",
+    "[data-to]",
+    "[data-attach]",
+    "[data-model]",
     "[data-cmd]",
+    "[data-run]",
+    "[data-form]",
     "[data-palette]",
-    // the autonomy dial (sidebar and the phone's chip)
+    "[data-commands]",
+    // starting agents and chats; past chats aren't part of a share link
+    "[data-new]",
+    "[data-newchat]",
+    "[data-resume]",
+    "[data-run-name]",
+    "[data-run-pin]",
+    '[data-go="history"]',
+    "[data-found]",
+    // what the team used, over every chat; notifications and the app are for whoever runs the team
+    '[data-go="usage"]',
+    "[data-notify]",
+    "[data-install]",
+    // the message line in a pane of the live view
+    "[data-lpmsg]",
+    // the autonomy dial
     "#auto",
     "[data-mode]",
-    // approvals, plans and merges in the inbox ("open" and "dismiss" only change what you see)
+    // approvals, plans and merges ("open" and "dismiss" only change what you see); diffs are not for share links
     '[data-a]:not([data-a="open"]):not([data-a="dismiss"])',
     "[data-merge]",
+    "[data-rvopen]",
+    "[data-lo]",
+    "[data-learned]",
     // questions: the options stay readable, sending and declining go
     "[data-qsend]",
     "[data-qdecline]",
-    // agents: interrupt, stop, sleep; queued messages: cancel, edit
+    // agents: interrupt, stop, sleep; queued messages: cancel, edit; comments on a diff
     "[data-int]",
     "[data-kill]",
     "[data-sleep]",
+    "[data-loend]",
     "[data-cancel]",
     "[data-edit]",
-    // devices and the wrong-project banner's Move / Ignore
+    "[data-rvsend]",
+    // devices and the wrong-project notice's Move / Ignore
+    "[data-devices]",
     "[data-dev-revoke]",
-    // the PLAN tab: viewers read it, adding a note is the user's
-    "[data-plan-note]",
     "[data-dev-rename]",
     "[data-wp]",
+    "[data-projects]",
+    // the plan: viewers read it, adding a note is the user's
+    "[data-plan-note]",
   ]
 }
 
@@ -51,10 +79,8 @@ export function readOnlyCss(): string {
   const sel = readOnlySelectors()
   return (
     `${sel.map((s) => `html.ro ${s}`).join(",\n")} { display: none !important; }\n` +
-    "html.ro .qopt input, html.ro .qtext { pointer-events: none; }\n" +
-    ".ro-badge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 999px; " +
-    "border: 1px solid var(--line, #333); color: var(--fg-muted, #aaa); font-size: 12px; white-space: nowrap; }\n" +
-    ".ro-badge b { color: var(--fg, #eee); font-weight: 600; }\n"
+    "html.ro .opt { pointer-events: none; }\n" +
+    ".ro-badge b { font-weight: 600; }\n"
   )
 }
 

@@ -432,6 +432,16 @@ test("macOS and Linux: the first recorder that works is used, its samples arrive
       () => undefined,
     ).start(none),
   ).rejects.toThrow("brew install sox")
+  // Baton's own Mac recorder failed and there is no other: why, and what else to try
+  if (!process.env.SSH_CONNECTION && !process.env.SSH_TTY)
+    await expect(
+      toolRecorder(
+        "darwin",
+        () => [broken, { argv: ["sox"] }],
+        () => undefined,
+        SLOW_START,
+      ).start(none),
+    ).rejects.toThrow(/cannot open audio device\)\. .*brew install sox/)
   expect(recordProblem("Permission denied", "darwin", {})).toContain("System Settings")
   expect(recordProblem("", "linux", { SSH_TTY: "/dev/pts/1" })).toContain("over SSH")
 }, 60_000)

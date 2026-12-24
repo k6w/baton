@@ -5,8 +5,6 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
-## Unreleased
-
 - Fixed: dictation in the terminal app on a Mac could say that no microphone could be opened. Baton now records by itself there, with nothing to install, and `/dictate devices` lists the microphones.
 - `ctrl+f` starts and stops dictation too. It works with every keyboard language; what option+v types on a Mac depends on it.
 

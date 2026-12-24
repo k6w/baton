@@ -23,7 +23,12 @@ export interface Recorder {
 export interface Tool {
   argv: string[]
   env?: Record<string, string>
+  /** How long it may take to its first sound, when that is longer than usual. */
+  firstSoundMs?: number
 }
+
+/** macOS may first ask the user whether the terminal may use the microphone. */
+const PERMISSION_MS = 30_000
 
 const RAW = ["-t", "raw", "-r", "16000", "-e", "signed-integer", "-b", "16", "-c", "1", "-"]
 const FFMPEG = ["-ac", "1", "-ar", "16000", "-f", "s16le", "-flush_packets", "1", "-"]
@@ -34,7 +39,12 @@ const ffmpeg = (format: string, input: string): Tool => ({
 /** The recorders worth trying, best first. */
 export function recordTools(platform: string, device?: string): Tool[] {
   const sox: Tool = { argv: ["sox", "-q", "-d", ...RAW], ...(device ? { env: { AUDIODEV: device } } : {}) }
-  if (platform === "darwin") return [{ argv: macRecorderCommand(device ? ["--device", device] : []) }, sox, ffmpeg("avfoundation", `:${device ?? "default"}`)]
+  if (platform === "darwin")
+    return [
+      { argv: macRecorderCommand(device ? ["--device", device] : []), firstSoundMs: PERMISSION_MS },
+      sox,
+      ffmpeg("avfoundation", `:${device ?? "default"}`),
+    ]
   return [
     { argv: ["parecord", "--raw", "--rate=16000", "--channels=1", "--format=s16le", "--latency-msec=50", ...(device ? [`--device=${device}`] : [])] },
     { argv: ["arecord", "-q", "-t", "raw", "-f", "S16_LE", "-r", "16000", "-c", "1", ...(device ? ["-D", device] : [])] },
@@ -46,7 +56,7 @@ export function recordTools(platform: string, device?: string): Tool[] {
 
 export function installHint(platform: string): string {
   return platform === "darwin"
-    ? "the microphone could not be opened: try brew install sox"
+    ? "Another recorder may work: brew install sox"
     : "recording needs one of parecord (pulseaudio-utils), arecord (alsa-utils), sox or ffmpeg: install one with your package manager"
 }
 
@@ -78,15 +88,17 @@ export function toolRecorder(
       if (!found.length) throw new Error(installHint(platform))
       const said: string[] = []
       for (const t of found) {
-        const r = await run(t, o, firstSoundMs)
+        const r = await run(t, o, t.firstSoundMs ?? firstSoundMs)
         if (typeof r !== "string") return r
         if (r && !said.includes(r)) said.push(r)
       }
-      throw new Error(recordProblem(said.join("; "), platform))
+      const problem = recordProblem(said.join("; "), platform)
+      const only = platform === "darwin" && found.every((t) => t.argv[0] === process.execPath)
+      throw new Error(only && problem.startsWith("no microphone could") ? `${problem}. ${installHint(platform)}` : problem)
     },
     async devices() {
       if (platform === "darwin") {
-        const p = Bun.spawn(macRecorderCommand(["--list"]), { stdin: "ignore", stdout: "pipe", stderr: "ignore" })
+        const p = Bun.spawn(macRecorderCommand(["--list"]), { stdin: "ignore", stdout: "pipe", stderr: "ignore", windowsHide: true })
         return (await new Response(p.stdout).text()).split("\n").filter(Boolean)
       }
       const pactl = find("pactl")

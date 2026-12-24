@@ -12,6 +12,8 @@ const RATE = 16_000
 /** 50 ms. */
 const BUFFER_BYTES = 1600
 const BUFFERS = 6
+/** A running microphone sends something all the time, silence included. */
+const SILENT_MS = 3000
 const UTF8 = 0x08000100
 const SYSTEM = 1
 /** A four-character code, as CoreAudio names its properties. */
@@ -36,7 +38,8 @@ function open() {
   const { dlopen, FFIType: T } = require("bun:ffi") as typeof import("bun:ffi")
   const cf = dlopen(FRAMEWORK("CoreFoundation"), {
     CFStringCreateWithCString: { args: [T.ptr, T.ptr, T.u32], returns: T.ptr },
-    CFStringGetCString: { args: [T.ptr, T.ptr, T.i64, T.u32], returns: T.u8 },
+    // a short string is no address but 64 bits of its own, which a JavaScript number would round
+    CFStringGetCString: { args: [T.u64, T.ptr, T.i64, T.u32], returns: T.u8 },
     CFRunLoopGetCurrent: { args: [], returns: T.ptr },
     CFRunLoopRunInMode: { args: [T.ptr, T.f64, T.u8], returns: T.i32 },
   }).symbols
@@ -68,7 +71,7 @@ function property(l: Lib, object: number, selector: string, scope?: string): Uin
 function words(l: Lib, object: number, selector: string): { ref: Uint8Array; text: string } {
   const ref = property(l, object, selector)
   if (ref.length < 8) return { ref, text: "" }
-  const s = Number(new DataView(ref.buffer).getBigUint64(0, true)) as Pointer
+  const s = new DataView(ref.buffer).getBigUint64(0, true)
   const buf = new Uint8Array(1024)
   if (!s || !l.cf.CFStringGetCString(s, ptr(buf), BigInt(buf.length), UTF8)) return { ref, text: "" }
   return { ref, text: Buffer.from(buf).toString("utf8").split("\0")[0] as string }
@@ -93,8 +96,10 @@ async function record(l: Lib, device: string | undefined): Promise<never> {
   const text = (s: string) => l.cf.CFStringCreateWithCString(null, ptr(Buffer.from(`${s}\0`)), UTF8) as Pointer
   // a mode of our own: nothing else of this thread's run loop is run
   const mode = text("baton.dictation")
+  let heard = 0
   const onSound = new JSCallback(
     (_user: Pointer, q: Pointer, buffer: Pointer) => {
+      heard = performance.now()
       const n = read.u32(buffer, 16)
       const data = read.ptr(buffer, 8) as Pointer
       // a copy: the queue fills the buffer again
@@ -108,7 +113,8 @@ async function record(l: Lib, device: string | undefined): Promise<never> {
   check(l.queue.AudioQueueNewInput(ptr(format), onSound.ptr, null, l.cf.CFRunLoopGetCurrent(), mode, 0, ptr(out)), "the microphone could not be opened")
   const q = Number(out[0]) as Pointer
   if (device) {
-    const mic = mics.find((m) => m.name === device) ?? mics.find((m) => m.name.toLowerCase().includes(device.toLowerCase()))
+    const mic =
+      mics.find((m) => m.name === device) ?? (/^\d+$/.test(device) ? undefined : mics.find((m) => m.name.toLowerCase().includes(device.toLowerCase())))
     if (!mic) throw new Error(`no microphone called "${device}": there is ${mics.map((m) => m.name).join(", ")}`)
     check(l.queue.AudioQueueSetProperty(q, code("aqcd"), ptr(words(l, mic.id, "uid ").ref), 8), `"${mic.name}" could not be opened`)
   }
@@ -120,6 +126,8 @@ async function record(l: Lib, device: string | undefined): Promise<never> {
   check(l.queue.AudioQueueStart(q, null), "the microphone could not be started")
   for (;;) {
     l.cf.CFRunLoopRunInMode(mode, 0.02, 0)
+    // unplugged: without this it would wait for ever, unnoticed. (Before the first sound macOS may be asking for permission.)
+    if (heard && performance.now() - heard > SILENT_MS) throw new Error("the microphone stopped sending sound")
     // lets what was printed go out, and signals in
     await new Promise((r) => setImmediate(r))
   }

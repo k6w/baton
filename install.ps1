@@ -1,4 +1,4 @@
-# Install Baton on Windows:  irm https://k6w.github.io/baton/install.ps1 | iex
+# Install Baton on Windows:  irm https://baton.drwn.net/install.ps1 | iex
 #
 #   $env:BATON_VERSION = "0.2.0"     install that version (default: latest release)
 #   $env:BATON_INSTALL_DIR = "..."   where baton.exe goes (default: %LOCALAPPDATA%\baton\bin)

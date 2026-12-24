@@ -11,13 +11,13 @@
 </p>
 
 <p align="center">
-  <a href="https://k6w.github.io/baton/assets/media/launch.mp4">
+  <a href="https://baton.drwn.net/assets/media/launch.mp4">
     <img src="docs/assets/launch.webp" alt="The launch film: Claude Code, Codex, Gemini and OpenCode grow into place, two rows of agents run past each other and stream into Baton; one task is split across four of them; Claude asks a question and gets an answer with one tap; Codex reviews its code line by line and approves it; the branches merge into main; the names of the agents roll by and stop at Baton" width="100%">
   </a>
 </p>
 
 <p align="center">
-  <a href="https://k6w.github.io/baton/assets/media/launch.mp4"><b>Watch with sound</b></a> · 19 seconds · 1080p60 ·
+  <a href="https://baton.drwn.net/assets/media/launch.mp4"><b>Watch with sound</b></a> · 19 seconds · 1080p60 ·
   <a href="docs/assets/NOTICE.md">Credits</a>
 </p>
 
@@ -26,7 +26,7 @@
   <a href="docs/quickstart.md">Quickstart</a> ·
   <a href="docs/concepts.md">How it works</a> ·
   <a href="#github-action">GitHub Action</a> ·
-  <a href="https://k6w.github.io/baton/">Website</a> ·
+  <a href="https://baton.drwn.net/">Website</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
@@ -54,7 +54,7 @@ curl -fsSL https://raw.githubusercontent.com/k6w/baton/main/install.sh | sh    #
 ```
 
 ```powershell
-irm https://k6w.github.io/baton/install.ps1 | iex                             # Windows (PowerShell)
+irm https://baton.drwn.net/install.ps1 | iex                             # Windows (PowerShell)
 ```
 
 ```sh
@@ -338,7 +338,7 @@ about 50 themes (<kbd>ctrl</kbd>+<kbd>t</kbd>) and five layouts (<kbd>ctrl</kbd>
 | | [Phone & web](docs/remote.md) · [Teams & GitHub](docs/integrations.md) | [Themes & styles](docs/themes.md) |
 | | [The Baton agent](docs/native-agent.md) · [A2A](docs/a2a.md) | [SDK & protocol](docs/sdk.md) · [Changelog](CHANGELOG.md) |
 
-Everything is also on the website: [k6w.github.io/baton](https://k6w.github.io/baton/).
+Everything is also on the website: [baton.drwn.net](https://baton.drwn.net/).
 
 ## Contributing
 

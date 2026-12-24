@@ -28,7 +28,7 @@ from .client import (
 )
 from .run import BUSY_STATUSES, Agent, Approval, RunState, Workspace
 
-__version__ = "0.6.2"
+__version__ = "0.7.0"
 
 __all__ = [
     "CONTROL_PROTOCOL_VERSION",

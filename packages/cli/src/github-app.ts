@@ -461,7 +461,7 @@ export function workflowYaml(opts: { uses?: string; secret?: "ANTHROPIC_API_KEY"
   const env: string[] = []
   if (secret === "ANTHROPIC_API_KEY" || secret === "both") env.push(`          ANTHROPIC_API_KEY: ${expr("secrets.ANTHROPIC_API_KEY")}`)
   if (secret === "OPENAI_API_KEY" || secret === "both") env.push(`          OPENAI_API_KEY: ${expr("secrets.OPENAI_API_KEY")}`)
-  return `# Baton: comment \`/baton <task>\` on an issue or pull request. See https://k6w.github.io/baton/github
+  return `# Baton: comment \`/baton <task>\` on an issue or pull request. See https://baton.drwn.net/github
 # Agent keys are repository secrets (Settings → Secrets and variables → Actions). A Claude Pro/Max
 # subscription login can't be used here: Anthropic's terms keep it to Claude Code and its apps.
 name: baton

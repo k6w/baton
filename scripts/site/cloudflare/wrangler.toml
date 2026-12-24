@@ -1,0 +1,6 @@
+name = "baton-site"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "baton.drwn.net", custom_domain = true }]

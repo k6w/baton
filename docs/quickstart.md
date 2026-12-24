@@ -11,7 +11,7 @@ curl -fsSL https://raw.githubusercontent.com/k6w/baton/main/install.sh | sh
 On Windows, in PowerShell:
 
 ```powershell
-irm https://k6w.github.io/baton/install.ps1 | iex
+irm https://baton.drwn.net/install.ps1 | iex
 ```
 
 Or `npm i -g batonsh`, or `brew install k6w/tap/baton`. The installer verifies the

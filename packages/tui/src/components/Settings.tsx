@@ -27,7 +27,7 @@ import { createMemo, createSignal, Show } from "solid-js"
 import { agentLook } from "../agent-style.ts"
 import { type AgentOption, agentNoteTone, agentOptions, detectedAgents } from "../agents.ts"
 import { useUi } from "../context.ts"
-import { type CommandDef, keyString } from "../keymap.ts"
+import { type CommandDef, keyString, keyText } from "../keymap.ts"
 import { presetNames } from "../layout-presets.ts"
 import { clip, type Line, type Seg, width as sw, wrap } from "../lines.ts"
 import { effortLevelsFor, modelsFor } from "../models.ts"
@@ -648,7 +648,7 @@ export function SettingsOverlay(props: { onClose: () => void; applyTheme: (name:
           { text: src === "default" ? "  · default" : `  · set in ${src}`, fg: src === "default" ? t.textSubtle : t.info },
         ],
       },
-      ...wrap(s.help, W() - 4)
+      ...wrap(keyText(s.help), W() - 4)
         .slice(0, s.type.kind === "model" ? 2 : 3)
         .map((l) => ({ segs: [{ text: l, fg: t.textMuted }] })),
       ...(s.type.kind === "model" ? [modelLine(s.type.adapterKey)] : []),

@@ -12,6 +12,7 @@ import type { AgentView } from "@batonsh/protocol"
 import { mix, type ResolvedTheme } from "@batonsh/themes"
 import { type CommandItem, isCommandItem, renderCommandBlock } from "./command-result.ts"
 import { highlightCode, langFromPath } from "./highlight.ts"
+import { keyText } from "./keymap.ts"
 import { type MarkdownResume, renderMarkdown } from "./markdown.ts"
 import { modelWithEffort } from "./models.ts"
 import { maskDeep, maskGen } from "./ui/mask.ts"
@@ -521,7 +522,7 @@ export function renderItem(item: FeedItem, ctx: RenderCtx, out: Line[], nextTs?:
             { text: "  ", fg: t.textMuted },
             {
               text: clip(
-                `… ${it.omitted.toLocaleString("en-US")} chars clipped — ${it.resultId ? `/result ${from.name} (alt+o)` : "ctrl+p › Open full message"} opens the full text`,
+                `… ${it.omitted.toLocaleString("en-US")} chars clipped — ${it.resultId ? keyText(`/result ${from.name} (alt+o)`) : "ctrl+p › Open full message"} opens the full text`,
                 w - 2,
               ),
               fg: t.textSubtle,

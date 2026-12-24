@@ -24,6 +24,7 @@ import { editInEditor } from "../editor.ts"
 import { expandMentions } from "../file-index.ts"
 import { highlightRuns } from "../fuzzy.ts"
 import { composerConfig, HistoryCursor, historyFor } from "../input-history.ts"
+import { keyText } from "../keymap.ts"
 import { clip, FeedRenderer, type Line, type Seg, statusLine, width as sw } from "../lines.ts"
 import { createScrollback } from "../older.ts"
 import { busyTargets, directMessages, lastQueued, pendingSends, type SendView, sentLines } from "../outbox.ts"
@@ -102,7 +103,7 @@ export interface OrchestratorProps {
 }
 
 /** Shown beside the input while the message's target is working. */
-const DELIVERY_HINT = " ⏎ auto · alt+⏎ steer"
+const DELIVERY_HINT = keyText(" ⏎ auto · alt+⏎ steer")
 
 /** The draft outlives this pane (a layout change mounts a new one), so its pastes do too. */
 const pastes = new WeakMap<UiState, PasteStore>()
@@ -457,7 +458,7 @@ export function Orchestrator(props: OrchestratorProps) {
         segs: [
           { text: "◌ ", fg: t.warning, bold: true },
           { text: `${queued.length} queued`, fg: t.warning, bold: true },
-          { text: " · alt+↑/↓ pick · ↑ edit · ctrl+x cancel · esc close", fg: t.textSubtle },
+          { text: keyText(" · alt+↑/↓ pick · ↑ edit · ctrl+x cancel · esc close"), fg: t.textSubtle },
         ],
       })
       queued.slice(-5).forEach((v, k, shown) => {
@@ -475,7 +476,7 @@ export function Orchestrator(props: OrchestratorProps) {
         })
       })
     } else if (queued.length) {
-      const keys = ` · ↑ edit · ctrl+x cancel${queued.length > 1 ? " · alt+↑ list" : ""}`
+      const keys = ` · ↑ edit · ctrl+x cancel${queued.length > 1 ? keyText(" · alt+↑ list") : ""}`
       out.push({
         segs: [
           { text: "◌ ", fg: t.warning, bold: true },
@@ -851,13 +852,13 @@ export function Orchestrator(props: OrchestratorProps) {
     if (ui.replay) return "replay — read only · space play/pause · esc back"
     if (vimOn() && vim().mode === "normal") return "normal mode · i insert · esc esc clear"
     return orch()
-      ? "message the orchestrator · @agent @file · /command · $ shell · # note · shift+enter newline · alt+enter steer"
+      ? keyText("message the orchestrator · @agent @file · /command · $ shell · # note · shift+enter newline · alt+enter steer")
       : "what should we build? · @agent · /spawn codex 3 · $ shell · # note"
   }
 
   const deliveryHint = () => {
     const t = ui.theme()
-    return segs({ text: " ⏎ auto", fg: t.textMuted }, { text: " · ", fg: t.textSubtle }, { text: "alt+⏎ steer", fg: t.accent })
+    return segs({ text: " ⏎ auto", fg: t.textMuted }, { text: " · ", fg: t.textSubtle }, { text: keyText("alt+⏎ steer"), fg: t.accent })
   }
 
   const inputEl = () => (

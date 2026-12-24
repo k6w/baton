@@ -6,6 +6,7 @@ import { detectedAgents } from "./agents.ts"
 import { fileIndexFor, formatBytes } from "./file-index.ts"
 import { fuzzyFilter } from "./fuzzy.ts"
 import { customCommandOptions } from "./inapp.ts"
+import { keyText } from "./keymap.ts"
 import { effortLevelsFor, modelDetailFor, modelsFor } from "./models.ts"
 
 export interface Completion {
@@ -207,7 +208,7 @@ export function completions(input: string, run: RunState, config: BatonConfig, c
     // custom commands (markdown files) never shadow a built-in
     const custom = customCommandOptions(run.projectRoot).filter((o) => !(o.v in builtin))
     const all = [...Object.entries(builtin).map(([v, d]) => ({ v, d })), ...custom]
-    return ranked(all, q, 1).map((o) => ({ replace: `/${o.v} `, label: `/${o.v}`, detail: o.d.replace(/^\/\S+\s*/, ""), hits: o.hits }))
+    return ranked(all, q, 1).map((o) => ({ replace: `/${o.v} `, label: `/${o.v}`, detail: keyText(o.d.replace(/^\/\S+\s*/, "")), hits: o.hits }))
   }
   const arg = /^\/([\w-]+)\s+(\S*)$/.exec(input)
   if (arg) {

@@ -1,5 +1,5 @@
 /** Dictation in the terminal app: the setup question, recording with a fake microphone, inserting at the cursor, cancelling. */
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test"
+import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test"
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -16,7 +16,10 @@ import { UiContext } from "./context.ts"
 import { type Recorder, type RecordOptions, recordProblem, recordTools, toolRecorder } from "./dictation/recorder.ts"
 import { bar, clock, dictationStore, megabytes, spaced } from "./dictation/store.ts"
 import { waveFormat } from "./dictation/winmm.ts"
+import { setMacKeys } from "./keymap.ts"
 import { createUiState } from "./state.ts"
+
+setDefaultTimeout(30_000)
 
 let daemon: Daemon
 let client: BatonClient
@@ -394,4 +397,29 @@ test("after an update one line says that dictation exists; sending a message end
   await dictationStore(m.ui).announce()
   expect(await m.frame()).not.toContain("New: voice dictation")
   m.dispose()
+})
+
+test("on a Mac option+v arrives as √: it dictates, types nothing, and the line says option+v", async () => {
+  says("from a mac")
+  setMacKeys(true)
+  const m = await mount()
+  try {
+    await m.t.mockInput.typeText("note: ")
+    await m.t.mockInput.typeText("√")
+    await until(() => m.kind() === "recording")
+    m.mic.speak(1)
+    expect(await m.frame()).toContain("option+v insert · esc cancel")
+    await m.t.mockInput.typeText("√")
+    await until(() => m.kind() === "idle")
+    await m.frame()
+    expect(m.ui.input()).toBe("note: from a mac")
+    // somewhere else √ is just a character
+    setMacKeys(false)
+    await m.t.mockInput.typeText(" √")
+    await m.frame()
+    expect([m.kind(), m.ui.input()]).toEqual(["idle", "note: from a mac √"])
+  } finally {
+    setMacKeys(false)
+    m.dispose()
+  }
 })

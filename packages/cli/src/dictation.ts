@@ -115,5 +115,5 @@ async function install(d: Dictation, s: DictationStatus, flags: DictationFlags, 
   }
   const after = d.status()
   if (after.error || after.state !== "ready") throw new Error(`voice dictation was not installed: ${after.error ?? after.state}`)
-  log(`${c.green("✓")} voice dictation is ready: alt+v in Baton, or the microphone in the web app`)
+  log(`${c.green("✓")} voice dictation is ready: ${process.platform === "darwin" ? "option" : "alt"}+v in Baton, or the microphone in the web app`)
 }

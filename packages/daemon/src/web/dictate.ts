@@ -52,7 +52,7 @@ export function webDictate(W) {
     b.setAttribute("aria-pressed", String(busy))
     const label = busy ? "Stop recording" : "Dictate"
     b.setAttribute("aria-label", label)
-    b.title = `${label} (Alt V)`
+    b.title = `${label} (${/Mac|iPhone|iPad/.test(navigator.platform || "") ? "⌥" : "Alt "}V)`
     W.setHTML(b, icon(busy ? "stop" : "mic"))
     const x = (what, name) => `<button class="ib" type="button" data-dict="${what}" aria-label="${name}" title="${name}">${icon("x")}</button>`
     const box = $("dict")

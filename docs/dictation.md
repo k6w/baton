@@ -58,7 +58,7 @@ open the download by themselves. Installing it later, from anywhere, clears the 
 ## The first time
 
 If nobody asked you while installing (you updated from an older version, or used npm or Homebrew), Baton tells you once, in
-one line at the message box: **New: voice dictation**. `alt+v` (or **Install** in the browser) shows the download and asks.
+one line at the message box: **New: voice dictation**. `alt+v` (option+v on a Mac; or **Install** in the browser) shows the download and asks.
 The line goes away when you send a message or, in the browser, close it, and doesn't come back.
 
 Dictation needs a speech engine and a model, which are not part of Baton. The first time, Baton shows what it would

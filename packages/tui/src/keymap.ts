@@ -115,6 +115,38 @@ export interface KeyLike {
   sequence?: string
 }
 
+// ── the Mac's option key ──
+
+/** Not under `bun test`, whose expectations are the same on every OS (tests of this turn it on with `setMacKeys`). */
+let mac = process.platform === "darwin" && process.env.NODE_ENV !== "test"
+export function setMacKeys(on: boolean): void {
+  mac = on
+}
+
+/** Key names in text the user reads: a Mac's keyboard says option where others say alt. */
+export function keyText(text: string): string {
+  return mac ? text.replace(/\balt\+/g, "option+") : text
+}
+
+/**
+ * What option+letter types on a Mac (US and most European layouts) unless the terminal is told to send it as a key.
+ * option+n is missing: it only starts an accent, so nothing arrives.
+ */
+const OPTION_TYPES: Record<string, string> = { "√": "v", "◊": "v", "∫": "b", "†": "t", "¬": "l", π: "p", "®": "r", µ: "m", μ: "m", ç: "c", ø: "o" }
+/** Typed for real too: ® and µ only count as shortcuts in an empty message box, ç and ø (French, Danish…) never in one. */
+const ALSO_TEXT = "®µμ"
+const LETTERS = "çø"
+
+/** `typing`: what is in the message box, or undefined when no text box has the keyboard. */
+export function fromOption(k: KeyLike, typing: string | undefined): KeyLike {
+  const ch = k.name || k.sequence || ""
+  const letter = mac && !k.ctrl ? OPTION_TYPES[ch] : undefined
+  if (!letter) return k
+  // with alt reported as well, it was certainly the option key
+  if (!k.meta && !k.option && typing !== undefined && (LETTERS.includes(ch) || (typing && ALSO_TEXT.includes(ch)))) return k
+  return { name: letter, meta: true }
+}
+
 /** Canonical key string: "ctrl+shift+p", "?", "escape", "shift+tab". */
 export function keyString(k: KeyLike): string {
   let name = (k.name || k.sequence || "").toLowerCase()
@@ -236,13 +268,19 @@ export class Keymap {
     return undefined
   }
 
+  /** Whether a key does something (or starts a chord) in these contexts. */
+  has(key: KeyLike, contexts: KeyContext[]): boolean {
+    const ks = keyString(key)
+    return contexts.some((ctx) => this.byContext.get(ctx)?.has(ks) || this.prefixes.get(ctx)?.has(ks))
+  }
+
   keysFor(id: string): string[] {
     return this.commands.find((c) => c.id === id)?.keys ?? []
   }
 
-  /** How a binding reads: "<leader> m" with leader ctrl+x → "ctrl+x m". */
+  /** How a binding reads: "<leader> m" with leader ctrl+x → "ctrl+x m"; on a Mac alt+v → "option+v". */
   display(binding: string): string {
-    return normalizeBinding(binding, this.leader)
+    return keyText(normalizeBinding(binding, this.leader))
   }
 
   /** Other commands that a key already triggers where `context` is active. */

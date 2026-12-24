@@ -5,6 +5,8 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+- Fixed: on a Mac, option shortcuts such as option+v (dictation) did nothing in most terminals, which turn them into characters like `√`. Baton now recognises those characters, and shows `option` instead of `alt` on a Mac. A few shortcuts still need a terminal setting: see `docs/keybindings.md`.
+
 ## 0.7.1 — 2026-12-24
 
 0.7.0 was tagged but its apps were never published, so this is the first release with all of this.

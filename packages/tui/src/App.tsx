@@ -54,7 +54,7 @@ import type { DigestJump } from "./digest.ts"
 import { clippedMessages, latestResult, resultsByAgent } from "./full-result.ts"
 import { editMemory, loginInApp } from "./inapp.ts"
 import { composerConfig } from "./input-history.ts"
-import { CHORD_PENDING, type KeyContext } from "./keymap.ts"
+import { CHORD_PENDING, fromOption, type KeyContext, type KeyLike } from "./keymap.ts"
 import { applyLayoutPreset, currentPreset, cycleLayoutPreset, deleteLayoutPreset, presetNames, saveLayoutPreset } from "./layout-presets.ts"
 import { MemoryPoller, memoryInUse } from "./memory.ts"
 import { loadOnboarding, saveOnboarding } from "./onboarding.ts"
@@ -1134,10 +1134,16 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
       ui.orchScroll.current(key.name === "pageup" ? -1 : 1)
       return
     }
-    const special = key.ctrl || key.meta || key.option || ["tab", "pageup", "pagedown", "f1", "f2", "escape"].includes(key.name)
+    // on a Mac option+v arrives as √: take it for the shortcut, unless √ itself is bound or nothing is on alt+v
+    let pressed: KeyLike = key
+    if (ui.keymap.pending === undefined) {
+      const option = fromOption(key, typing ? ui.input() : undefined)
+      if (option !== key && !ui.keymap.has(key, contexts) && ui.keymap.has(option, contexts)) pressed = option
+    }
+    const special = pressed.meta || key.ctrl || key.meta || key.option || ["tab", "pageup", "pagedown", "f1", "f2", "escape"].includes(key.name)
     // leader chords: the second key of a started chord always belongs to the chord
     const inChord = ui.keymap.pending !== undefined
-    let id = ui.keymap.resolve(key, contexts)
+    let id = ui.keymap.resolve(pressed, contexts)
     if (inChord) {
       ui.setChord(undefined)
       key.preventDefault?.()
@@ -1167,7 +1173,7 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
         key.preventDefault?.()
         return
       }
-      id = ui.keymap.resolve(key, ["global"])
+      id = ui.keymap.resolve(pressed, ["global"])
       if (!id) return
     }
     // while typing, only fire global commands bound to modifier / special keys
@@ -1189,7 +1195,8 @@ export function App(props: { onExit: (opts: { shutdown: boolean }) => void }) {
 
   const paletteItems = (): PaletteItem[] => {
     const items: PaletteItem[] = []
-    for (const c of ui.keymap.commands) if (!c.hidden) items.push({ id: c.id, label: c.title, keys: c.keys[0], run: () => run(c.id) })
+    for (const c of ui.keymap.commands)
+      if (!c.hidden) items.push({ id: c.id, label: c.title, keys: c.keys[0] && ui.keymap.display(c.keys[0]), run: () => run(c.id) })
     for (const t of listThemes(themeDirs()))
       items.push({
         id: `theme:${t.name}`,

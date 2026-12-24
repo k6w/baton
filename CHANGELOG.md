@@ -5,6 +5,8 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+## 0.7.2 — 2026-12-24
+
 - Dictation writes while you speak: the words appear in the message box as you say them, in the terminal and the web app, instead of all at once when you stop. The clock, the two-minute limit and the × are gone. Enter while the microphone is on waits for the last words and sends; esc takes the words back. With your own speech command or endpoint the text still comes when you stop. The speech model now stays in memory for ten minutes after the last use instead of two (`dictation.keep_warm_s`), so the next message starts without loading it again.
 - Fixed: on a Mac, option shortcuts such as option+v (dictation) did nothing in most terminals, which turn them into characters like `√`. Baton now recognises those characters, and shows `option` instead of `alt` on a Mac. A few shortcuts still need a terminal setting: see `docs/keybindings.md`.
 

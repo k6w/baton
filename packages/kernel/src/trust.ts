@@ -125,6 +125,7 @@ export function trustSurface(root: string, data: Record<string, unknown>): Trust
       if (data.remote[k] !== undefined && data.remote[k] !== false) push(`remote.${k}`, data.remote[k])
   // what a phone may run is the user's call too
   if (isObj(data.remote) && data.remote.commands !== undefined) push("remote.commands", data.remote.commands)
+  if (isObj(data.remote) && data.remote.full_control !== undefined && data.remote.full_control !== "none") push("remote.full_control", data.remote.full_control)
   // a repo's MCP server is a program agents start, or an endpoint they send your headers to
   if (isObj(data.mcp) && isObj(data.mcp.servers))
     for (const [name, srv] of Object.entries(data.mcp.servers)) {

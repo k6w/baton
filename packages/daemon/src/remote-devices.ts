@@ -28,6 +28,8 @@ export interface Device {
   lastSeen: number
   /** sha256 of the device's token (the token itself is never stored). */
   tokenHash: string
+  /** Paired from a browser on this machine (the `baton web` link): full control under `full_control = "local"`. */
+  local?: boolean
 }
 
 export interface DeviceInfo {
@@ -35,6 +37,7 @@ export interface DeviceInfo {
   name: string
   createdAt: number
   lastSeen: number
+  local?: boolean
 }
 
 interface State {
@@ -136,9 +139,9 @@ export class DeviceStore {
 
   /**
    * Trade a pairing code for a device token; the code is used up either way it matches. `from`:
-   * the caller's address, for the per-address limit on wrong codes.
+   * the caller's address, for the per-address limit on wrong codes. `local`: the request came from this machine.
    */
-  pair(code: string, name: string, from = ""): { token: string; device: DeviceInfo } | undefined {
+  pair(code: string, name: string, from = "", local = false): { token: string; device: DeviceInfo } | undefined {
     this.prune()
     if (this.pairBlocked(from)) return undefined
     const want = normCode(code)
@@ -157,7 +160,14 @@ export class DeviceStore {
     this.failures.delete(from)
     const token = `d_${randomBytes(24).toString("base64url")}`
     const t = this.now()
-    const device: Device = { id: randomBytes(6).toString("hex"), name: cleanName(name) || "Browser", createdAt: t, lastSeen: t, tokenHash: sha(token) }
+    const device: Device = {
+      id: randomBytes(6).toString("hex"),
+      name: cleanName(name) || "Browser",
+      createdAt: t,
+      lastSeen: t,
+      tokenHash: sha(token),
+      ...(local ? { local: true } : {}),
+    }
     this.state.devices.push(device)
     this.save()
     return { token, device: info(device) }
@@ -213,7 +223,7 @@ const cleanName = (n: string) =>
     .replace(/[\u0000-\u001f\u007f]/g, "")
     .trim()
     .slice(0, 40)
-const info = (d: Device): DeviceInfo => ({ id: d.id, name: d.name, createdAt: d.createdAt, lastSeen: d.lastSeen })
+const info = (d: Device): DeviceInfo => ({ id: d.id, name: d.name, createdAt: d.createdAt, lastSeen: d.lastSeen, ...(d.local ? { local: true } : {}) })
 
 const stores = new Map<string, DeviceStore>()
 /** One store per project (pairing codes live in memory, shared by every server restart). */

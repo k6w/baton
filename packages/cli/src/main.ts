@@ -1093,6 +1093,8 @@ function printWebView(r: Awaited<ReturnType<typeof startWebView>>, mode: "daemon
   console.log(
     `  ${c.dim(`${mode === "foreground" ? "opens this browser" : "scan it to pair this phone"} · code ${r.pairCode} · works once, for ${mins} minutes`)}`,
   )
+  // the link for this machine's own browser gets full control; the others are held to [remote] commands
+  if (mode !== "foreground" && r.localPairUrl && r.localPairUrl !== r.pairUrl) console.log(`  ${c.dim("on this machine (full control):")} ${r.localPairUrl}`)
   const ending =
     mode === "foreground"
       ? "ctrl+c stops the team and everything it started."
@@ -1157,7 +1159,8 @@ async function runWebMode(args: Args) {
   const r = await startWebView(client, args)
   printWebView(r, "foreground")
   if (shouldOpenBrowser(args.flags)) {
-    if (!openBrowser(r.pairUrl)) console.log(c.dim("\n  (couldn't open a browser here: open the link above)"))
+    // by 127.0.0.1 even with --lan: that pairs this browser with full control
+    if (!openBrowser(r.localPairUrl ?? r.pairUrl)) console.log(c.dim("\n  (couldn't open a browser here: open the link above)"))
   }
   const background = (await tuiConfig(client, root, args.flags)).daemon.background
   await new Promise<void>((done) => {

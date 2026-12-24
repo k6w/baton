@@ -646,6 +646,12 @@ export const BatonConfig = z.object({
        * "spawn:any" (raw adapters), "autonomy:any" (auto), "mode", "model", "pr", … to allow more.
        */
       commands: z.array(z.string().toLowerCase()).prefault([...REMOTE_COMMANDS]),
+      /**
+       * Who gets every command in the web view, including /yolo, any adapter and /autonomy auto. "local": a
+       * browser on this machine paired from the `baton web` link. "all": every paired device and the shared link.
+       * "none": nobody. The others are held to `commands`. Share-link viewers only ever watch.
+       */
+      full_control: z.enum(["local", "all", "none"]).default("local"),
       /** How long a read-only share link (`baton web --share`, `/share`) works: "2h", "30m", "1d". */
       share_ttl: z.string().default("2h"),
       /** Browsers that may watch through one share link at the same time. */
@@ -658,6 +664,7 @@ export const BatonConfig = z.object({
       tls: "off",
       tailscale: false,
       commands: [...REMOTE_COMMANDS],
+      full_control: "local",
       share_ttl: "2h",
       share_max_viewers: 5,
     }),

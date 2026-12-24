@@ -441,6 +441,8 @@ export interface ControlMethods {
       qr: string[]
       /** Opens the web view and pairs that device; works once, for 10 minutes. */
       pairUrl: string
+      /** The same link by 127.0.0.1: opened on the daemon's machine, the browser gets full control. */
+      localPairUrl: string
       pairCode: string
       pairExpiresAt: number
       tls?: boolean

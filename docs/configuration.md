@@ -378,6 +378,7 @@ tls = "off"                       # off | self-signed (HTTPS with a certificate 
 tailscale = false                 # publish via `tailscale serve` (real certificate on your tailnet)
 # public_url = "https://my-mac.tailnet.ts.net:4777"   # for one-tap approve buttons in notifications
 # commands = ["agents", "approve", "deny", …]   # slash commands a phone may run (replaces the default list; docs/remote.md)
+full_control = "local"            # who gets every command: local (this machine's browser) | all (every paired device) | none
 share_ttl = "2h"                  # how long a read-only share link works (baton web --share, /share)
 share_max_viewers = 5             # browsers that may watch through one share link at once
 

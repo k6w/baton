@@ -53,8 +53,21 @@ On a desktop the run's details sit on the right (an agent's model, cost, files a
 the plan and what's waiting to be merged). On a phone the views are tabs at the bottom.
 
 It updates live and keeps running inside the daemon after the command exits; `baton web --stop` turns it off.
-`[remote] autostart = true` starts it with the daemon, and `port = 4777` keeps the address stable for
-bookmarks.
+`[remote] autostart = true` starts it with the daemon.
+
+## Reconnecting
+
+A paired device keeps working after a network drop, sleep, or a restart of Baton; you don't pair it again.
+
+- The web view listens on the **same port** each time for a project (`port = 0` picks one once and remembers it),
+  so the open tab and bookmarks still point at it, and the browser still has its key (browsers keep it per
+  address). If another program holds that port, Baton takes a free one and devices have to pair again; set
+  `port = 4777` to make that an error instead.
+- After `baton update`, a crash, or a reboot or logout that stops the background daemon, the next daemon turns the web view back on as it was (including
+  `--lan`). After `baton web --stop` or stopping Baton it stays off until `baton web` or `/web`, then uses the
+  same port and keys.
+- A new LAN address (another network, a new DHCP lease) is a new address to the browser: open the new link, or
+  use `--tailscale`, whose name doesn't change.
 
 ## Pairing and devices
 
@@ -78,14 +91,38 @@ listed as **legacy link**. Revoke it once your devices are paired; `baton web --
 Devices are kept next to the link token in Baton's state directory (`<state>/remote/<project>.devices.json`,
 readable by you only). Only a hash of each device's key is stored.
 
+## Full control: your own browser
+
+A browser on the machine running Baton, paired from the link `baton web` opens (`http://127.0.0.1:…`), can run
+every command the terminal app can, including `/yolo`, `/autonomy auto` and `/spawn` with any agent. With `--lan`
+or `--tailscale`, `baton web` still opens (or prints) that local link for this machine.
+
+```toml
+[remote]
+full_control = "local"   # "local" (default) · "all": every paired device and the legacy link · "none"
+```
+
+"Local" means both: the device was paired from this machine, and the request comes straight from it now. With
+`remote.public_url` set, nobody counts as local (a proxy there can look exactly like your own browser): use
+`full_control = "all"` if every paired device is yours. Devices
+on your network or tailnet, anything arriving through `tailscale serve` or another proxy, and the legacy link are
+held to the list below. A proxy that forwards to `127.0.0.1` while hiding where requests come from (rewrites the
+host name and adds no forwarding header) would make its visitors look local: set `public_url` to its address, or
+`full_control = "none"`, if you run one. A device paired with an older Baton has to be paired once more to count as local.
+
+Shell commands (`$ …`, `!!…`) are not part of full control: they run from the terminal app (the phone only with
+`"shell"` in `commands`, as before). `/takeover`, `/vim` and the terminal's look settings have no web form.
+
 ## What a phone can do
 
-Whatever key it uses, the web view only offers: reading the run, answering approvals, plans and questions,
+Without full control, the web view only offers: reading the run, answering approvals, plans and questions,
 sending tasks and `@agent` messages (and editing or cancelling them before they're read), interrupting or
 stopping an agent, and merging an agent's work (the page asks first; the API refuses a merge without
 `confirm: true`).
 
-Slash commands typed there are limited to `[remote] commands`. The default list:
+Slash commands typed there are limited to `[remote] commands`. The same list governs the web app's spawn dialog
+(`"model"` / `"effort"` to choose those) and its history page (`"resume"`, `"new"`, and `"history"` to rename or
+pin runs; listing runs is allowed to paired devices). The default list:
 
 ```toml
 [remote]
@@ -103,7 +140,8 @@ commands = ["agents", "approve", "deny", "plan", "spec", "interrupt", "kill", "m
   everything you want. A repository's own `.baton/config.toml` can't change it without `baton trust`.
 
 **Security.**
-- Off by default and bound to 127.0.0.1 unless you ask for `--lan`.
+- Off by default and bound to 127.0.0.1 unless you ask for `--lan`. Only the page and its images and fonts load
+  without a key.
 - Every API call needs a key: a paired device's own, or the legacy link token. Pairing codes and the legacy
   token travel only in the URL *fragment*, which browsers never send to a server; the page keeps its key in
   local storage.
@@ -116,7 +154,8 @@ commands = ["agents", "approve", "deny", "plan", "spec", "interrupt", "kill", "m
   (`[remote] tls = "self-signed"` / `tailscale = true` make either the default). Without them it's plain HTTP:
   fine on your own machine, use `--lan` only on networks you trust.
 - A repository's config can't turn remote access on for you: `remote.lan`, `remote.autostart` and
-  `remote.public_url` from project config need `baton trust`.
+  `remote.public_url` from project config need `baton trust`, and so do `remote.commands` and
+  `remote.full_control`.
 
 ## Answer from a notification
 

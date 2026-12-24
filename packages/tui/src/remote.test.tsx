@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { networkInterfaces, tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Daemon, startDaemon } from "@batonsh/daemon"
 import { BatonClient, type LiveRun } from "@batonsh/sdk"
@@ -137,6 +137,32 @@ test("streamer mode: the /web screen hides the link, the pairing code and the QR
   await t.renderOnce()
   f = t.captureCharFrame()
   expect(f).toContain("#p=")
+  ui.dispose()
+  t.renderer.destroy()
+})
+
+const onNetwork = Object.values(networkInterfaces()).some((list) => list?.some((a) => a.family === "IPv4" && !a.internal))
+
+test.skipIf(!onNetwork)("on the network, /web also shows this machine's own link", async () => {
+  await client.call("remote.start", { lan: true })
+  const config = (await client.call("config.get", {})).config as never
+  const ui = createUiState({ client, run: live.state, config, theme: loadTheme("baton"), persist: false })
+  const t = await testRender(
+    () => (
+      <UiContext.Provider value={ui}>
+        <RemoteOverlay onClose={() => {}} />
+      </UiContext.Provider>
+    ),
+    { width: 130, height: 40 },
+  )
+  let f = ""
+  for (let i = 0; i < 50 && !f.includes("on this machine"); i++) {
+    await Bun.sleep(60)
+    await t.renderOnce()
+    f = t.captureCharFrame()
+  }
+  expect(f).toContain("on this machine (full control):")
+  expect(f).toContain("http://127.0.0.1:")
   ui.dispose()
   t.renderer.destroy()
 })

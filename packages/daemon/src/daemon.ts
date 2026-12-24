@@ -18,13 +18,14 @@ import { type McpHttpServer, startMcpServer } from "./mcp.ts"
 import { resumeMoved, setMoveHandler, takeMoveBundle } from "./move.ts"
 import { loadPlugins } from "./plugins.ts"
 import { defaultDetectCache } from "./registry.ts"
-import { ensureRemote, stopRemote } from "./remote.ts"
+import { startRemoteOnBoot, stopRemote } from "./remote.ts"
 import { attachRemoteNotify } from "./remote-notify.ts"
 import { Runtime } from "./runtime.ts"
 import { stopScheduler } from "./schedule.ts"
 import { armHardStop, heldReasons } from "./stop-guard.ts"
 import { TelemetryExporter } from "./telemetry.ts"
 import { drainAgents, registerDaemon, takeResumeMarker, unregisterDaemon, writeResumeMarker } from "./update-restart.ts"
+import { setShutdownHandler } from "./web-commands.ts"
 
 /** How long after startup the worktree sweep runs (agents first). */
 const GC_DELAY_MS = 20_000
@@ -81,8 +82,11 @@ export interface Daemon {
   socketPath: string
   mcp: McpHttpServer
   control: ControlServer
-  /** `closing`: what clients are told (an update restart tells them the new version, a move the new root). */
-  stop(closing?: { reason: string; version?: string; root?: string }): Promise<void>
+  /**
+   * `closing`: what clients are told (an update restart tells them the new version, a move the new root).
+   * `keepWeb`: nobody asked for Baton to stop (the system did), so the next daemon turns the web view back on.
+   */
+  stop(closing?: { reason: string; version?: string; root?: string }, opts?: { keepWeb?: boolean }): Promise<void>
 }
 
 /** Unix socket paths are limited to ~104 bytes on macOS; fall back to tmp for deep projects. */
@@ -248,7 +252,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     socketPath,
     mcp,
     control: undefined as unknown as ControlServer,
-    async stop(closing) {
+    async stop(closing, how) {
       if (stopping) return
       stopping = true
       // a stop that hangs (an agent that won't die, a stuck sweep) must not leave the team running;
@@ -274,7 +278,9 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       if (sessionTimer) clearTimeout(sessionTimer)
       if (idleTimer) clearTimeout(idleTimer)
       stopDemo?.()
-      stopRemote(runtime)
+      // an update or a shutdown of the machine: the next daemon brings the web view back. An ephemeral
+      // daemon (the demo) leaves what the project's own daemon saved alone.
+      stopRemote(runtime, { keep: closing?.reason === "update" || !!how?.keepWeb || !!opts.ephemeral })
       stopA2A(runtime)
       stopScheduler(runtime)
       daemon.control.stop(closing)
@@ -367,9 +373,11 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
       runtime.emit({ type: "log", data: { level: "warn", message: `A2A endpoint: ${e instanceof Error ? e.message : e}` } })
     }
   }
-  if (config.remote.autostart && !opts.ephemeral) {
+  setShutdownHandler(runtime, () => void daemon.stop())
+  if (!opts.ephemeral) {
     try {
-      ensureRemote(runtime)
+      // a web view the last daemon was cut off with (paired devices reconnect by themselves), or autostart
+      startRemoteOnBoot(runtime)
     } catch (e) {
       runtime.emit({ type: "log", data: { level: "warn", message: `web view: ${e instanceof Error ? e.message : e}` } })
     }
@@ -414,9 +422,11 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
 export async function runDaemonProcess(projectRoot: string, opts: Omit<DaemonOptions, "projectRoot" | "exitOnStop"> = {}): Promise<void> {
   const d = await startDaemon({ ...opts, projectRoot, exitOnStop: true })
   const stop = () => void d.stop()
+  // ctrl+c is someone stopping Baton; SIGTERM / SIGHUP are what a reboot or logout sends
+  const cutOff = () => void d.stop(undefined, { keepWeb: true })
   process.on("SIGINT", stop)
-  process.on("SIGTERM", stop)
-  process.on("SIGHUP", stop)
+  process.on("SIGTERM", cutOff)
+  process.on("SIGHUP", cutOff)
 }
 
 /** How long after starting the daemon looks for a newer Baton. */

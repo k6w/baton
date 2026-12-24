@@ -1,5 +1,5 @@
 name: try-intel-mac
-# Temporary: can an Intel Mac build and sign both macOS apps? Publishes nothing. Never merge this branch.
+# Temporary: what does an Intel Mac say about its free disk space? Publishes nothing. Never merge this branch.
 on:
   push:
     branches: [try/intel-mac-build]
@@ -8,14 +8,18 @@ permissions:
 jobs:
   build:
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
-      - run: bun install --frozen-lockfile --os='*' --cpu='*'
-      - run: bun scripts/build.ts --target darwin-arm64,darwin-x64
-      - run: codesign --verify --strict dist/baton-darwin-arm64 dist/baton-darwin-x64
-      - run: file dist/baton-darwin-arm64 dist/baton-darwin-x64
-      - run: ./dist/baton-darwin-x64 --version
+      - run: |
+          cat > a.mjs <<'X'
+          import { statfs } from "node:fs/promises"
+          import { statfsSync } from "node:fs"
+          import { tmpdir } from "node:os"
+          const show = (n, s) => console.log("PROBE", n, Object.entries(s).map(([k, v]) => `${k}=${v}`).join(" "))
+          for (const d of [tmpdir(), "/"]) { show(d, await statfs(d)); show(d + " sync", statfsSync(d)); show(d + " big", await statfs(d, { bigint: true })) }
+          X
+          echo "PROBE bun"; bun a.mjs; echo "PROBE node"; node a.mjs
+          df -Pk "$TMPDIR" / | sed 's/^/PROBE /'

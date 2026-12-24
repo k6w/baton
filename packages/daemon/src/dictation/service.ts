@@ -62,7 +62,7 @@ export class Dictation {
   private installing: { abort: AbortController; done: number; total: number; finished: Promise<void> } | undefined
   private lastError: string | undefined
   /** Recordings being written down while they are spoken, by the id their client chose. */
-  private speaking = new Map<string, { speech: LiveSpeech; timer: ReturnType<typeof setTimeout> | undefined }>()
+  private speaking = new Map<string, { speech?: LiveSpeech; ended?: LiveText; timer: ReturnType<typeof setTimeout> | undefined }>()
   /** The model a download is (or was last) for; it becomes the picked one once it is there. */
   private wanted: ModelId | undefined
 
@@ -304,11 +304,14 @@ export class Dictation {
     let s = this.speaking.get(p.id)
     if (!s) {
       if (p.at !== 0) throw new AudioError("Baton no longer has the beginning of this recording")
-      if (this.speaking.size >= MAX_WAITING) throw new DictationUnavailable("dictation is busy: try again in a moment", "busy")
+      if ([...this.speaking.values()].filter((x) => x.speech).length >= MAX_WAITING)
+        throw new DictationUnavailable("dictation is busy: try again in a moment", "busy")
       s = { speech: new LiveSpeech(async (pcm) => tidy(await this.byEngine(pcm))), timer: undefined }
       this.speaking.set(p.id, s)
     }
     const { speech } = s
+    // the last answer got lost on its way: here it is again
+    if (!speech) return s.ended ?? { settled: "", tail: "" }
     const n = p.pcm.byteLength >> 1
     const v = new DataView(p.pcm.buffer, p.pcm.byteOffset, n * 2)
     if (
@@ -316,11 +319,19 @@ export class Dictation {
         p.at,
         Int16Array.from({ length: n }, (_, i) => v.getInt16(i * 2, true)),
       )
-    )
+    ) {
+      this.forget(p.id)
       throw new AudioError("a part of the recording is missing")
+    }
     clearTimeout(s.timer)
     try {
-      return await this.turn(async () => (this.speaking.has(p.id) ? speech.step(p.done) : speech.text))
+      const text = await this.turn(async () => (this.speaking.has(p.id) ? speech.step(p.done) : speech.text))
+      // only its text is kept, for a client that asks again; it takes no place from other recordings
+      if (p.done) Object.assign(s, { ended: text, speech: undefined })
+      return text
+    } catch (e) {
+      this.forget(p.id)
+      throw e
     } finally {
       // nobody comes back for it: the sound doesn't stay in memory
       clearTimeout(s.timer)

@@ -4,6 +4,8 @@ export interface SpokenText {
   /** What is in the box now, spaces around it included, and where it begins. */
   shown: string
   at: number
+  /** The whole box as the last call left it: what differs since is the person's doing. */
+  box: string
   /** Words of the recording that are the person's own text now: they changed them, so they are never touched again. */
   skip: number
   /** Words of the recording so far. */
@@ -17,15 +19,21 @@ export interface SpokenText {
  */
 export function placeSpeech(spoken: SpokenText | undefined, box: string, cursor: number, said: string): { spoken: SpokenText; box: string; cursor: number } {
   const all = said.split(/\s+/).filter(Boolean)
-  const was = spoken ?? { shown: "", at: cursor, skip: 0, words: 0 }
+  const was = spoken ?? { shown: "", at: cursor, box, skip: 0, words: 0 }
   let { at, shown, skip } = was
-  if (shown && box.slice(at, at + shown.length) !== shown) {
-    // something was typed before it, or the words themselves were changed
-    const near = [box.indexOf(shown, at), box.lastIndexOf(shown, at)].filter((i) => i >= 0)
-    if (near.length) at = near.reduce((a, b) => (Math.abs(b - at) < Math.abs(a - at) ? b : a))
-    else {
-      shown = ""
-      skip = was.words
+  if (shown && box !== was.box) {
+    const most = Math.min(box.length, was.box.length)
+    let head = 0
+    while (head < most && box[head] === was.box[head]) head++
+    let foot = 0
+    while (foot < most && box[box.length - 1 - foot] === was.box[was.box.length - 1 - foot]) foot++
+    if (head < at + shown.length) {
+      // from the spoken words on nothing changed: something was typed or deleted before them
+      if (foot >= was.box.length - at) at += box.length - was.box.length
+      else {
+        shown = ""
+        skip = was.words
+      }
     }
   }
   if (!shown) at = cursor
@@ -35,5 +43,6 @@ export function placeSpeech(spoken: SpokenText | undefined, box: string, cursor:
   const next = text ? `${/\S$/.test(before) ? " " : ""}${text}${/^[^\s.,;:!?)]/.test(after) ? " " : ""}` : ""
   const end = at + shown.length
   const moved = cursor < at || (cursor === at && shown) ? cursor : cursor >= end ? cursor + next.length - shown.length : at + next.length
-  return { spoken: { shown: next, at, skip, words: all.length }, box: before + next + after, cursor: moved }
+  const now = before + next + after
+  return { spoken: { shown: next, at, box: now, skip, words: all.length }, box: now, cursor: moved }
 }

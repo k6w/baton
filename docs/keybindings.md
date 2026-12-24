@@ -131,8 +131,8 @@ and `"never"` hides the bar.
 ## The option key on a Mac
 
 Mac terminals usually turn option and a letter into a character: option+v types `√`. Baton knows the characters of its
-own shortcuts and runs the shortcut instead. Three need a setting in your terminal, because the character is also an
-ordinary letter or nothing arrives at all: option+c and option+o while the message box has the keyboard, and option+n
+own shortcuts and runs the shortcut instead. Four need a setting in your terminal, because the character is also an
+ordinary letter or nothing arrives at all: option+c, option+o and option+p while the message box has the keyboard, and option+n
 anywhere. option+r and option+m work while the message box is empty.
 
 To make every option shortcut work, let the terminal send option as a key:

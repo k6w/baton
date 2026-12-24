@@ -535,6 +535,8 @@ export function webDictate(W) {
   // Another view: the microphone closes. A recording being written down goes on (the box is the same everywhere),
   // and one kept to send again stays.
   W.leaveDictation = () => {
+    // a message waiting for its last words was meant for the conversation you leave: it stays in the box
+    then = null
     if (phase === "rec" && live) finish()
     else if (phase === "rec" || phase === "opening" || (phase === "idle" && !again && !news)) stop()
   }

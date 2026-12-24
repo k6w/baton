@@ -132,10 +132,10 @@ export function keyText(text: string): string {
  * What option+letter types on a Mac (US and most European layouts) unless the terminal is told to send it as a key.
  * option+n is missing: it only starts an accent, so nothing arrives.
  */
-const OPTION_TYPES: Record<string, string> = { "√": "v", "◊": "v", "∫": "b", "†": "t", "¬": "l", π: "p", "®": "r", µ: "m", μ: "m", ç: "c", ø: "o" }
-/** Typed for real too: ® and µ only count as shortcuts in an empty message box, ç and ø (French, Danish…) never in one. */
-const ALSO_TEXT = "®µμ"
-const LETTERS = "çø"
+const OPTION_TYPES: Record<string, string> = { "√": "v", "◊": "v", "∫": "b", "†": "t", "¬": "l", π: "p", "®": "r", µ: "m", ç: "c", ø: "o" }
+/** Typed for real too: ® and µ only count as shortcuts in an empty message box, ç, ø and π (French, Danish, Greek…) never in one. */
+const ALSO_TEXT = "®µ"
+const LETTERS = "çøπ"
 
 /** `typing`: what is in the message box, or undefined when no text box has the keyboard. */
 export function fromOption(k: KeyLike, typing: string | undefined): KeyLike {

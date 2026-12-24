@@ -96,7 +96,7 @@ export class DictationStore {
   /** The key: start, or stop. */
   async toggle(): Promise<void> {
     this.seen()
-    if (this.phase.kind === "recording") return this.finish()
+    if (this.phase.kind === "recording") return void (await this.finish())
     if (this.phase.kind !== "idle" || !this.ui.client || this.ui.replay) return
     const take = ++this.take
     this.phase = { kind: "opening" }
@@ -248,12 +248,15 @@ export class DictationStore {
     }
   }
 
-  private ending: Promise<void> = Promise.resolve()
-  private finish(): Promise<void> {
+  /** Resolves when the recording is over: whether its words arrived. */
+  private ending: Promise<boolean> = Promise.resolve(true)
+  /** The message that goes out when it is. */
+  private send: (() => void) | undefined
+  private finish(): Promise<boolean> {
     this.ending = this.end()
     return this.ending
   }
-  private async end(): Promise<void> {
+  private async end(): Promise<boolean> {
     const take = this.take
     const p = this.phase
     this.silent = p.kind === "recording" && !p.heard
@@ -261,18 +264,23 @@ export class DictationStore {
     this.phase = { kind: "transcribing" }
     try {
       await mic?.stop()
-      if (take !== this.take) return
+      if (take !== this.take) return false
       this.mic = undefined
-      if (this.live) return void (await this.written)
+      if (this.live) return await this.written
       const pcm = this.takeAudio(Number.POSITIVE_INFINITY)
       // a slip of the key, not a sentence
-      if (pcm.length < SPEECH_RATE / 4) return this.ui.toast("too short: press the key, speak, then press it again")
+      if (pcm.length < SPEECH_RATE / 4) {
+        this.ui.toast("too short: press the key, speak, then press it again")
+        return true
+      }
       const r = await this.ui.client?.call("dictation.transcribe", { wav: Buffer.from(speechWav(pcm).buffer).toString("base64") })
-      if (take !== this.take) return
+      if (take !== this.take) return false
       if (r?.text) this.place(r.text)
       else this.ui.toast("no words recognised")
+      return true
     } catch (e) {
       if (take === this.take) this.fail(e)
+      return false
     } finally {
       if (take === this.take) this.phase = { kind: "idle" }
     }
@@ -283,10 +291,15 @@ export class DictationStore {
     if (this.phase.kind === "idle") return false
     if (this.phase.kind === "opening") return !this.cancel()
     const take = this.take
-    const ended = this.phase.kind === "recording" ? this.finish() : this.ending
-    void ended.then(() => {
+    // pressed twice: still one message
+    const again = !!this.send
+    this.send = send
+    if (again) return true
+    void (this.phase.kind === "recording" ? this.finish() : this.ending).then((arrived) => {
+      const out = this.send
+      this.send = undefined
       // cancelled, or the last words never came: the message stays to be looked at
-      if (take === this.take) send()
+      if (arrived && take === this.take) out?.()
     })
     return true
   }
@@ -302,6 +315,7 @@ export class DictationStore {
   /** Let go of the microphone; what is written stays. */
   private close(): void {
     this.take++
+    this.send = undefined
     this.spoken = undefined
     void this.mic?.stop().catch(() => {})
     this.mic = undefined

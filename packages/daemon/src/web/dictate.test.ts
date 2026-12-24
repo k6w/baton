@@ -597,3 +597,16 @@ test("live: another view or a hidden page closes the microphone and keeps the wo
   await until(() => p.$("text").value === "so far")
   expect(p.strip()).toBe("")
 })
+
+test("live: a message waiting for its last words isn't sent from another conversation", async () => {
+  const p = page({ live: [{ tail: "for" }, { settled: "for you" }] })
+  let sent = 0
+  await p.press()
+  p.hear(1)
+  await until(() => p.$("text").value === "for")
+  p.W.afterDictation(() => sent++)
+  p.W.leaveDictation()
+  await until(() => p.$("text").value === "for you")
+  await settle()
+  expect(sent).toBe(0)
+})

@@ -53,3 +53,16 @@ test("changed words are the person's own: only what is said after goes in, at th
   expect(b.say("ship it to morrow please and thanks")).toBe("|")
   expect(b.say("ship it to morrow please and thanks again")).toBe("again|")
 })
+
+test("the same word elsewhere in the box is never taken for the spoken one", () => {
+  const b = box("Fix the parser: |")
+  expect(b.say("the")).toBe("Fix the parser: the|")
+  b.edit("Fix the parser: |")
+  expect(b.say("the end")).toBe("Fix the parser: end|")
+  expect(b.say("")).toBe("Fix the parser: |")
+  // a space typed where there was one already: still one
+  const c = box("a|")
+  c.say("b")
+  c.edit("a | b")
+  expect(c.say("b c")).toBe("a |b c")
+})

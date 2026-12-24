@@ -134,6 +134,10 @@ test("live: who may, what it takes, and that words come back in parts", async ()
     expect((await live(owner, "id=abcdefgh&at=0", pcm(1))).body).toEqual({ ok: true, settled: "", tail: "1s" })
     expect((await live(far, "id=ijklmnop&at=0", pcm(3))).body).toEqual({ ok: true, settled: "", tail: "3s" })
     expect((await live(owner, "id=abcdefgh&at=16000&done=1", pcm(1))).body).toEqual({ ok: true, settled: "2s", tail: "" })
+    // the answer to the last part got lost: the same text again
+    expect((await live(owner, "id=abcdefgh&at=16000&done=1", pcm(1))).body).toEqual({ ok: true, settled: "2s", tail: "" })
+    // recordings that ended take no place: many short ones in a row all work
+    for (let i = 0; i < 7; i++) expect((await live(owner, `id=short-one-${i}&at=0&done=1`, pcm(1))).body).toEqual({ ok: true, settled: "1s", tail: "" })
     // cancelled: the beginning is gone
     expect((await live(far, "id=ijklmnop&at=0&cancel=1", pcm(0))).status).toBe(200)
     expect((await live(far, "id=ijklmnop&at=48000", pcm(1))).body.error).toContain("no longer has the beginning")

@@ -22,6 +22,8 @@ describe("the option key on a Mac", () => {
   test("letters of real languages stay text in the message box; ® and µ once there is some", () => {
     setMacKeys(true)
     expect([typed("ç", ""), typed("ø", ""), typed("ç", "fran")]).toEqual(["ç", "ø", "ç"])
+    // Greek: π, and its own μ (U+03BC), which option+m doesn't type
+    expect([typed("π", "Αυτό "), typed("\u03bc", ""), typed("\u03bc")]).toEqual(["π", "\u03bc", "\u03bc"])
     expect([typed("µ", ""), typed("µ", "5 "), typed("®", "Baton")]).toEqual(["alt+m", "µ", "®"])
     expect([typed("√", "sqrt "), typed("é", ""), typed("v", "")]).toEqual(["alt+v", "é", "v"])
     // a terminal that reports the modifier too leaves no doubt

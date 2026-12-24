@@ -281,6 +281,31 @@ test("esc drops the recording, and the text that is still being written; the dra
   m.dispose()
 })
 
+test("enter while recording sends nothing when the words never arrive", async () => {
+  daemon.runtime.config.dictation.command = "exit 3 #"
+  const m = await mount()
+  const sent: string[] = []
+  const submit = client.submit
+  client.submit = (async (text: string) => {
+    sent.push(text)
+    return {}
+  }) as never
+  try {
+    await m.t.mockInput.typeText("delete the files in")
+    m.key()
+    await until(() => m.kind() === "recording")
+    m.mic.speak(1)
+    m.t.mockInput.pressEnter()
+    m.t.mockInput.pressEnter()
+    await until(() => m.kind() === "idle")
+    await m.frame()
+    expect([sent, m.ui.input()]).toEqual([[], "delete the files in"])
+  } finally {
+    client.submit = submit
+    m.dispose()
+  }
+})
+
 test("a silent microphone is noticed, a missing one is said, and the longest recording stops by itself", async () => {
   says("all of it")
   const m = await mount()

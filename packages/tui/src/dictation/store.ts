@@ -296,10 +296,11 @@ export class DictationStore {
     this.send = send
     if (again) return true
     void (this.phase.kind === "recording" ? this.finish() : this.ending).then((arrived) => {
+      // it broke or was cancelled: the message stays to be looked at (and another may be waiting by now)
+      if (take !== this.take) return
       const out = this.send
       this.send = undefined
-      // cancelled, or the last words never came: the message stays to be looked at
-      if (arrived && take === this.take) out?.()
+      if (arrived) out?.()
     })
     return true
   }

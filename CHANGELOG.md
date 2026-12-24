@@ -5,7 +5,9 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
-## 0.7.0 — 2026-12-24
+## 0.7.1 — 2026-12-24
+
+0.7.0 was tagged but its apps were never published, so this is the first release with all of this.
 
 - Dictation in the terminal app and the web app: press `alt+v` or `f8` (or `/dictate`, or the web app's microphone button), speak, and the text appears in the message box for you to edit; it is never sent by itself. It runs on your computer, in 25 European languages or about 100 with Whisper, and works offline after a one-time download that Baton asks about first. Your own command or an OpenAI-compatible API can be used instead (`[dictation]`): see `docs/dictation.md`.
 - Voice dictation is optional when you install Baton: `install.sh` and `install.ps1` ask once (Enter installs it), and `--dictation` / `--no-dictation`, `-Dictation` / `-NoDictation` or `BATON_DICTATION=yes|no` answer without a question. After a no, the key, `/dictate` and the web app's microphone say it isn't installed and how to install it, and nothing offers the download by itself. `baton dictation install | remove | skip` does it from the command line. Alpine Linux, which has no speech engine, is no longer offered the download.

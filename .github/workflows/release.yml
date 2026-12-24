@@ -48,7 +48,8 @@ jobs:
   build-macos:
     if: github.event_name == 'push' || inputs.only == 'npm'
     needs: check
-    runs-on: macos-latest
+    # Intel: GitHub often has no free arm64 Mac, and a release then waits or dies. Both apps are built and signed here.
+    runs-on: macos-15-intel
     timeout-minutes: 30
     env:
       MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
@@ -87,7 +88,7 @@ jobs:
             xcrun notarytool submit baton-$t.zip --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
           done
       - run: codesign --verify --strict dist/baton-darwin-arm64 dist/baton-darwin-x64
-      - run: ./dist/baton-darwin-arm64 --version
+      - run: ./dist/baton-darwin-x64 --version
       - uses: actions/upload-artifact@v4
         with:
           name: bin-macos

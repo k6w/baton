@@ -681,10 +681,10 @@ export const BatonConfig = z.object({
         .string()
         .regex(/^(auto|[A-Za-z]{2,3}(-[A-Za-z]{2,4})?)$/, 'must be "auto" or a language code like "en"')
         .default("auto"),
-      /** Longest recording (seconds); it stops and is transcribed there. */
+      /** Longest recording for `command` or `endpoint` (seconds); it stops and is transcribed there. The local engine writes while you speak, without a limit. */
       max_seconds: z.number().int().min(5).max(600).default(120),
       /** How long the local model stays in memory after the last use (seconds). */
-      keep_warm_s: z.number().int().min(0).max(86_400).default(120),
+      keep_warm_s: z.number().int().min(0).max(86_400).default(600),
       /** Microphone for the terminal app, as `/dictate devices` lists it. Unset = the system's default. */
       device: z.string().optional(),
       /** Your own speech-to-text instead of the local engine: a command given a WAV file ({file}, {language}) that prints the text. */
@@ -695,7 +695,7 @@ export const BatonConfig = z.object({
       /** Key for the endpoint (env:VAR · cmd:… · keychain:…). */
       api_key: z.string().optional(),
     })
-    .prefault({ enabled: true, language: "auto", max_seconds: 120, keep_warm_s: 120, endpoint_model: "whisper-1" }),
+    .prefault({ enabled: true, language: "auto", max_seconds: 120, keep_warm_s: 600, endpoint_model: "whisper-1" }),
   daemon: z
     .object({
       /** Keep the daemon alive after the last client detaches. */

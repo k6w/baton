@@ -57,7 +57,7 @@ export async function cmdDictation(sub: string | undefined, flags: DictationFlag
       const { freed } = await d.remove().catch((e: NodeJS.ErrnoException) => {
         // Windows: a daemon that has the speech model loaded holds its files
         if (e.code === "EBUSY" || e.code === "EPERM" || e.code === "EACCES")
-          throw new Error("a running Baton is using the speech engine: try again two minutes after the last dictation, or use /dictate remove there")
+          throw new Error("a running Baton is using the speech engine: try again ten minutes after the last dictation, or use /dictate remove there")
         throw e
       })
       log(freed ? `${c.green("✓")} removed the speech engine and models (${mb(freed)}). To add them again:  ${INSTALL}` : "nothing was downloaded")

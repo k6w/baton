@@ -345,6 +345,7 @@ export function webComposer(W) {
   }
   $("composer").addEventListener("submit", (e) => {
     e.preventDefault()
+    if (W.afterDictation?.(() => $("composer").requestSubmit())) return
     const typed = text.value.trim()
     if (!typed && !S.pastes.length) return
     // a command that takes no prose runs as typed: the pastes stay for the message they're meant for

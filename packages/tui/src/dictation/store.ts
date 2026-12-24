@@ -1,9 +1,10 @@
 /**
  * Dictation in the message box: one store per UI. The composer shows `line()`, passes on the key
- * (`toggle`) and esc (`cancel`), and gives it an `insert`; the setup overlay (components/Dictation.tsx)
- * asks before anything is downloaded. The text only ever goes into the box: sending stays the user's.
+ * (`toggle`) and esc (`cancel`), and gives it its `box`; the setup overlay (components/Dictation.tsx)
+ * asks before anything is downloaded. Words go into the box while they are spoken (with your own command or an
+ * endpoint: when the recording ends), and only there: sending stays the user's.
  */
-import { type DictationStatus, rms, SPEECH_RATE, SPEECH_SILENCE, speechWav } from "@batonsh/protocol"
+import { type DictationStatus, placeSpeech, rms, SPEECH_RATE, SPEECH_SILENCE, type SpokenText, speechWav } from "@batonsh/protocol"
 import { createSignal } from "solid-js"
 import type { Seg } from "../lines.ts"
 import type { UiState } from "../state.ts"
@@ -12,37 +13,33 @@ import { type Recorder, systemRecorder } from "./recorder.ts"
 type Phase =
   | { kind: "idle" }
   | { kind: "opening" }
-  | { kind: "recording"; since: number; levels: number[]; heard: boolean }
-  | { kind: "transcribing"; since: number }
+  /** `loading`: the model isn't there yet, so no words come. */
+  | { kind: "recording"; since: number; heard: boolean; loading: boolean }
+  | { kind: "transcribing" }
 
-/** Bars of the level meter, newest right. */
-const METER = 12
-const BARS = " ▁▂▃▄▅▆▇█"
+/** The message box: its text and cursor (an index into the text). */
+export interface MessageBox {
+  read(): { text: string; cursor: number }
+  write(text: string, cursor: number): void
+}
+
 /** Say "nothing heard" after this long without a sound. */
 const QUIET_MS = 2500
+/** Without a new word for this long, the microphone closes: nobody is dictating any more. */
+const FORGOTTEN_MS = 45_000
+/** No answer to the first words for this long: the model is still loading. */
+const LOADING_MS = 1500
 const POLL_MS = 1000
+/** Sound sent at once: at least (while speaking), at most. */
+const LEAST = SPEECH_RATE / 5
+const MOST = SPEECH_RATE * 30
 
 export const megabytes = (bytes: number): string => `${Math.max(1, Math.round(bytes / 1e6))} MB`
 
-/** Loudness (RMS) as a bar: speech is around 0.02–0.2, so a logarithmic scale from -60 dB. */
-export function bar(level: number): string {
-  const db = 20 * Math.log10(Math.max(level, 1e-6))
-  return BARS[Math.max(0, Math.min(8, Math.round(((db + 60) / 50) * 8)))] as string
-}
-
-export const clock = (ms: number): string => `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`
-
-/** `text` as it goes in between `before` and `after` the cursor: spaced from the words around it. */
-export function spaced(text: string, before: string, after: string): string {
-  const lead = before && !/\s$/.test(before) ? " " : ""
-  const trail = after && !/^[\s.,;:!?)]/.test(after) ? " " : ""
-  return `${lead}${text}${trail}`
-}
-
 export class DictationStore {
   recorder: Recorder = systemRecorder()
-  /** Puts text at the message box's cursor (set by the composer). */
-  insert: ((text: string) => void) | undefined
+  /** Set by the composer. */
+  box: MessageBox | undefined
   private readonly phaseSig = createSignal<Phase>({ kind: "idle" })
   private readonly nowSig = createSignal(Date.now())
   private readonly installSig = createSignal<DictationStatus["progress"]>()
@@ -50,11 +47,19 @@ export class DictationStore {
   private readonly newsSig = createSignal<string>()
   private ticker: ReturnType<typeof setInterval> | undefined
   private poll: ReturnType<typeof setTimeout> | undefined
+  /** What was recorded and not sent yet; `sent` samples were. */
   private audio: Int16Array[] = []
+  private sent = 0
   private samples = 0
   private mic: { stop(): Promise<void> } | undefined
   /** Each recording has its own number: what belongs to a cancelled one is dropped. */
   private take = 0
+  private live = false
+  private spoken: SpokenText | undefined
+  /** The recording that just ended had no sound at all. */
+  private silent = false
+  /** Resolves when a live recording's last words are in the box (false: they never came). */
+  private written: Promise<boolean> = Promise.resolve(true)
 
   constructor(private readonly ui: UiState) {}
 
@@ -63,8 +68,8 @@ export class DictationStore {
   }
   private set phase(p: Phase) {
     this.phaseSig[1](p)
-    const live = p.kind === "recording" || p.kind === "transcribing"
-    if (live && !this.ticker) this.ticker = setInterval(() => this.nowSig[1](Date.now()), 100)
+    const live = p.kind === "recording" && !p.heard
+    if (live && !this.ticker) this.ticker = setInterval(() => this.nowSig[1](Date.now()), 500)
     else if (!live) {
       clearInterval(this.ticker)
       this.ticker = undefined
@@ -88,7 +93,7 @@ export class DictationStore {
     void this.ui.client?.call("dictation.seen", {}).catch(() => {})
   }
 
-  /** The key: start, or stop and insert. */
+  /** The key: start, or stop. */
   async toggle(): Promise<void> {
     this.seen()
     if (this.phase.kind === "recording") return this.finish()
@@ -110,11 +115,14 @@ export class DictationStore {
       }
       this.audio = []
       this.samples = 0
+      this.sent = 0
+      this.spoken = undefined
+      this.live = !!s.live
       // loads the model while you speak
       void this.ui.client.call("dictation.warm", {}).catch(() => {})
       const mic = await this.recorder.start({
         ...(s.device ? { device: s.device } : {}),
-        onAudio: (pcm) => this.heard(take, pcm, s.maxSeconds),
+        onAudio: (pcm) => this.heard(take, pcm, s.live ? Number.POSITIVE_INFINITY : s.maxSeconds),
         onError: (e) => {
           if (take !== this.take || this.phase.kind !== "recording") return
           this.mic = undefined
@@ -125,7 +133,8 @@ export class DictationStore {
       })
       if (take !== this.take) return void mic.stop()
       this.mic = mic
-      this.phase = { kind: "recording", since: Date.now(), levels: [], heard: false }
+      this.phase = { kind: "recording", since: Date.now(), heard: false, loading: false }
+      if (this.live) this.written = this.listen(take)
     } catch (e) {
       if (take !== this.take) return
       this.phase = { kind: "idle" }
@@ -141,34 +150,126 @@ export class DictationStore {
     this.samples += part.length
     const p = this.phase
     if (p.kind !== "recording") return
-    const level = rms(pcm)
-    this.phase = { ...p, levels: [...p.levels, level].slice(-METER), heard: p.heard || level >= SPEECH_SILENCE }
+    if (!p.heard && rms(pcm) >= SPEECH_SILENCE) this.phase = { ...p, heard: true }
     if (this.samples >= maxSeconds * SPEECH_RATE) {
       this.ui.toast(`that's the longest recording (${maxSeconds} s, dictation.max_seconds)`)
       void this.finish()
     }
   }
 
-  private async finish(): Promise<void> {
+  /** What was recorded since the last call, at most `most` samples. */
+  private takeAudio(most: number): Int16Array {
+    const n = Math.min(
+      most,
+      this.audio.reduce((sum, a) => sum + a.length, 0),
+    )
+    const pcm = new Int16Array(n)
+    for (let at = 0; at < n; ) {
+      const a = this.audio.shift() as Int16Array
+      const part = a.subarray(0, n - at)
+      pcm.set(part, at)
+      at += part.length
+      if (part.length < a.length) this.audio.unshift(a.subarray(part.length))
+    }
+    return pcm
+  }
+
+  private place(said: string): void {
+    if (!this.box) return
+    const { text, cursor } = this.box.read()
+    const r = placeSpeech(this.spoken, text, cursor, said)
+    this.spoken = r.spoken
+    if (r.box !== text) this.box.write(r.box, r.cursor)
+  }
+
+  /** While speaking: send what is new, show what comes back, and again. The next part waits for the answer, so a slow computer never falls behind. */
+  private async listen(take: number): Promise<boolean> {
+    const id = crypto.randomUUID()
+    const { client } = this.ui
+    let text = ""
+    let news = 0
+    let slow: ReturnType<typeof setTimeout> | undefined
+    try {
+      for (;;) {
+        const over = this.phase.kind === "transcribing" && !this.mic
+        const waiting = this.samples - this.sent
+        if (!over && waiting < LEAST) {
+          await Bun.sleep(50)
+          if (take !== this.take || this.phase.kind === "idle") break
+          continue
+        }
+        const pcm = this.takeAudio(MOST)
+        const done = over && pcm.length === waiting
+        // silence is answered at once, also while the model loads: only an answer that takes long says so
+        if (!text)
+          slow = setTimeout(() => {
+            const p = this.phase
+            if (take === this.take && p.kind === "recording") this.phase = { ...p, loading: true }
+          }, LOADING_MS)
+        const r = await client?.call("dictation.live", {
+          id,
+          at: this.sent,
+          pcm: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString("base64"),
+          ...(done ? { done } : {}),
+        })
+        if (take !== this.take || !r) break
+        this.sent += pcm.length
+        clearTimeout(slow)
+        const p = this.phase
+        if (p.kind === "recording" && p.loading) this.phase = { ...p, loading: false }
+        const said = [r.settled, r.tail].filter(Boolean).join(" ")
+        if (said !== text || !news) news = Date.now()
+        text = said
+        this.place(said)
+        if (done) {
+          if (!said)
+            this.ui.toast(
+              this.silent ? "only silence was recorded: check that the microphone is on and that this app may use it" : "no words recognised",
+              this.silent ? "warn" : undefined,
+            )
+          return true
+        }
+        if (p.kind === "recording" && Date.now() - news > FORGOTTEN_MS) {
+          this.ui.toast("stopped listening: nothing was said for a while")
+          void this.finish()
+        }
+      }
+      void client?.call("dictation.live", { id, at: 0, cancel: true }).catch(() => {})
+      return false
+    } catch (e) {
+      if (take === this.take) {
+        // what was written so far stays
+        this.fail(e)
+        this.close()
+      }
+      return false
+    } finally {
+      clearTimeout(slow)
+    }
+  }
+
+  private ending: Promise<void> = Promise.resolve()
+  private finish(): Promise<void> {
+    this.ending = this.end()
+    return this.ending
+  }
+  private async end(): Promise<void> {
     const take = this.take
+    const p = this.phase
+    this.silent = p.kind === "recording" && !p.heard
     const mic = this.mic
-    this.mic = undefined
-    this.phase = { kind: "transcribing", since: Date.now() }
+    this.phase = { kind: "transcribing" }
     try {
       await mic?.stop()
       if (take !== this.take) return
-      const pcm = new Int16Array(this.samples)
-      let at = 0
-      for (const a of this.audio) {
-        pcm.set(a, at)
-        at += a.length
-      }
-      this.audio = []
+      this.mic = undefined
+      if (this.live) return void (await this.written)
+      const pcm = this.takeAudio(Number.POSITIVE_INFINITY)
       // a slip of the key, not a sentence
       if (pcm.length < SPEECH_RATE / 4) return this.ui.toast("too short: press the key, speak, then press it again")
       const r = await this.ui.client?.call("dictation.transcribe", { wav: Buffer.from(speechWav(pcm).buffer).toString("base64") })
       if (take !== this.take) return
-      if (r?.text) this.insert?.(r.text)
+      if (r?.text) this.place(r.text)
       else this.ui.toast("no words recognised")
     } catch (e) {
       if (take === this.take) this.fail(e)
@@ -177,15 +278,35 @@ export class DictationStore {
     }
   }
 
-  /** Esc: drop the recording, or the text that is still being made. False when there is nothing to drop. */
+  /** Enter while the microphone is on: the last words first, then `send`. False when nothing is going on. */
+  before(send: () => void): boolean {
+    if (this.phase.kind === "idle") return false
+    if (this.phase.kind === "opening") return !this.cancel()
+    const take = this.take
+    const ended = this.phase.kind === "recording" ? this.finish() : this.ending
+    void ended.then(() => {
+      // cancelled, or the last words never came: the message stays to be looked at
+      if (take === this.take) send()
+    })
+    return true
+  }
+
+  /** Esc: drop the recording and the words it put in the box. False when there is nothing to drop. */
   cancel(): boolean {
     if (this.phase.kind === "idle") return false
+    if (this.spoken) this.place("")
+    this.close()
+    return true
+  }
+
+  /** Let go of the microphone; what is written stays. */
+  private close(): void {
     this.take++
+    this.spoken = undefined
     void this.mic?.stop().catch(() => {})
     this.mic = undefined
     this.audio = []
     this.phase = { kind: "idle" }
-    return true
   }
 
   /** The user said yes in the overlay. */
@@ -229,19 +350,22 @@ export class DictationStore {
         { text: "opening the microphone…", fg: t.textMuted },
       ]
     if (p.kind === "recording") {
-      const ms = Math.max(0, this.nowSig[0]() - p.since)
-      const quiet = !p.heard && ms > QUIET_MS
+      const quiet = !p.heard && this.nowSig[0]() - p.since > QUIET_MS
       return [
         { text: "● ", fg: t.error, bold: true },
-        { text: `${clock(ms)} `, fg: t.text, bold: true },
-        ...(quiet ? [{ text: "nothing heard: is the microphone on?", fg: t.warning }] : [{ text: p.levels.map(bar).join("").padStart(METER), fg: t.success }]),
-        { text: `  ${again} insert · esc cancel`, fg: t.textMuted },
+        { text: "listening", fg: t.text, bold: true },
+        ...(quiet
+          ? [{ text: "  nothing heard: is the microphone on?", fg: t.warning }]
+          : p.loading
+            ? [{ text: "  loading the speech model, keep talking", fg: t.textMuted }]
+            : []),
+        { text: `  ${again} ${this.live ? "stop" : "write it down"} · esc cancel`, fg: t.textMuted },
       ]
     }
     if (p.kind === "transcribing")
       return [
         { text: "◌ ", fg: t.accent, bold: true },
-        { text: `writing it down… ${Math.floor(Math.max(0, this.nowSig[0]() - p.since) / 1000)}s`, fg: t.text },
+        { text: this.live ? "the last words…" : "writing it down…", fg: t.text },
         { text: "  esc cancel", fg: t.textMuted },
       ]
     const i = this.installSig[0]()
@@ -293,7 +417,7 @@ export class DictationStore {
   }
 
   dispose(): void {
-    this.cancel()
+    this.close()
     clearTimeout(this.poll)
   }
 }

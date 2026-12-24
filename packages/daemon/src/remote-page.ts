@@ -5,7 +5,7 @@
  * imports, embedded with toString() like the Markdown renderer).
  */
 
-import { formatReviewBlock, reviewAddressed, reviewDiffLines, reviewHash, reviewLocation, reviewSelect } from "@batonsh/protocol"
+import { formatReviewBlock, placeSpeech, reviewAddressed, reviewDiffLines, reviewHash, reviewLocation, reviewSelect } from "@batonsh/protocol"
 import { mdToHtml } from "./md-html.ts"
 import { clientSource } from "./web/client.ts"
 import { fuzzyMatch, highlight, isLongPaste, pasteLabel, spending, tabFor, withPastes } from "./web/compose.ts"
@@ -26,6 +26,7 @@ const HELPERS: Record<string, unknown> = {
   isLongPaste,
   pasteLabel,
   withPastes,
+  placeSpeech,
   spending,
   tabFor,
   reviewDiffLines,

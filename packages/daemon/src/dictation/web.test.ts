@@ -110,6 +110,39 @@ test("a recording comes back as text to whoever sent it, and is in no event", as
   expect(d.runtime.agents.size).toBe(0)
 })
 
+test("live: who may, what it takes, and that words come back in parts", async () => {
+  const pcm = (seconds: number) => new Uint8Array(tone(seconds).buffer as ArrayBuffer)
+  const live = (token: string, q: string, body: Uint8Array<ArrayBuffer>, type = "application/octet-stream") => send(token, `/api/dictate/live?${q}`, body, type)
+  expect((await live(viewer, "id=abcdefgh&at=0", pcm(1))).status).toBe(403)
+  // not installed here
+  expect(await live(owner, "id=abcdefgh&at=0", pcm(1))).toMatchObject({ status: 409, body: { reason: "setup" } })
+  const fake = new Dictation({
+    config: () => d.runtime.config.dictation,
+    start: () => ({ ready: Promise.resolve(), gone: Promise.resolve(), dead: false, stop() {}, transcribe: async (p) => `${p.length / SPEECH_RATE}s` }),
+  })
+  Object.assign(fake, { installed: () => ({ libs: ["a", "b"], files: [] }) })
+  setDictation(d.runtime, fake)
+  try {
+    expect(fake.status()).toMatchObject({ state: "ready", live: true })
+    expect((await live(owner, "id=abcdefgh&at=0", pcm(1), "audio/wav")).status).toBe(415)
+    expect((await live(owner, "id=x&at=0", pcm(1))).status).toBe(400)
+    expect((await live(owner, "id=abcdefgh", pcm(1))).status).toBe(400)
+    expect((await live(owner, "id=abcdefgh&at=16000", pcm(1))).status).toBe(400)
+    expect((await live(owner, "id=abcdefgh&at=0", pcm(61))).status).toBe(413)
+    expect((await live(owner, "id=abcdefgh&at=0", pcm(1))).body).toEqual({ ok: true, settled: "", tail: "1s" })
+    // an answer that got lost: the same part again
+    expect((await live(owner, "id=abcdefgh&at=0", pcm(1))).body).toEqual({ ok: true, settled: "", tail: "1s" })
+    expect((await live(far, "id=ijklmnop&at=0", pcm(3))).body).toEqual({ ok: true, settled: "", tail: "3s" })
+    expect((await live(owner, "id=abcdefgh&at=16000&done=1", pcm(1))).body).toEqual({ ok: true, settled: "2s", tail: "" })
+    // cancelled: the beginning is gone
+    expect((await live(far, "id=ijklmnop&at=0&cancel=1", pcm(0))).status).toBe(200)
+    expect((await live(far, "id=ijklmnop&at=48000", pcm(1))).body.error).toContain("no longer has the beginning")
+  } finally {
+    fake.stop()
+    setDictation(d.runtime, dictation)
+  }
+})
+
 test("limits: type, size (declared or streamed) and length", async () => {
   expect((await say(owner, speechWav(tone(1)), "application/json")).status).toBe(415)
   expect((await say(owner, speechWav(tone(6)))).status).toBe(413)

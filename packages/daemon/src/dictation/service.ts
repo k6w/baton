@@ -17,6 +17,7 @@ import { AudioError, loudness, maxWavBytes, readWav, splitSpeech } from "./audio
 import { ENGINE_INFO, ENGINES, type EngineBuild, MODELS, type ModelId, type SpeechModel } from "./catalog.ts"
 import { type SpeechEngine, startEngine } from "./engine.ts"
 import { type Fetch, install, installedEngine, installedModel, missingBytes, sweep, uninstall } from "./install.ts"
+import { LiveSpeech, type LiveText } from "./live.ts"
 
 export type DictationConfig = BatonConfig["dictation"]
 
@@ -44,6 +45,10 @@ export interface DictationDeps {
 
 /** Clips waiting or being transcribed at once, over all clients. */
 const MAX_WAITING = 4
+/** One live request's sound (a minute): more than a slow start or a short loss of connection leaves waiting. */
+export const MAX_LIVE_BYTES = 60 * SPEECH_RATE * 2
+/** A live recording nobody went on with for this long is dropped. */
+const FORGET_MS = 60_000
 const SILENT = "only silence was recorded: check that the microphone is on and that this app may use it"
 
 export class Dictation {
@@ -56,6 +61,8 @@ export class Dictation {
   private waiting = 0
   private installing: { abort: AbortController; done: number; total: number; finished: Promise<void> } | undefined
   private lastError: string | undefined
+  /** Recordings being written down while they are spoken, by the id their client chose. */
+  private speaking = new Map<string, { speech: LiveSpeech; timer: ReturnType<typeof setTimeout> | undefined }>()
   /** The model a download is (or was last) for; it becomes the picked one once it is there. */
   private wanted: ModelId | undefined
 
@@ -108,7 +115,7 @@ export class Dictation {
   status(): DictationStatus {
     const c = this.deps.config()
     const engine = this.mode
-    const base = { engine, maxSeconds: c.max_seconds, ...(c.device ? { device: c.device } : {}) }
+    const base = { engine, maxSeconds: c.max_seconds, ...(engine === "local" ? { live: true as const } : {}), ...(c.device ? { device: c.device } : {}) }
     if (!c.enabled) return { ...base, state: "off", where: "" }
     if (engine === "command") return { ...base, state: "ready", where: "your own command" }
     if (engine === "endpoint") return { ...base, state: "ready", where: new URL(c.endpoint as string).host }
@@ -260,18 +267,70 @@ export class Dictation {
     if (loudness(pcm) < SPEECH_SILENCE) throw new AudioError(SILENT)
     if (this.mode === "local" && !this.installed()) throw new DictationUnavailable("dictation isn't set up yet: it needs a one-time download", "setup")
     if (this.waiting >= MAX_WAITING) throw new DictationUnavailable("dictation is busy: try again in a moment", "busy")
+    return tidy(
+      await this.turn(() => {
+        if (this.mode === "command") return this.byCommand(wav, c)
+        if (this.mode === "endpoint") return this.byEndpoint(wav, c)
+        return this.byEngine(pcm)
+      }),
+    )
+  }
+
+  /** One thing at a time, in order. */
+  private async turn<T>(work: () => Promise<T>): Promise<T> {
     this.waiting++
-    const run = this.queue.then(() => {
-      if (this.mode === "command") return this.byCommand(wav, c)
-      if (this.mode === "endpoint") return this.byEndpoint(wav, c)
-      return this.byEngine(pcm)
-    })
+    const run = this.queue.then(work)
     this.queue = run.catch(() => {})
     try {
-      return tidy(await run)
+      return await run
     } finally {
       this.waiting--
     }
+  }
+
+  /**
+   * Words while they are spoken: `pcm` is what was recorded since the last call with this `id` (`at`: where it
+   * begins, in samples), the answer is the text so far. `done` ends it, `cancel` drops it. Local engine only.
+   */
+  async live(p: { id: string; at: number; pcm: Uint8Array; done?: boolean; cancel?: boolean }): Promise<LiveText> {
+    if (p.cancel) {
+      this.forget(p.id)
+      return { settled: "", tail: "" }
+    }
+    if (!this.deps.config().enabled) throw new DictationUnavailable("dictation is switched off (dictation.enabled)", "off")
+    if (this.mode !== "local") throw new DictationUnavailable("live dictation needs the local speech engine", "off")
+    if (!this.installed()) throw new DictationUnavailable("dictation isn't set up yet: it needs a one-time download", "setup")
+    if (p.pcm.byteLength > MAX_LIVE_BYTES) throw new AudioError("too much sound in one request")
+    let s = this.speaking.get(p.id)
+    if (!s) {
+      if (p.at !== 0) throw new AudioError("Baton no longer has the beginning of this recording")
+      if (this.speaking.size >= MAX_WAITING) throw new DictationUnavailable("dictation is busy: try again in a moment", "busy")
+      s = { speech: new LiveSpeech(async (pcm) => tidy(await this.byEngine(pcm))), timer: undefined }
+      this.speaking.set(p.id, s)
+    }
+    const { speech } = s
+    const n = p.pcm.byteLength >> 1
+    const v = new DataView(p.pcm.buffer, p.pcm.byteOffset, n * 2)
+    if (
+      !speech.add(
+        p.at,
+        Int16Array.from({ length: n }, (_, i) => v.getInt16(i * 2, true)),
+      )
+    )
+      throw new AudioError("a part of the recording is missing")
+    clearTimeout(s.timer)
+    try {
+      return await this.turn(async () => (this.speaking.has(p.id) ? speech.step(p.done) : speech.text))
+    } finally {
+      // nobody comes back for it: the sound doesn't stay in memory
+      clearTimeout(s.timer)
+      s.timer = setTimeout(() => this.forget(p.id), FORGET_MS)
+      s.timer.unref?.()
+    }
+  }
+  private forget(id: string): void {
+    clearTimeout(this.speaking.get(id)?.timer)
+    this.speaking.delete(id)
   }
 
   private local(): SpeechEngine {
@@ -383,6 +442,7 @@ export class Dictation {
 
   stop(): void {
     this.cancelSetup()
+    for (const id of [...this.speaking.keys()]) this.forget(id)
     this.stopEngine()
   }
 }

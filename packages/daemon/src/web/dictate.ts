@@ -1,8 +1,10 @@
 // @ts-nocheck — browser code: embedded in the page with toString(), see ./client.ts
 /**
- * The microphone beside the message box: record in the page, send one 16 kHz mono WAV to /api/dictate and put
- * the text at the cursor. It never sends a message, and the recording is only ever in memory. The first time it
- * shows what Baton would download and asks. The microphone is let go of the moment recording ends.
+ * The microphone beside the message box: record in the page, send the sound to Baton as it comes
+ * (/api/dictate/live) and write the words at the cursor while they are spoken. With a speech command or endpoint of
+ * your own the whole recording goes to /api/dictate when it ends. It never sends a message by itself, and the
+ * recording is only ever in memory. The first time it shows what Baton would download and asks. The microphone is
+ * let go of the moment recording ends.
  */
 export function webDictate(W) {
   const { S, $, doc, esc, icon, api, token, viewOnly } = W
@@ -38,8 +40,15 @@ export function webDictate(W) {
   let mic = null
   let upload = null
   let max = 120
-
-  const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`
+  /** Words come while you speak; how they sit in the box; a message waiting for the last of them. */
+  let live = false
+  let spoken = null
+  let then = null
+  /** The model is still loading, so no words come yet. */
+  let loading = false
+  /** Without a new word for this long nobody is dictating any more. */
+  const FORGOTTEN_MS = 45_000
+  const text = $("text")
   const size = (bytes) => `${Math.max(1, Math.round(bytes / 1e6))} MB`
   const layerOpen = () => !!$("layer").querySelector(".scrim:not(.out)")
 
@@ -48,27 +57,27 @@ export function webDictate(W) {
     const busy = phase === "rec" || phase === "opening"
     const b = $("mic")
     b.classList.toggle("on-air", busy)
+    b.classList.toggle("busy", phase === "writing" && live)
     b.disabled = phase === "writing"
     b.setAttribute("aria-pressed", String(busy))
-    const label = busy ? "Stop recording" : "Dictate"
+    const label = busy ? "Stop dictating" : "Dictate"
     b.setAttribute("aria-label", label)
     b.title = `${label} (${/Mac|iPhone|iPad/.test(navigator.platform || "") ? "⌥" : "Alt "}V)`
     W.setHTML(b, icon(busy ? "stop" : "mic"))
     const x = (what, name) => `<button class="ib" type="button" data-dict="${what}" aria-label="${name}" title="${name}">${icon("x")}</button>`
     const box = $("dict")
-    box.hidden = phase === "idle" && !said
-    // not through setHTML: the meter and the clock change in place
-    box.innerHTML =
-      phase === "opening"
-        ? `<span class="spin" aria-hidden="true"></span><p>Opening the microphone…</p>${x("cancel", "Cancel")}`
-        : phase === "rec"
-          ? `<span class="dict-dot" aria-hidden="true"></span><b>Recording</b><span class="dict-meter" aria-hidden="true"><i id="dict-l"></i></span><span class="num" id="dict-t">0:00 / ${clock(max)}</span>${x("cancel", "Cancel recording (Esc)")}`
-          : phase === "writing"
-            ? `<span class="spin" aria-hidden="true"></span><p>Writing it down…</p>${x("cancel", "Cancel (Esc)")}`
-            : said
-              ? `${icon(news ? "mic" : "alert")}<p>${esc(said)}</p>${again ? `<button class="btn sm" type="button" data-dict="retry">Try again</button>` : ""}${offer ? `<button class="btn sm" type="button" data-dict="install">Install</button>` : ""}${x("dismiss", "Dismiss")}`
-              : ""
-    $("announce").textContent = phase === "rec" ? "Recording" : phase === "writing" ? "Writing it down" : said
+    // while you speak there are only your words, and the button that stops
+    const html =
+      phase === "rec" && loading
+        ? `<span class="spin" aria-hidden="true"></span><p>Loading the speech model. Keep talking, your words are coming.</p>`
+        : phase === "writing" && !live
+          ? `<span class="spin" aria-hidden="true"></span><p>Writing it down…</p>`
+          : phase === "idle" && said
+            ? `${icon(news ? "mic" : "alert")}<p>${esc(said)}</p>${again ? `<button class="btn sm" type="button" data-dict="retry">Try again</button>` : ""}${offer ? `<button class="btn sm" type="button" data-dict="install">Install</button>` : ""}${x("dismiss", "Dismiss")}`
+            : ""
+    W.setHTML(box, html)
+    box.hidden = !html
+    $("announce").textContent = phase === "rec" ? "Listening" : phase === "writing" ? "Writing it down" : said
   }
 
   // ── the microphone ──
@@ -78,6 +87,7 @@ export function webDictate(W) {
     mic = null
     if (!m) return
     clearInterval(m.timer)
+    clearTimeout(m.slow)
     for (const t of m.stream?.getTracks() || []) {
       t.onended = null
       t.stop()
@@ -94,6 +104,9 @@ export function webDictate(W) {
     upload?.abort()
     upload = null
     release()
+    loading = false
+    then = null
+    spoken = null
     phase = "idle"
     said = message
     again = retry
@@ -101,6 +114,24 @@ export function webDictate(W) {
     paint()
     // the strip is in the message box, which other pages don't have
     if (message && $("composer").hidden) W.toast(message, "err")
+  }
+  /** Escape: the words of this recording go too. */
+  function cancel() {
+    if (spoken) place("")
+    stop()
+  }
+  /** Everything heard so far, over what the last answer put in the box. */
+  function place(words) {
+    // it takes the place of what was selected, like typing
+    if (!spoken && words && text.selectionEnd > text.selectionStart) text.setRangeText("", text.selectionStart, text.selectionEnd, "end")
+    const r = W.lib.placeSpeech(spoken, text.value, text.selectionStart, words)
+    if (words || spoken) spoken = r.spoken
+    if (r.box === text.value) return
+    text.value = r.box
+    text.setSelectionRange(r.cursor, r.cursor)
+    S.hist = -1
+    W.grow()
+    W.target()
   }
 
   function seen() {
@@ -129,8 +160,10 @@ export function webDictate(W) {
     if (!Context) return stop("This browser can’t record audio.")
     const my = ++gen
     // made while the click still counts: some browsers won't start audio later
-    mic = { ctx: new Context(), chunks: [], samples: 0 }
+    mic = { ctx: new Context(), chunks: [], samples: 0, start: 0 }
     phase = "opening"
+    // on a touch screen, focusing would bring up the keyboard
+    if (!window.matchMedia("(pointer: coarse)").matches) text.focus()
     seen()
     offer = null
     said = ""
@@ -141,6 +174,7 @@ export function webDictate(W) {
         if (my !== gen) return
         if (s.state !== "ready") return notReady(s)
         max = s.maxSeconds
+        live = !!s.live
         // load the model while you speak
         api("/api/dictate/warm", {}).catch(() => {})
         record(my)
@@ -163,10 +197,7 @@ export function webDictate(W) {
         if (mic !== m) return
         m.chunks.push(samples)
         m.samples += samples.length
-        let sum = 0
-        for (const v of samples) sum += v * v
-        $("dict-l").style.transform = `scaleX(${Math.min(1, Math.sqrt(Math.sqrt(sum / samples.length)) * 1.8).toFixed(2)})`
-        if (m.samples >= max * m.ctx.sampleRate) finish()
+        if (!live && m.samples >= max * m.ctx.sampleRate) finish()
       }
       await m.ctx.resume()
       let node = null
@@ -195,34 +226,47 @@ export function webDictate(W) {
       node.connect(m.ctx.destination)
       // unplugged, or taken away by the system: what was said so far still counts
       for (const t of stream.getTracks()) t.onended = () => finish()
-      const t0 = Date.now()
-      m.timer = setInterval(() => {
-        const s = (Date.now() - t0) / 1000
-        if ($("composer").hidden) return stop()
-        if (s >= max) return finish()
-        $("dict-t").textContent = `${clock(s)} / ${clock(max)}`
-      }, 200)
+      m.timer = setInterval(() => $("composer").hidden && (live ? finish() : stop()), 200)
       phase = "rec"
       paint()
+      if (live) listen(my, m)
     } catch (e) {
       for (const t of stream?.getTracks() || []) t.stop()
       if (my === gen) stop(refusal(e))
     }
   }
 
-  /** The samples at 16 kHz as a mono 16-bit WAV; each output sample is the average of those it replaces. */
-  function wav(chunks, rate) {
+  /**
+   * The recording's samples number `from` and on (at most `most`) at 16 kHz, 16 bits, `head` bytes left free before them;
+   * each is the average of those it replaces. Chunks before `from` are dropped: `m.start` samples are gone already.
+   */
+  function pcm16(m, from, most, head) {
+    const step = m.ctx.sampleRate / RATE
+    while (m.chunks.length && m.start + m.chunks[0].length <= Math.floor(from * step)) m.start += m.chunks.shift().length
     let length = 0
-    for (const c of chunks) length += c.length
+    for (const c of m.chunks) length += c.length
     const all = new Float32Array(length)
     let at = 0
-    for (const c of chunks) {
+    for (const c of m.chunks) {
       all.set(c, at)
       at += c.length
     }
-    const step = rate / RATE
-    const n = Math.min(Math.floor(length / step), max * RATE)
-    const view = new DataView(new ArrayBuffer(44 + n * 2))
+    const n = Math.max(0, Math.min(Math.floor((m.start + length) / step) - from, most))
+    const view = new DataView(new ArrayBuffer(head + n * 2))
+    for (let i = 0; i < n; i++) {
+      const a = Math.floor((from + i) * step) - m.start
+      const b = Math.max(a + 1, Math.floor((from + i + 1) * step) - m.start)
+      let sum = 0
+      for (let j = a; j < b; j++) sum += all[j]
+      view.setInt16(head + i * 2, Math.round(Math.max(-1, Math.min(1, sum / (b - a))) * 32767), true)
+    }
+    return view
+  }
+
+  /** The whole recording as a WAV file. */
+  function wav(m) {
+    const view = pcm16(m, 0, max * RATE, 44)
+    const n = (view.byteLength - 44) / 2
     const ascii = (offset, s) => {
       for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i))
     }
@@ -238,22 +282,93 @@ export function webDictate(W) {
     view.setUint16(34, 16, true)
     ascii(36, "data")
     view.setUint32(40, n * 2, true)
-    for (let i = 0; i < n; i++) {
-      const from = Math.floor(i * step)
-      const to = Math.max(from + 1, Math.floor((i + 1) * step))
-      let sum = 0
-      for (let j = from; j < to; j++) sum += all[j]
-      view.setInt16(44 + i * 2, Math.round(Math.max(-1, Math.min(1, sum / (to - from))) * 32767), true)
-    }
     return new Uint8Array(view.buffer)
   }
 
   function finish() {
     if (phase !== "rec") return
-    const { chunks, samples, ctx } = mic
+    const m = mic
     release()
-    if (samples < ctx.sampleRate * 0.3) return stop("That was too short to hear anything.")
-    send(wav(chunks, ctx.sampleRate))
+    if (live) {
+      // the loop in listen() sends the rest
+      loading = false
+      phase = "writing"
+      return paint()
+    }
+    if (m.samples < m.ctx.sampleRate * 0.3) return stop("That was too short to hear anything.")
+    send(wav(m))
+  }
+
+  const headers = (type) => ({ Authorization: `Bearer ${token}`, "content-type": type, "X-Baton-User": encodeURIComponent(S.me || "web") })
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+
+  /** While you speak: send what is new, show what comes back, and again. The next part waits for the answer, so a slow computer never falls behind. */
+  async function listen(my, m) {
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("")
+    const call = (at, more, body, signal) =>
+      fetch(`/api/dictate/live?id=${id}&at=${at}${more}`, { method: "POST", headers: headers("application/octet-stream"), body, signal })
+    let at = 0
+    let last = ""
+    let news = 0
+    let lost = 0
+    while (my === gen) {
+      const over = phase === "writing"
+      const body = pcm16(m, at, RATE * 30, 0)
+      const n = body.byteLength / 2
+      if (!over && n < RATE / 5) {
+        await wait(60)
+        continue
+      }
+      const done = over && n < RATE * 30
+      upload = new AbortController()
+      // silence is answered at once, also while the model loads: only an answer that takes long says so
+      if (!last)
+        m.slow = setTimeout(() => {
+          if (my !== gen || phase !== "rec" || last) return
+          loading = true
+          paint()
+        }, 1500)
+      let r = null
+      let j = {}
+      try {
+        r = await call(at, done ? "&done=1" : "", body, upload.signal)
+        j = await r.json()
+      } catch (_e) {
+        r = null
+      }
+      if (my !== gen) break
+      if (!r) {
+        // the same part again: Baton takes nothing twice
+        if (++lost > 3) return stop("No connection to Baton. The words it wrote down are in your message.")
+        await wait(1000)
+        continue
+      }
+      lost = 0
+      if (!r.ok || !j.ok) {
+        if (j.reason !== "setup") return stop(j.error || `Baton answered ${r.status}`)
+        stop()
+        return api("/api/dictate").then(notReady, (e) => stop(e.message))
+      }
+      at += n
+      clearTimeout(m.slow)
+      if (loading) {
+        loading = false
+        paint()
+      }
+      const words = [j.settled, j.tail].filter(Boolean).join(" ")
+      if (words !== last || !news) news = Date.now()
+      last = words
+      place(words)
+      if (done) {
+        const send = then
+        stop(words || send ? "" : "No words were heard.")
+        if (words && $("composer").hidden) W.toast("What you said is in your message.")
+        return send?.()
+      }
+      if (phase === "rec" && Date.now() - news > FORGOTTEN_MS) finish()
+    }
+    // cancelled: Baton needn't keep the sound
+    call(0, "&cancel=1", "", undefined).catch(() => {})
   }
 
   function send(clip) {
@@ -265,7 +380,7 @@ export function webDictate(W) {
     paint()
     fetch("/api/dictate", {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "content-type": "audio/wav", "X-Baton-User": encodeURIComponent(S.me || "web") },
+      headers: headers("audio/wav"),
       body: clip,
       signal: upload.signal,
     }).then(
@@ -273,9 +388,11 @@ export function webDictate(W) {
         const j = await r.json().catch(() => ({}))
         if (my !== gen) return
         if (r.ok && j.ok) {
-          stop(j.text ? "" : "No words were heard.")
+          const send = then
+          stop(j.text || send ? "" : "No words were heard.")
+          if (j.text) W.insert(j.text)
+          if (send) return send()
           if (!j.text) return
-          W.insert(j.text)
           if ($("composer").hidden) W.toast("What you said is in your message.")
         } else if (r.status === 429) stop("Baton is busy writing down other recordings. Try again in a moment.", clip)
         else if (j.reason === "setup") {
@@ -393,22 +510,33 @@ export function webDictate(W) {
       } else if (e.key === "Escape" && phase !== "idle" && !S.sugg && !$("composer").hidden) {
         e.preventDefault()
         e.stopPropagation()
-        stop()
+        cancel()
       }
     },
     true,
   )
   const hidden = () => {
-    if (phase === "rec" || phase === "opening") stop("Recording stopped when the page was hidden. Nothing was kept.")
+    if (phase === "rec" && live) finish()
+    else if (phase === "rec" || phase === "opening") stop("Recording stopped when the page was hidden. Nothing was kept.")
   }
   doc.addEventListener("visibilitychange", () => doc.visibilityState === "hidden" && hidden())
   window.addEventListener("pagehide", () => news || stop())
+
+  /** Enter or Send while the microphone is on: the last words first, then `send`. False when nothing is going on. */
+  W.afterDictation = (send) => {
+    if (phase === "opening") stop()
+    if (phase !== "rec" && phase !== "writing") return false
+    then = send
+    finish()
+    return true
+  }
 
   paint()
   // Another view: the microphone closes. A recording being written down goes on (the box is the same everywhere),
   // and one kept to send again stays.
   W.leaveDictation = () => {
-    if (phase === "rec" || phase === "opening" || (phase === "idle" && !again && !news)) stop()
+    if (phase === "rec" && live) finish()
+    else if (phase === "rec" || phase === "opening" || (phase === "idle" && !again && !news)) stop()
   }
 
   // after an update, or an install that didn't ask

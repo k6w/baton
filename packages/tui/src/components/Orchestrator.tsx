@@ -19,7 +19,7 @@ import { agentLook, whoFn } from "../agent-style.ts"
 import { currentAutonomy } from "../autonomy.ts"
 import { type Completion, completions, fileMentions, quoteLeadingFiles } from "../completion.ts"
 import { useUi } from "../context.ts"
-import { dictationStore, spaced } from "../dictation/store.ts"
+import { dictationStore } from "../dictation/store.ts"
 import { editInEditor } from "../editor.ts"
 import { expandMentions } from "../file-index.ts"
 import { highlightRuns } from "../fuzzy.ts"
@@ -141,10 +141,12 @@ export function Orchestrator(props: OrchestratorProps) {
     ui.setInputMode(undefined)
   })
   const dictation = dictationStore(ui)
-  dictation.insert = (text) => {
-    if (!inputRef) return setDraft(spaced(text, ui.input(), ""))
-    const at = inputRef.cursorOffset
-    inputRef.insertText(spaced(text, inputRef.plainText.slice(0, at), inputRef.plainText.slice(at)))
+  dictation.box = {
+    read: () => (inputRef ? { text: inputRef.plainText, cursor: indexAt(inputRef) } : { text: ui.input(), cursor: ui.input().length }),
+    write: (text, cursor) => {
+      setDraft(text)
+      if (inputRef) inputRef.cursorOffset = offsetAt(inputRef, cursor)
+    },
   }
   onCleanup(() => dictation.dispose())
   let escAt = 0
@@ -718,6 +720,7 @@ export function Orchestrator(props: OrchestratorProps) {
 
   /** `steer`: alt+enter — into the target's running turn now (plain enter: auto, steer when the adapter can). */
   const submit = (value: string, delivery?: "steer") => {
+    if (dictation.before(() => submit(inputRef?.plainText ?? ui.input(), delivery))) return
     const raw = value.trim()
     if (!raw) return
     const store = paste()

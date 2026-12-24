@@ -242,6 +242,14 @@ export function startControlServer(
       return { ok: true }
     },
     "dictation.transcribe": async (p) => ({ text: await dictationOf(rt).transcribe(Buffer.from(String(p.wav), "base64")) }),
+    "dictation.live": (p) =>
+      dictationOf(rt).live({
+        id: String(p.id),
+        at: Number(p.at),
+        pcm: Buffer.from(String(p.pcm ?? ""), "base64"),
+        done: p.done === true,
+        cancel: p.cancel === true,
+      }),
     "process.kill": async (p) => {
       if (!rt.agents.has(p.agentId)) throw new Error(`no agent ${p.agentId}`)
       const pid = Number(p.pid)

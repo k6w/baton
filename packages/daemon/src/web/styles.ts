@@ -494,10 +494,9 @@ fieldset[aria-invalid] .opts { box-shadow: 0 0 0 1px var(--err); }
 /* ── dictation: the strip above what you write, and the first-time dialog ── */
 .ib.mic.on-air { background: var(--ink); color: var(--on-ink); } .mic.on-air .i { fill: currentColor; }
 .dict { display: flex; align-items: center; gap: 8px; min-height: 36px; margin-bottom: 8px; padding: 0 4px 0 12px; border-radius: var(--r-ctl); background: var(--lift-2); font-size: 13px; }
-.dict > p { flex: 1; min-width: 0; padding: 6px 0; overflow-wrap: anywhere; } .dict > b { font-weight: 500; } .dict > .i, .dict > .spin, .dict > .btn { flex: none; } .dict > .ib { width: 28px; height: 28px; flex: none; }
-.dict-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--ink); }
-.dict-meter, .dl-bar { height: 4px; border-radius: 2px; background: var(--lift-3); overflow: hidden; } .dict-meter { flex: 1; min-width: 24px; }
-.dict-meter i, .dl-bar i { display: block; height: 100%; background: var(--ink); transform: scaleX(0); transform-origin: left; }
+.dict > p { flex: 1; min-width: 0; padding: 6px 0; overflow-wrap: anywhere; } .dict > .i, .dict > .spin, .dict > .btn { flex: none; } .dict > .ib { width: 28px; height: 28px; flex: none; }
+.dl-bar { height: 4px; border-radius: 2px; background: var(--lift-3); overflow: hidden; }
+.dl-bar i { display: block; height: 100%; background: var(--ink); transform: scaleX(0); transform-origin: left; }
 .dl-bar { margin-top: 16px; } .dl-bar + p { margin-top: 8px; font-size: 13px; }
 .dlg.dl p { margin-top: 8px; color: var(--muted); overflow-wrap: anywhere; } .dlg.dl .dl-fine { margin-top: 12px; font-size: 13px; color: var(--faint); } .dlg.dl .dl-err { color: var(--err); }
 .dlg.dl label.dl-m.dl-m { display: flex; gap: 12px; margin: 0 0 4px; padding: 12px; border-radius: var(--r-in); background: var(--lift); box-shadow: inset 0 0 0 1px var(--hair); cursor: pointer; font-weight: 400; color: var(--ink); }
@@ -506,5 +505,5 @@ fieldset[aria-invalid] .opts { box-shadow: 0 0 0 1px var(--err); }
 /* narrow phones have no room for both: typing "/" opens the same commands */
 @media (max-width: 439px) { .cbar .ib.slash { display: none; } }
 @media (max-width: 899px) { .dict > .ib { width: 44px; height: 44px; } .dict > .btn { min-height: 44px; } }
-@media (prefers-reduced-motion: no-preference) { .dict-dot { animation: breathe 1.4s ease-in-out infinite; } .dict-meter i { transition: transform 80ms linear; } .dl-bar i { transition: transform 400ms linear; } }
+@media (prefers-reduced-motion: no-preference) { .mic.on-air .i, .mic.busy .i { animation: breathe 1.4s ease-in-out infinite; } .dl-bar i { transition: transform 400ms linear; } }
 `

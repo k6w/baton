@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { placeSpeech } from "@batonsh/protocol"
 import { readWav } from "../dictation/audio.ts"
 import { webComposer } from "./composer.ts"
 import { webDictate } from "./dictate.ts"
@@ -21,6 +22,8 @@ interface Options {
   /** What the page's POST of the recording answers, one per call. */
   answers?: { status: number; body: Any }[]
   viewOnly?: string
+  /** Live words: what each request answers. */
+  live?: Any[]
 }
 
 function page(o: Options = {}) {
@@ -135,14 +138,24 @@ function page(o: Options = {}) {
           },
   }
   const clips: Uint8Array[] = []
-  const fetch = async (_path: string, init: Any) => {
+  /** The live requests: what was sent and, one per call, what comes back (the last one again after that). */
+  const live: { q: URLSearchParams; samples: number; body: Any }[] = []
+  const fetch = async (path: string, init: Any) => {
+    if (path.startsWith("/api/dictate/live")) {
+      const q = new URLSearchParams(path.split("?")[1])
+      live.push({ q, samples: (init.body.byteLength ?? 0) / 2, body: init.body })
+      if (q.get("cancel")) return Response.json({ ok: true })
+      const a = (o.live as Any[]).length > 1 ? o.live?.shift() : o.live?.[0]
+      if (a instanceof Error) throw a
+      return Response.json({ ok: true, settled: "", tail: "", ...a }, { status: a.status ?? 200 })
+    }
     clips.push(init.body)
     const a = o.answers?.shift() ?? { status: 200, body: { ok: true, text: "spoken words" } }
     return Response.json(a.body, { status: a.status })
   }
 
   const posts: [string, Any][] = []
-  let status: Any = o.status ?? { state: "ready", maxSeconds: 3 }
+  let status: Any = o.status ?? { state: "ready", maxSeconds: 3, ...(o.live ? { live: true } : {}) }
   const toasts: string[] = []
   let dialog: Any = null
   const ticks: (() => void)[] = []
@@ -151,7 +164,7 @@ function page(o: Options = {}) {
     S: { to: "", files: new Map(), pastes: [], pasteN: 0, picked: new Set(), sent: [], hist: -1, sugg: null, view: null },
     $,
     doc,
-    lib: {},
+    lib: { placeSpeech },
     token: "key",
     viewOnly: o.viewOnly ?? "",
     esc: (s: unknown) => String(s),
@@ -187,7 +200,8 @@ function page(o: Options = {}) {
     navigator,
     fetch,
     WorkletNode,
-    (f: () => void) => later.push(f),
+    // the short waits of the live loop run; the rest a test calls itself
+    (f: () => void, ms: number) => (ms < 100 ? setTimeout(f, 1) : later.push(f)),
     () => {},
     (f: () => void) => ticks.push(f),
     () => {},
@@ -214,6 +228,7 @@ function page(o: Options = {}) {
   const strip = () => ($("dict").hidden ? "" : ($("dict").innerHTML as string))
   const button = (on: string, set: Record<string, string>) => $(on).fire("click", { target: { closest: () => ({ dataset: set }) } })
   return {
+    live,
     ...{ focused, $, doc, win, W: own, posts, toasts, clips, ticks, later, tracks, hear, press, key, released, strip },
     asked: () => asked,
     dialog: () => dialog,
@@ -233,11 +248,12 @@ for (const worklet of [false, true])
     let sent = 0
     p.$("composer").addEventListener("submit", () => sent++)
     await p.press()
-    expect(p.strip()).toContain("Recording")
+    // no clock, no meter, no ×: only the button shows it
+    expect(p.strip()).toBe("")
+    expect(p.$("mic").attrs["aria-label"]).toBe("Stop dictating")
     expect(p.$("mic").attrs["aria-pressed"]).toBe("true")
     expect(p.posts.map((x) => x[0])).toEqual(["/api/dictate/warm"])
     p.hear(1)
-    expect(p.$("dict-l").style.transform).toMatch(/scaleX\(0\.[1-9]|scaleX\(1/)
     await p.press()
     expect(p.released()).toBe(true)
     const pcm = readWav(p.clips[0] as Uint8Array, 3)
@@ -262,7 +278,7 @@ test("Escape throws the recording away, and a microphone that opens late is let 
 
   const slow = page({ media: () => new Promise((r) => (open = r)) })
   await slow.press()
-  expect(slow.strip()).toContain("Opening the microphone")
+  expect(slow.$("mic").attrs["aria-pressed"]).toBe("true")
   await slow.press()
   open({
     getTracks: () => [
@@ -479,4 +495,105 @@ test("after an update the strip says once that dictation exists; dismissing or i
   const guest = page({ status: { ...status, canSetup: false } })
   await settle()
   expect(guest.strip()).toBe("")
+})
+
+/** Until the page's loop has got there. */
+const until = async (ok: () => boolean) => {
+  for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 5))
+  expect(ok()).toBe(true)
+}
+
+test("live: words land in the box while speaking, corrected in place, with nothing else on the screen", async () => {
+  const p = page({ live: [{ tail: "at" }, { settled: "Add a", tail: "tess" }, { settled: "Add a test." }] })
+  const text = p.$("text")
+  text.value = "lead:"
+  text.setSelectionRange(5, 5)
+  await p.press()
+  p.hear(1)
+  await until(() => text.value === "lead: at")
+  expect(p.strip()).toBe("")
+  p.hear(1)
+  await until(() => text.value === "lead: Add a tess")
+  // two minutes are no limit here
+  p.hear(4)
+  await until(() => text.value === "lead: Add a test.")
+  expect(p.$("mic").attrs["aria-pressed"]).toBe("true")
+  p.hear(0.1)
+  await p.press()
+  await until(() => p.$("mic").attrs["aria-label"] === "Dictate" && !p.$("mic").disabled)
+  expect(p.released()).toBe(true)
+  expect(p.clips.length).toBe(0)
+  let at = 0
+  for (const c of p.live) {
+    expect(Number(c.q.get("at"))).toBe(at)
+    at += c.samples
+  }
+  expect([at, p.live.at(-1)?.q.get("done")]).toEqual([6.1 * 16_000, "1"])
+  const first = new Int16Array(p.live[0]?.body.buffer)
+  expect(Math.max(...first)).toBeGreaterThan(12_000)
+})
+
+test("live: Escape takes the words back; what was typed meanwhile stays", async () => {
+  const p = page({ live: [{ tail: "one" }, { tail: "one two" }] })
+  const text = p.$("text")
+  await p.press()
+  p.hear(1)
+  await until(() => text.value === "one")
+  text.value = "Note: one"
+  text.setSelectionRange(9, 9)
+  p.hear(1)
+  await until(() => text.value === "Note: one two")
+  p.key({ key: "Escape" })
+  expect([text.value, p.released()]).toEqual(["Note: ", true])
+  await until(() => p.live.at(-1)?.q.get("cancel") === "1")
+  expect(text.value).toBe("Note: ")
+})
+
+test("live: Send while speaking waits for the last words, and sends once", async () => {
+  const p = page({ live: [{ tail: "ship" }, { settled: "ship it" }] })
+  const sent: string[] = []
+  const form = p.$("composer")
+  form.requestSubmit = () => {
+    sent.push(p.$("text").value)
+  }
+  await p.press()
+  p.hear(1)
+  await until(() => p.$("text").value === "ship")
+  p.hear(0.1)
+  expect(p.W.afterDictation(form.requestSubmit)).toBe(true)
+  await until(() => sent.length > 0)
+  expect([sent, p.released(), p.W.afterDictation(form.requestSubmit)]).toEqual([["ship it"], true, false])
+})
+
+test("live: a lost connection sends the same part again, then gives up and keeps the words", async () => {
+  const gone = new Error("network")
+  const p = page({ live: [{ tail: "kept" }, gone, { tail: "kept on" }, gone] })
+  await p.press()
+  p.hear(1)
+  await until(() => p.$("text").value === "kept")
+  p.later.length = 0
+  p.hear(1)
+  await until(() => p.later.length > 0)
+  const again = p.live.length
+  for (let i = 0; i < 6 && !p.strip(); i++) {
+    for (const f of p.later.splice(0)) f()
+    p.hear(1)
+    await settle()
+    await new Promise((r) => setTimeout(r, 20))
+  }
+  expect(p.live[again]?.q.get("at")).toBe(p.live[again - 1]?.q.get("at") as string)
+  expect(p.strip()).toContain("No connection to Baton")
+  expect([p.$("text").value, p.released()]).toEqual(["kept on", true])
+})
+
+test("live: another view or a hidden page closes the microphone and keeps the words", async () => {
+  const p = page({ live: [{ tail: "so" }, { settled: "so far" }] })
+  await p.press()
+  p.hear(1)
+  await until(() => p.$("text").value === "so")
+  p.doc.visibilityState = "hidden"
+  p.doc.fire("visibilitychange")
+  expect(p.released()).toBe(true)
+  await until(() => p.$("text").value === "so far")
+  expect(p.strip()).toBe("")
 })

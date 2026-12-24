@@ -387,8 +387,8 @@ share_max_viewers = 5             # browsers that may watch through one share li
 enabled = true
 # model = "parakeet"              # parakeet | whisper-small | whisper-base (unset = the one picked at setup)
 language = "auto"                 # or "en", "pt-BR", …
-max_seconds = 120                 # longest recording
-keep_warm_s = 120                 # how long the model stays in memory after the last use
+max_seconds = 120                 # longest recording for your own command or endpoint
+keep_warm_s = 600                 # how long the model stays in memory after the last use
 # device = "Microphone (USB)"     # as /dictate devices lists it
 # command = "my-transcriber {file}"            # your own speech-to-text instead of the local engine
 # endpoint = "https://api.openai.com/v1"       # or an OpenAI-compatible API (recordings are sent there)

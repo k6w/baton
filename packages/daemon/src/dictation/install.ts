@@ -40,6 +40,12 @@ export function installedModel(dir: string, m: SpeechModel): string[] | undefine
 export const missingBytes = (dir: string, e: EngineBuild, m: SpeechModel): number =>
   (installedEngine(dir, e) ? 0 : e.bytes) + (installedModel(dir, m) ? 0 : m.files.reduce((n, f) => n + f.bytes, 0))
 
+/**
+ * Free space by `statfs`. Bun 1.3 reads its fields shifted on Intel Macs, with a block size of 0: then it isn't known,
+ * and a disk that is really full fails the download when it is written.
+ */
+export const freeBytes = (s: { bsize: number; bavail: number }): number => (s.bsize > 0 ? s.bavail * s.bsize : Number.POSITIVE_INFINITY)
+
 export interface InstallOptions {
   dir: string
   engine: EngineBuild
@@ -55,10 +61,7 @@ export async function install(o: InstallOptions): Promise<void> {
   mkdirSync(o.dir, { recursive: true, mode: 0o700 })
   sweep(o.dir)
   const total = missingBytes(o.dir, o.engine, o.model)
-  const free = await statfs(o.dir).then(
-    (s) => s.bavail * s.bsize,
-    () => Number.POSITIVE_INFINITY,
-  )
+  const free = await statfs(o.dir).then(freeBytes, () => Number.POSITIVE_INFINITY)
   // the engine unpacks to about three times its archive
   const needed = total + o.engine.bytes * 3
   if (free < needed) throw new InstallError(`not enough disk space in ${o.dir}: ${mb(needed)} needed, ${mb(free)} free`)

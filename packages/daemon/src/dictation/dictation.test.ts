@@ -8,7 +8,7 @@ import { SPEECH_RATE, speechWav } from "@batonsh/protocol"
 import { AudioError, readWav, splitSpeech } from "./audio.ts"
 import { ENGINES, type EngineBuild, MODELS, type ModelId, type PinnedFile, type SpeechModel } from "./catalog.ts"
 import { type SpeechEngine, startEngine } from "./engine.ts"
-import { type Fetch, sweep, unpack } from "./install.ts"
+import { type Fetch, freeBytes, sweep, unpack } from "./install.ts"
 import { Dictation, type DictationConfig, type DictationDeps, tidy } from "./service.ts"
 import { recognizerConfig, type WorkerJob } from "./worker.ts"
 
@@ -230,6 +230,12 @@ describe("setup", () => {
     await setUp(r)
     expect(r.d.status().offer).toBeUndefined()
     expect(() => r.d.setup({ consent: true, model: "parakeet" })).toThrow(/change it there/)
+  })
+
+  test("free disk space: a full disk is 0, a reading that can't be right (Bun on Intel Macs) is not", () => {
+    expect(freeBytes({ bsize: 4096, bavail: 27_369_790 })).toBe(112_106_659_840)
+    expect(freeBytes({ bsize: 4096, bavail: 0 })).toBe(0)
+    expect(freeBytes({ bsize: 0, bavail: 85_112_822 })).toBe(Number.POSITIVE_INFINITY)
   })
 
   test("a file that isn't the pinned one is refused and deleted", async () => {

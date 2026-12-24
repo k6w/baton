@@ -14,7 +14,7 @@ import { App } from "./App.tsx"
 import { setupLines } from "./components/Dictation.tsx"
 import { UiContext } from "./context.ts"
 import { type Recorder, type RecordOptions, recordProblem, recordTools, toolRecorder } from "./dictation/recorder.ts"
-import { bar, clock, dictationStore, spaced } from "./dictation/store.ts"
+import { bar, clock, dictationStore, megabytes, spaced } from "./dictation/store.ts"
 import { waveFormat } from "./dictation/winmm.ts"
 import { createUiState } from "./state.ts"
 
@@ -24,6 +24,8 @@ let live: LiveRun
 let fetched = 0
 let service: Dictation
 const root = mkdtempSync(join(tmpdir(), "baton-dictui-"))
+/** What the default model and this platform's engine come to (681 MB on Windows). */
+const size = (d = service) => megabytes(d.status().offer?.models[0]?.bytes ?? 0)
 /** What the "speech engine" (a shell command) prints. */
 const says = (text: string, seconds = 0) => {
   daemon.runtime.config.dictation.command = `${seconds ? `sleep ${seconds}; ` : ""}echo "${text}" #`
@@ -135,7 +137,7 @@ test("the first time it asks: what, from where, how big; esc and enter download 
   for (const s of [
     "one-time download",
     "Parakeet v3",
-    "681 MB",
+    size(),
     "Whisper small",
     "registry.npmjs.org, huggingface.co",
     "CC-BY-4.0",
@@ -166,7 +168,7 @@ test("after a no in the installer the key and /dictate say how to install it; /d
   service.decline()
   const before = fetched
   const m = await mount()
-  const told = () => m.ui.toasts().filter((x) => x.text === "voice dictation isn't installed: /dictate install adds it (681 MB)").length
+  const told = () => m.ui.toasts().filter((x) => x.text === `voice dictation isn't installed: /dictate install adds it (${size()})`).length
   m.key()
   await until(() => told() > 0)
   expect([m.kind(), m.ui.overlay(), m.mic.starts]).toEqual(["idle", null, 0])
@@ -382,7 +384,7 @@ test("after an update one line says that dictation exists; sending a message end
   setDictation(daemon.runtime, fresh)
   const m = await mount()
   await dictationStore(m.ui).announce()
-  expect(await m.frame()).toContain("New: voice dictation. alt+v sets it up (681 MB, runs on this computer)")
+  expect(await m.frame()).toContain(`New: voice dictation. alt+v sets it up (${size(fresh)}, runs on this computer)`)
   await m.t.mockInput.typeText("yes")
   // typing answers nothing
   expect([m.ui.overlay(), fetched, m.ui.input()]).toEqual([null, before, "yes"])

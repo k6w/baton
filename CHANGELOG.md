@@ -5,6 +5,11 @@ All notable changes to Baton. Versions follow [semver](https://semver.org); the 
 
 ## Unreleased
 
+## Unreleased
+
+- Fixed: dictation in the terminal app on a Mac could say that no microphone could be opened. Baton now records by itself there, with nothing to install, and `/dictate devices` lists the microphones.
+- `ctrl+f` starts and stops dictation too. It works with every keyboard language; what option+v types on a Mac depends on it.
+
 ## 0.7.2 — 2026-12-24
 
 - Dictation writes while you speak: the words appear in the message box as you say them, in the terminal and the web app, instead of all at once when you stop. The clock, the two-minute limit and the × are gone. Enter while the microphone is on waits for the last words and sends; esc takes the words back. With your own speech command or endpoint the text still comes when you stop. The speech model now stays in memory for ten minutes after the last use instead of two (`dictation.keep_warm_s`), so the next message starts without loading it again.

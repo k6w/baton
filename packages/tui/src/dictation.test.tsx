@@ -355,7 +355,7 @@ test("the Windows recording format", () => {
 })
 
 test("macOS and Linux: the first recorder that works is used, its samples arrive whole, and problems are explained", async () => {
-  expect(recordTools("darwin").map((t) => t.argv[0])).toEqual(["sox", "ffmpeg"])
+  expect(recordTools("darwin").map((t) => t.argv[0])).toEqual([process.execPath, "sox", "ffmpeg"])
   expect(recordTools("linux", "usb").map((t) => t.argv[0])).toEqual(["parecord", "arecord", "sox", "ffmpeg", "ffmpeg"])
   const dir = mkdtempSync(join(tmpdir(), "baton-rec-"))
   const script = (name: string, code: string) => {
@@ -425,7 +425,13 @@ test("macOS and Linux: the first recorder that works is used, its samples arrive
       SLOW_START,
     ).start(none),
   ).rejects.toThrow(/cannot open audio device|SSH/)
-  await expect(toolRecorder("darwin", undefined, () => undefined).start(none)).rejects.toThrow("brew install sox")
+  await expect(
+    toolRecorder(
+      "darwin",
+      () => [{ argv: ["sox"] }],
+      () => undefined,
+    ).start(none),
+  ).rejects.toThrow("brew install sox")
   expect(recordProblem("Permission denied", "darwin", {})).toContain("System Settings")
   expect(recordProblem("", "linux", { SSH_TTY: "/dev/pts/1" })).toContain("over SSH")
 }, 60_000)
@@ -458,7 +464,7 @@ test("on a Mac option+v arrives as √: it dictates, types nothing, and the line
     await m.t.mockInput.typeText("√")
     await until(() => m.kind() === "recording")
     m.mic.speak(1)
-    expect(await m.frame()).toContain("option+v write it down · esc cancel")
+    expect(await m.frame()).toContain("option+v or ctrl+f write it down · esc cancel")
     await m.t.mockInput.typeText("√")
     await until(() => m.kind() === "idle")
     await m.frame()

@@ -62,6 +62,8 @@ beforeAll(async () => {
   setDictation(daemon.runtime, service)
   client = await BatonClient.open(daemon.socketPath, "test")
   live = await client.live()
+  // it would block this process for a second or two in the middle of the first test
+  await client.call("agents.detect", {})
   await until(() => !!live.state.projectRoot)
 })
 afterAll(async () => {
@@ -470,6 +472,7 @@ describe("live words", () => {
 
   test("appear in the box while speaking, with no clock; the key ends it with the last ones", async () => {
     await start(["add", "a", "test"], "please")
+    const agents = daemon.runtime.agents.size
     await m.t.mockInput.typeText("lead: ")
     await listen()
     await says("lead: add")
@@ -492,7 +495,7 @@ describe("live words", () => {
       at += c.samples
     }
     expect([at, e.calls.at(-1)?.done]).toEqual([SPEECH_RATE * 10, true])
-    expect(daemon.runtime.agents.size).toBe(0)
+    expect(daemon.runtime.agents.size).toBe(agents)
   })
 
   test("esc takes the words back and leaves the draft; typing meanwhile is kept", async () => {

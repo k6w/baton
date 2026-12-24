@@ -1,5 +1,5 @@
 /** Dictation in the terminal app: the setup question, recording with a fake microphone, inserting at the cursor, cancelling. */
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -14,9 +14,12 @@ import { App } from "./App.tsx"
 import { setupLines } from "./components/Dictation.tsx"
 import { UiContext } from "./context.ts"
 import { type Recorder, type RecordOptions, recordProblem, recordTools, toolRecorder } from "./dictation/recorder.ts"
-import { bar, clock, dictationStore, megabytes, spaced } from "./dictation/store.ts"
+import { dictationStore, megabytes } from "./dictation/store.ts"
 import { waveFormat } from "./dictation/winmm.ts"
+import { setMacKeys } from "./keymap.ts"
 import { createUiState } from "./state.ts"
+
+setDefaultTimeout(30_000)
 
 let daemon: Daemon
 let client: BatonClient
@@ -59,6 +62,8 @@ beforeAll(async () => {
   setDictation(daemon.runtime, service)
   client = await BatonClient.open(daemon.socketPath, "test")
   live = await client.live()
+  // it would block this process for a second or two in the middle of the first test
+  await client.call("agents.detect", {})
   await until(() => !!live.state.projectRoot)
 })
 afterAll(async () => {
@@ -69,6 +74,33 @@ afterAll(async () => {
 beforeEach(() => {
   daemon.runtime.config.dictation.command = undefined
 })
+
+/** Words come while speaking, one more for each request that brings sound; `last` when it ends. */
+function liveEngine(words: string[], last = "") {
+  const calls: { at: number; samples: number; done?: boolean; cancel?: boolean }[] = []
+  let problem: Error | undefined
+  let n = 0
+  setDictation(daemon.runtime, service)
+  service.status = () => ({ state: "ready", engine: "local", where: "this machine", maxSeconds: 5, live: true })
+  service.live = async (p) => {
+    calls.push({ at: p.at, samples: p.pcm.byteLength / 2, ...(p.done ? { done: true } : {}), ...(p.cancel ? { cancel: true } : {}) })
+    if (problem) throw problem
+    if (p.done) return { settled: [...words.slice(0, n), last].filter(Boolean).join(" "), tail: "" }
+    if (p.pcm.byteLength) n = Math.min(words.length, n + 1)
+    return { settled: words.slice(0, n - 1).join(" "), tail: words[n - 1] ?? "" }
+  }
+  return {
+    calls,
+    fail: (e: Error) => {
+      problem = e
+    },
+    restore() {
+      // the class's own methods show again
+      Reflect.deleteProperty(service, "status")
+      Reflect.deleteProperty(service, "live")
+    },
+  }
+}
 
 /** A loaded machine may take seconds to start a fake recorder. */
 const SLOW_START = 30_000
@@ -212,7 +244,8 @@ test("key, speak, key: the text goes in at the cursor and is not sent", async ()
   await until(() => m.kind() === "recording")
   m.mic.speak(1.5)
   let f = await m.frame()
-  expect(f).toMatch(/● 0:0\d +[▁▂▃▄▅▆▇█]{12} +alt\+v insert · esc cancel/)
+  expect(f).toContain("● listening  alt+v write it down · esc cancel")
+  expect(f).not.toMatch(/\d:\d\d/)
   m.key()
   await until(() => m.kind() === "idle")
   expect(m.mic.open).toBeUndefined()
@@ -246,6 +279,31 @@ test("esc drops the recording, and the text that is still being written; the dra
   await m.frame()
   expect(m.ui.input()).toBe("my draft")
   m.dispose()
+})
+
+test("enter while recording sends nothing when the words never arrive", async () => {
+  daemon.runtime.config.dictation.command = "exit 3 #"
+  const m = await mount()
+  const sent: string[] = []
+  const submit = client.submit
+  client.submit = (async (text: string) => {
+    sent.push(text)
+    return {}
+  }) as never
+  try {
+    await m.t.mockInput.typeText("delete the files in")
+    m.key()
+    await until(() => m.kind() === "recording")
+    m.mic.speak(1)
+    m.t.mockInput.pressEnter()
+    m.t.mockInput.pressEnter()
+    await until(() => m.kind() === "idle")
+    await m.frame()
+    expect([sent, m.ui.input()]).toEqual([[], "delete the files in"])
+  } finally {
+    client.submit = submit
+    m.dispose()
+  }
 })
 
 test("a silent microphone is noticed, a missing one is said, and the longest recording stops by itself", async () => {
@@ -283,18 +341,13 @@ test("/dictate devices lists microphones; the swarm layout shows the recording t
   m.key()
   await until(() => m.kind() === "recording")
   m.mic.speak(1)
-  expect(await m.frame()).toContain("insert · esc cancel")
+  expect(await m.frame()).toContain("listening  alt+v")
   m.dispose()
   // leaving closes the microphone
   expect(m.mic.open).toBeUndefined()
 })
 
-test("small things: spacing, meter, clock, the Windows format", () => {
-  expect(spaced("hi", "", "")).toBe("hi")
-  expect(spaced("hi", "say", "now")).toBe(" hi ")
-  expect(spaced("hi", "say ", ", ok")).toBe("hi")
-  expect([bar(0), bar(0.001), bar(0.1), bar(1)]).toEqual([" ", " ", "▆", "█"])
-  expect(clock(67_000)).toBe("1:07")
+test("the Windows recording format", () => {
   const f = new DataView(waveFormat().buffer)
   expect([f.getUint16(0, true), f.getUint16(2, true), f.getUint32(4, true), f.getUint32(8, true), f.getUint16(12, true), f.getUint16(14, true)]).toEqual([
     1, 1, 16_000, 32_000, 2, 16,
@@ -394,4 +447,124 @@ test("after an update one line says that dictation exists; sending a message end
   await dictationStore(m.ui).announce()
   expect(await m.frame()).not.toContain("New: voice dictation")
   m.dispose()
+})
+
+test("on a Mac option+v arrives as √: it dictates, types nothing, and the line says option+v", async () => {
+  says("from a mac")
+  setMacKeys(true)
+  const m = await mount()
+  try {
+    await m.t.mockInput.typeText("note: ")
+    await m.t.mockInput.typeText("√")
+    await until(() => m.kind() === "recording")
+    m.mic.speak(1)
+    expect(await m.frame()).toContain("option+v write it down · esc cancel")
+    await m.t.mockInput.typeText("√")
+    await until(() => m.kind() === "idle")
+    await m.frame()
+    expect(m.ui.input()).toBe("note: from a mac")
+    // somewhere else √ is just a character
+    setMacKeys(false)
+    await m.t.mockInput.typeText(" √")
+    await m.frame()
+    expect([m.kind(), m.ui.input()]).toEqual(["idle", "note: from a mac √"])
+  } finally {
+    setMacKeys(false)
+    m.dispose()
+  }
+})
+
+describe("live words", () => {
+  let e: ReturnType<typeof liveEngine>
+  let m: Awaited<ReturnType<typeof mount>>
+  const start = async (words: string[], last?: string) => {
+    e = liveEngine(words, last)
+    m = await mount()
+  }
+  const listen = async () => {
+    m.key()
+    await until(() => m.kind() === "recording")
+  }
+  /** Speak, and wait until the box says so. */
+  const says = async (box: string) => {
+    m.mic.speak(0.5)
+    await until(() => m.ui.input() === box)
+  }
+  afterEach(() => {
+    m.dispose()
+    e.restore()
+  })
+
+  test("appear in the box while speaking, with no clock; the key ends it with the last ones", async () => {
+    await start(["add", "a", "test"], "please")
+    const agents = daemon.runtime.agents.size
+    await m.t.mockInput.typeText("lead: ")
+    await listen()
+    await says("lead: add")
+    await says("lead: add a")
+    const f = await m.frame()
+    expect(f).toContain("● listening  alt+v stop · esc cancel")
+    expect(f).toContain("lead: add a")
+    expect(f).not.toMatch(/\d:\d\d/)
+    m.mic.speak(9)
+    await until(() => m.ui.input() === "lead: add a test")
+    expect(m.kind()).toBe("recording")
+    m.key()
+    await until(() => m.kind() === "idle")
+    expect(m.mic.open).toBeUndefined()
+    expect(m.ui.input()).toBe("lead: add a test please")
+    // every sample once, in order
+    let at = 0
+    for (const c of e.calls) {
+      expect(c.at).toBe(at)
+      at += c.samples
+    }
+    expect([at, e.calls.at(-1)?.done]).toEqual([SPEECH_RATE * 10, true])
+    expect(daemon.runtime.agents.size).toBe(agents)
+  })
+
+  test("esc takes the words back and leaves the draft; typing meanwhile is kept", async () => {
+    await start(["one", "two", "three"])
+    await m.t.mockInput.typeText("draft")
+    await listen()
+    await says("draft one")
+    await m.t.mockInput.typeText("!")
+    await says("draft one two!")
+    m.ui.composerAction()?.("input.escape")
+    await m.frame()
+    expect([m.kind(), m.mic.open, m.ui.input()]).toEqual(["idle", undefined, "draft!"])
+    await until(() => e.calls.at(-1)?.cancel === true)
+  })
+
+  test("enter sends once the last words are there, and nothing arrives after it", async () => {
+    await start(["ship"], "it")
+    const sent: string[] = []
+    const submit = client.submit
+    client.submit = (async (text: string) => {
+      sent.push(text)
+      return {}
+    }) as never
+    try {
+      await listen()
+      await says("ship")
+      m.mic.speak(0.1)
+      m.t.mockInput.pressEnter()
+      await until(() => sent.length > 0)
+      await m.frame()
+      expect([sent, m.ui.input(), m.kind(), m.mic.open]).toEqual([["ship it"], "", "idle", undefined])
+    } finally {
+      client.submit = submit
+    }
+  })
+
+  test("when it breaks the words so far stay, the reason shows and the microphone closes", async () => {
+    await start(["kept", "never"])
+    await listen()
+    await says("kept")
+    e.fail(new Error("the speech engine stopped"))
+    m.mic.speak(0.5)
+    await until(() => m.kind() === "idle")
+    expect([m.ui.input(), m.mic.open]).toEqual(["kept", undefined])
+    expect(m.ui.toasts().at(-1)?.text).toContain("the speech engine stopped")
+  })
 })

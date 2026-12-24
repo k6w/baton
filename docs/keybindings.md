@@ -17,6 +17,7 @@ You can also edit `[keys]` by hand:
 ```
 
 Key syntax: modifiers `ctrl`, `alt` (`meta`, `option` and `cmd` are aliases) and `shift`, joined with `+`.
+On a Mac, `alt` is the **option** key and Baton shows it as `option+v`. See [the option key on a Mac](#the-option-key-on-a-mac).
 Avoid `ctrl+i`, `ctrl+m` and `ctrl+[`: terminals send them as Tab, Enter and Escape.
 Names: letters, digits, symbols (`?`, `@`, `/`), `enter`, `escape`, `tab`, `space`, `backspace`, `up` /
 `down` / `left` / `right`, `pageup` / `pagedown`, `home` / `end`, `f1`–`f12`.
@@ -126,3 +127,22 @@ Mouse: click a card to focus it, double-click to zoom.
 you're doing: completions open, history search, vim normal mode, a chord waiting for its second key.
 `ui.hints = "auto"` (default) retires a hint once you've used its key three times; `"always"` keeps them
 and `"never"` hides the bar.
+
+## The option key on a Mac
+
+Mac terminals usually turn option and a letter into a character: option+v types `√`. Baton knows the characters of its
+own shortcuts and runs the shortcut instead. Four need a setting in your terminal, because the character is also an
+ordinary letter or nothing arrives at all: option+c, option+o and option+p while the message box has the keyboard, and option+n
+anywhere. option+r and option+m work while the message box is empty.
+
+To make every option shortcut work, let the terminal send option as a key:
+
+| Terminal | Setting |
+|---|---|
+| Terminal | Settings › Profiles › Keyboard › **Use Option as Meta key** |
+| iTerm2 | Settings › Profiles › Keys › Left Option key: **Esc+** |
+| Ghostty | `macos-option-as-alt = true` |
+| Kitty | `macos_option_as_alt yes` |
+| VS Code | `"terminal.integrated.macOptionIsMeta": true` |
+
+Everything is also in the command palette (`ctrl+p`), and `/dictate` starts dictation without a shortcut.

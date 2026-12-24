@@ -52,6 +52,7 @@ test("every action the page can send goes through api(), which refuses on a read
   // leaving is a beacon as the page closes: it acts on nothing, and a share link doesn't send it
   // a pairing link first asks (a GET) whether this browser's key still works
   expect(directPosts.sort()).toEqual(["/api/commands", "/api/dictate", "/api/leave", "/api/pair", "/api/stream"])
+  expect(CLIENT).toContain("fetch(`/api/dictate/live?")
   // a recording is binary, so it is posted directly: on a share link the microphone is never wired up
   expect(CLIENT).toMatch(/if \(viewOnly\) \{\s+\$\("mic"\)\.hidden = (true|!0);?\s+return/)
   const keyCheck = /fetch\("\/api\/commands",[\s\S]*?\.then\(/.exec(CLIENT)?.[0]

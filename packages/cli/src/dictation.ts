@@ -57,7 +57,7 @@ export async function cmdDictation(sub: string | undefined, flags: DictationFlag
       const { freed } = await d.remove().catch((e: NodeJS.ErrnoException) => {
         // Windows: a daemon that has the speech model loaded holds its files
         if (e.code === "EBUSY" || e.code === "EPERM" || e.code === "EACCES")
-          throw new Error("a running Baton is using the speech engine: try again two minutes after the last dictation, or use /dictate remove there")
+          throw new Error("a running Baton is using the speech engine: try again ten minutes after the last dictation, or use /dictate remove there")
         throw e
       })
       log(freed ? `${c.green("✓")} removed the speech engine and models (${mb(freed)}). To add them again:  ${INSTALL}` : "nothing was downloaded")
@@ -115,5 +115,5 @@ async function install(d: Dictation, s: DictationStatus, flags: DictationFlags, 
   }
   const after = d.status()
   if (after.error || after.state !== "ready") throw new Error(`voice dictation was not installed: ${after.error ?? after.state}`)
-  log(`${c.green("✓")} voice dictation is ready: alt+v in Baton, or the microphone in the web app`)
+  log(`${c.green("✓")} voice dictation is ready: ${process.platform === "darwin" ? "option" : "alt"}+v in Baton, or the microphone in the web app`)
 }

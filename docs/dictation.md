@@ -1,29 +1,38 @@
 # Dictation
 
-Speak a message instead of typing it. The text appears in the message box, where you can edit it.
+Speak a message instead of typing it. The words appear in the message box while you speak, and you can edit them.
 **It is never sent by itself.**
 
 | In the terminal app | |
 |---|---|
 | Start, and stop again | <kbd>alt</kbd>+<kbd>v</kbd> or <kbd>f8</kbd> (`input.dictate`), or `/dictate` |
-| Cancel | <kbd>esc</kbd>: the recording is thrown away |
+| Cancel | <kbd>esc</kbd>: the words of this recording go away again |
 | Install it, choose or change the model | `/dictate install` (or `/dictate setup`); the one in use keeps working while another downloads |
 | List microphones | `/dictate devices` |
 | Delete what was downloaded | `/dictate remove` |
 
-While it records, the line above the message box shows the level and the time. When you stop, the text goes in at
-the cursor. There is no partial text while you speak.
+On a Mac these are <kbd>option</kbd>+<kbd>v</kbd> ([the option key](keybindings.md#the-option-key-on-a-mac)).
+While it listens, the line above the message box says so.
 
 | In the web app | |
 |---|---|
 | Start, and stop again | the microphone button beside the message box, <kbd>alt</kbd>+<kbd>v</kbd> or <kbd>f8</kbd> |
-| Cancel | <kbd>esc</kbd> or the ✕ in the recording line: the recording is thrown away |
+| Cancel | <kbd>esc</kbd>: the words of this recording go away again |
 
-The web app records with the browser's microphone and sends the recording to the computer running Baton, so it works
+The words go in at the cursor. The last few may still be corrected while you go on; after a pause they stay as they are.
+You can type meanwhile: words you change yourself are left alone, and new ones go in at the cursor. There is no time
+limit; the microphone closes by itself when it hears no words for 45 seconds. <kbd>enter</kbd> while it listens closes
+the microphone, waits for the last words and sends the message.
+
+How far the words are behind your voice depends on the computer: see the table below. The first ones take longer while
+the model is loading. On a computer too slow for this model, words come after each pause instead of during it. With a
+[command or an endpoint](#configuration) of your own, the text comes when you stop.
+
+The web app records with the browser's microphone and sends the sound to the computer running Baton, so it works
 from a phone too. The browser asks once whether the page may use the microphone. Browsers allow that only on the
 computer running Baton itself (`http://127.0.0.1`) or over HTTPS: from another device, start the
-[web view](remote.md) with `baton web --https` or `--tailscale`. Leaving the conversation or hiding the page stops the
-recording and keeps nothing. A read-only link has no microphone.
+[web view](remote.md) with `baton web --https` or `--tailscale`. Leaving the conversation or hiding the page closes the
+microphone; the words it wrote stay. A read-only link has no microphone.
 
 ## Installing it, or not
 
@@ -58,7 +67,7 @@ open the download by themselves. Installing it later, from anywhere, clears the 
 ## The first time
 
 If nobody asked you while installing (you updated from an older version, or used npm or Homebrew), Baton tells you once, in
-one line at the message box: **New: voice dictation**. `alt+v` (or **Install** in the browser) shows the download and asks.
+one line at the message box: **New: voice dictation**. `alt+v` (option+v on a Mac; or **Install** in the browser) shows the download and asks.
 The line goes away when you send a message or, in the browser, close it, and doesn't come back.
 
 Dictation needs a speech engine and a model, which are not part of Baton. The first time, Baton shows what it would
@@ -87,8 +96,9 @@ Time to turn speech into text on a 2019 laptop processor (AMD Ryzen 5 3550H, 4 t
 | 12 s | 3.2 s | 14.6 s | 4.4 s |
 | 17 s | 5.1 s | 21.9 s | 6.6 s |
 
-Loading took 3 to 8 seconds; it happens while you speak. `parakeet` uses about 1 GB of memory
-until two minutes after the last use (`keep_warm_s`).
+While you speak only the last few seconds are transcribed again, so with `parakeet` words showed about 0.6 seconds
+after they were said on that laptop, and up to 3 seconds in a long sentence. Loading took 3 to 10 seconds; what you say
+meanwhile is not lost. `parakeet` uses about 1 GB of memory until ten minutes after the last use (`keep_warm_s`).
 
 ## Recording in the terminal
 
@@ -98,7 +108,7 @@ until two minutes after the last use (`keep_warm_s`).
 - **Linux:** the first that works of `parecord`, `arecord`, `sox` and `ffmpeg`.
 - **Over SSH** the microphone is on the other computer, so dictate in a local terminal or in the web app.
 
-A recording stops at `max_seconds` (two minutes) and is transcribed.
+With a command or an endpoint of your own, a recording stops at `max_seconds` (two minutes) and is transcribed.
 
 ## Privacy
 
@@ -113,8 +123,8 @@ the recording is a temporary file that is deleted when the command ends. With an
 enabled = true
 # model = "parakeet"              # parakeet | whisper-small | whisper-base; unset = the one picked at setup
 language = "auto"                 # or a code like "en", "pt-BR" (parakeet always detects it)
-max_seconds = 120                 # longest recording, 5 to 600
-keep_warm_s = 120                 # how long the model stays in memory after the last use
+max_seconds = 120                 # longest recording for a command or an endpoint, 5 to 600
+keep_warm_s = 600                 # how long the model stays in memory after the last use
 # device = "Microphone (USB)"     # as `/dictate devices` lists it; unset = the system's default
 ```
 
@@ -146,6 +156,7 @@ are refused.
 |---|---|
 | `GET /api/dictate` | whether it is ready, and what setup would download |
 | `POST /api/dictate` | a 16 kHz mono 16-bit WAV (`Content-Type: audio/wav`) → `{"ok": true, "text": "…"}` |
+| `POST /api/dictate/live?id=…&at=…` | the latest part of a recording that goes on: bare 16 kHz mono 16-bit samples (`Content-Type: application/octet-stream`) → `{"ok": true, "settled": "…", "tail": "…"}`, all of the text so far. `id`: your own name for the recording; `at`: the number of samples sent before; `done=1` with the last part, `cancel=1` drops it |
 | `POST /api/dictate/warm` | load the model ahead of a recording |
 | `POST /api/dictate/setup` | start the download; `{"consent": true, "model": "parakeet"}`, sent only once the user agreed (`{"cancel": true}` stops it); needs [full control](remote.md) |
 

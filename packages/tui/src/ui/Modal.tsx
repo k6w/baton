@@ -16,6 +16,7 @@ import { useTerminalDimensions } from "@opentui/solid"
 import type { JSX } from "solid-js"
 import { Show } from "solid-js"
 import { useUi } from "../context.ts"
+import { keyText } from "../keymap.ts"
 import { clip, type Line, type Seg, width as sw } from "../lines.ts"
 import { type UiGlyph, uiGlyph } from "./glyphs.ts"
 import { segs, toStyled } from "./styled.ts"
@@ -55,7 +56,7 @@ export function splitTitle(title: string): { title: string; context?: string } {
 
 /** Key names that start a hint part: `esc close`, `ctrl+t themes`, `1-9 jump`, `↑↓ select`, `enter: answer`. */
 const KEYISH =
-  /^(?:(?:ctrl|alt|shift|meta|cmd|opt)\+\S+|esc|escape|enter|return|tab|space|backspace|del|delete|home|end|pgup|pgdn|pageup|pagedown|f\d{1,2}|[↑↓←→⏎↵⇥]+|\d-\d|[a-zA-Z0-9/?!@#.,<>[\]{}=+-]|[a-zA-Z]\/[a-zA-Z]|[↑↓←→]\/[↑↓←→])$/
+  /^(?:(?:ctrl|alt|option|shift|meta|cmd|opt)\+\S+|esc|escape|enter|return|tab|space|backspace|del|delete|home|end|pgup|pgdn|pageup|pagedown|f\d{1,2}|[↑↓←→⏎↵⇥]+|\d-\d|[a-zA-Z0-9/?!@#.,<>[\]{}=+-]|[a-zA-Z]\/[a-zA-Z]|[↑↓←→]\/[↑↓←→])$/
 
 /** Hint text → (key, label) pairs; a part that doesn't start with a key is kept as plain text (key ""). */
 export function parseHints(hint: string): [string, string][] {
@@ -143,7 +144,7 @@ export function Modal(props: ModalProps) {
     const th = t()
     const c = chars()
     const w = box().w
-    const pairs = props.keys ?? (props.hint ? parseHints(props.hint) : [])
+    const pairs = props.keys ?? (props.hint ? parseHints(keyText(props.hint)) : [])
     const sc = props.scroll
     const pos =
       sc && sc.total > sc.visible

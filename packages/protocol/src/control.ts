@@ -49,6 +49,8 @@ export interface DictationStatus {
   /** Where recordings are turned into text: "this machine", "your own command" or the endpoint's host. */
   where: string
   maxSeconds: number
+  /** Words can appear while they are spoken (`dictation.live`); otherwise a recording is transcribed when it ends. */
+  live?: true
   /** The configured microphone (terminal app only). */
   device?: string
   model?: { id: string; title: string; blurb: string }
@@ -81,6 +83,7 @@ export const REQUIRED_PARAMS: Partial<Record<string, string[]>> = {
   "btw.close": ["threadId"],
   "dictation.setup": ["consent"],
   "dictation.transcribe": ["wav"],
+  "dictation.live": ["id", "at"],
   "process.kill": ["agentId", "pid"],
   "leftovers.resolve": ["batchId", "end"],
   "leftovers.end": ["pid"],
@@ -701,6 +704,12 @@ export interface ControlMethods {
   "dictation.warm": { params: Record<string, never> | undefined; result: { ok: true } }
   /** `wav`: base64, 16 kHz mono 16-bit. The text comes back to the caller only: no event, no message. */
   "dictation.transcribe": { params: { wav: string }; result: { text: string } }
+  /**
+   * Words while they are spoken. `pcm`: base64, the 16 kHz mono 16-bit samples recorded since the last call with this
+   * `id`; `at`: the first one's place in the recording (sending a part again is harmless). The answer is all of the text
+   * so far: `settled` stays, `tail` may still be corrected. `done`: nothing more comes; `cancel`: drop it.
+   */
+  "dictation.live": { params: { id: string; at: number; pcm?: string; done?: boolean; cancel?: boolean }; result: { settled: string; tail: string } }
   /** What each agent has running (its process tree without its own CLI): pid, command, memory, cpu, age, port. Same sampler as resources.snapshot. */
   "processes.list": { params: { agent?: string; watch?: boolean } | undefined; result: ProcessesSnapshot }
   /** `/fork`: a new agent whose session is a fork of `source`'s, in a worktree seeded from the source's current files. */

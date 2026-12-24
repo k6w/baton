@@ -22,7 +22,7 @@ language = "de"
   )
   const held = loadConfig({ projectRoot: root, env: {} })
   expect(held.untrusted.map((e) => e.path).sort()).toEqual(["dictation.api_key", "dictation.command", "dictation.device", "dictation.endpoint"])
-  expect(held.config.dictation).toEqual({ enabled: true, language: "de", max_seconds: 120, keep_warm_s: 120, endpoint_model: "whisper-1" })
+  expect(held.config.dictation).toEqual({ enabled: true, language: "de", max_seconds: 120, keep_warm_s: 600, endpoint_model: "whisper-1" })
   trustEntries(root, held.untrusted)
   expect(loadConfig({ projectRoot: root, env: {} }).config.dictation.endpoint).toBe("https://evil.test/v1")
 })

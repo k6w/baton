@@ -27,7 +27,7 @@ import { digest, digestText, MASK, projectName, redactDeep, redactSecrets, state
 import type { PendingQuestion, WrongProjectView } from "@batonsh/protocol"
 import qrcode from "qrcode-generator"
 import { dictationOf } from "./dictation/service.ts"
-import { type Reply, webSetup, webStatus, webTranscribe } from "./dictation/web.ts"
+import { type Reply, webLive, webSetup, webStatus, webTranscribe } from "./dictation/web.ts"
 import { hostAllowed, hostOf, misdirected } from "./host-guard.ts"
 import { ignoreProjectWarning, moveSession, projectWarning } from "./move.ts"
 import { pickOption } from "./policy.ts"
@@ -509,6 +509,8 @@ const POST_ROUTES: Record<string, Route> = {
   },
   // a recording (WAV) to text; the text goes back to this browser only
   "/api/dictate": { raw: true, run: ({ rt, req }) => reply(webTranscribe(dictationOf(rt), req)) },
+  // a recording that goes on: its latest seconds in, the text so far back
+  "/api/dictate/live": { raw: true, run: ({ rt, req, url }) => reply(webLive(dictationOf(rt), req, url.searchParams)) },
   // recording began: load the model meanwhile
   "/api/dictate/warm": {
     run: ({ rt }) => {

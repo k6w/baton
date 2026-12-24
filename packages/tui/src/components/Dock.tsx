@@ -8,6 +8,7 @@ import type { BatonEvent } from "@batonsh/protocol"
 import { createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { agentLook } from "../agent-style.ts"
 import { useUi } from "../context.ts"
+import { keyText } from "../keymap.ts"
 import { clip, type Line } from "../lines.ts"
 import { planDocLines } from "../plan-doc.ts"
 import { radarFiles, radarSummary } from "../radar.ts"
@@ -160,7 +161,7 @@ export function DockPane(props: { kind: DockKind; width: number; height: number 
       accent={ui.theme().accent}
       icon={{ text: head().icon, fg: ui.theme().text, bold: true }}
       title={[{ text: head().title, fg: ui.theme().text, bold: true }]}
-      right={[{ text: head().key, fg: ui.theme().textSubtle }]}
+      right={[{ text: keyText(head().key), fg: ui.theme().textSubtle }]}
     >
       <box flexGrow={1} overflow="hidden">
         <Txt wrapMode="none" value={toStyled(lines().slice(0, Math.max(0, inner().height)), inner().width, Math.max(0, inner().height))} />

@@ -1,7 +1,7 @@
 /** The page's side of dictation: `/api/dictate…`. Routes and who may call them are in remote.ts. */
 import type { DictationStatus } from "@batonsh/protocol"
 import { AudioError } from "./audio.ts"
-import { type Dictation, DictationUnavailable } from "./service.ts"
+import { type Dictation, DictationUnavailable, MAX_LIVE_BYTES } from "./service.ts"
 
 const SETUP_REFUSAL =
   'Dictation needs a one-time download on the computer running Baton: start it there (/dictate in the terminal, or its own browser), or set [remote] full_control = "all".'
@@ -42,10 +42,30 @@ export async function webTranscribe(d: Dictation, req: Request): Promise<Reply> 
   try {
     return { status: 200, body: { ok: true, text: await d.transcribe(wav) } }
   } catch (e) {
-    const message = e instanceof Error ? e.message : String(e)
-    if (e instanceof AudioError) return no(400, message)
-    if (e instanceof DictationUnavailable) return no(e.reason === "busy" ? 429 : 409, message, { reason: e.reason })
-    return no(502, message)
+    return failed(e)
+  }
+}
+
+function failed(e: unknown): Reply {
+  const message = e instanceof Error ? e.message : String(e)
+  if (e instanceof AudioError) return no(400, message)
+  if (e instanceof DictationUnavailable) return no(e.reason === "busy" ? 429 : 409, message, { reason: e.reason })
+  return no(502, message)
+}
+
+/** POST /api/dictate/live?id=…&at=…[&done=1|&cancel=1]: the body is what was recorded since the last one, as bare 16-bit samples. */
+export async function webLive(d: Dictation, req: Request, q: URLSearchParams): Promise<Reply> {
+  const type = (req.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase()
+  if (type !== "application/octet-stream") return no(415, "send 16 kHz mono 16-bit samples (content-type: application/octet-stream)")
+  const id = q.get("id") ?? ""
+  const at = Number(q.get("at") || Number.NaN)
+  if (!/^[\w-]{8,64}$/.test(id) || !Number.isSafeInteger(at) || at < 0) return no(400, "id and at are needed")
+  const pcm = await readUpTo(req, MAX_LIVE_BYTES)
+  if (!pcm) return no(413, "too much sound in one request")
+  try {
+    return { status: 200, body: { ok: true, ...(await d.live({ id, at, pcm, done: q.get("done") === "1", cancel: q.get("cancel") === "1" })) } }
+  } catch (e) {
+    return failed(e)
   }
 }
 

@@ -66,7 +66,7 @@ The `?` overlay lists your current bindings and flags any conflicts.
 | `input.historySearch` (search your past messages; again for older) | `ctrl+r` | input |
 | `input.editor` (write the message in `$VISUAL` / `$EDITOR`) | `ctrl+g` | input |
 | `input.stash` (park the draft; again to bring it back) | `ctrl+s` | input |
-| `input.dictate` ([speak a message](dictation.md); again to stop, `esc` cancels) | `alt+v`, `f8` | input |
+| `input.dictate` ([speak a message](dictation.md); again to stop, `esc` cancels) | `alt+v`, `f8`, `ctrl+f` | input |
 | `input.undoClear` (bring back the draft esc cleared) | `ctrl+z` | input |
 | `view.verbose` (verbose transcripts: thoughts, full tool output) | `ctrl+o` | global |
 | `view.todos` (every agent's todo list) | `alt+t` | global |
@@ -134,6 +134,9 @@ Mac terminals usually turn option and a letter into a character: option+v types 
 own shortcuts and runs the shortcut instead. Four need a setting in your terminal, because the character is also an
 ordinary letter or nothing arrives at all: option+c, option+o and option+p while the message box has the keyboard, and option+n
 anywhere. option+r and option+m work while the message box is empty.
+
+What option and a letter type depends on the language of your keyboard. Where option+v gives another character, use
+<kbd>ctrl</kbd>+<kbd>f</kbd> or <kbd>f8</kbd> (<kbd>fn</kbd>+<kbd>f8</kbd>) to dictate: both work with every keyboard.
 
 To make every option shortcut work, let the terminal send option as a key:
 

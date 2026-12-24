@@ -38,7 +38,7 @@ describe("the option key on a Mac", () => {
     setMacKeys(true)
     const km = new Keymap({}, { leader: "alt+x" })
     expect([km.display("alt+v"), km.display("<leader> m"), km.display("ctrl+p")]).toEqual(["option+v", "option+x m", "ctrl+p"])
-    expect(km.keysFor("input.dictate")).toEqual(["alt+v", "f8"])
+    expect(km.keysFor("input.dictate")).toEqual(["alt+v", "f8", "ctrl+f"])
     expect(parseHints(keyText("esc hide · alt+b reopens"))).toEqual([
       ["esc", "hide"],
       ["option+b", "reopens"],

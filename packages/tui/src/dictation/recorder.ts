@@ -1,10 +1,11 @@
 /**
- * Recording for dictation. Windows needs nothing installed (winmm.ts); macOS and Linux use the first recorder
- * that is there and works: each prints raw 16 kHz mono samples to its stdout, so no file is written.
+ * Recording for dictation. Windows (winmm.ts) and macOS (mac.ts) need nothing installed; Linux uses the first recorder
+ * that is there and works, and so does macOS if its own way fails: each prints raw 16 kHz mono samples to its stdout, so no file is written.
  * The recorder runs in the terminal app, not the daemon: the system asks for the microphone on behalf of the
  * terminal the user is looking at.
  */
 import { augmentedPath, which } from "@batonsh/protocol"
+import { macRecorderCommand } from "./mac.ts"
 import { windowsRecorder } from "./winmm.ts"
 
 export interface RecordOptions {
@@ -22,7 +23,12 @@ export interface Recorder {
 export interface Tool {
   argv: string[]
   env?: Record<string, string>
+  /** How long it may take to its first sound, when that is longer than usual. */
+  firstSoundMs?: number
 }
+
+/** macOS may first ask the user whether the terminal may use the microphone. */
+const PERMISSION_MS = 30_000
 
 const RAW = ["-t", "raw", "-r", "16000", "-e", "signed-integer", "-b", "16", "-c", "1", "-"]
 const FFMPEG = ["-ac", "1", "-ar", "16000", "-f", "s16le", "-flush_packets", "1", "-"]
@@ -33,7 +39,12 @@ const ffmpeg = (format: string, input: string): Tool => ({
 /** The recorders worth trying, best first. */
 export function recordTools(platform: string, device?: string): Tool[] {
   const sox: Tool = { argv: ["sox", "-q", "-d", ...RAW], ...(device ? { env: { AUDIODEV: device } } : {}) }
-  if (platform === "darwin") return [sox, ffmpeg("avfoundation", `:${device ?? "default"}`)]
+  if (platform === "darwin")
+    return [
+      { argv: macRecorderCommand(device ? ["--device", device] : []), firstSoundMs: PERMISSION_MS },
+      sox,
+      ffmpeg("avfoundation", `:${device ?? "default"}`),
+    ]
   return [
     { argv: ["parecord", "--raw", "--rate=16000", "--channels=1", "--format=s16le", "--latency-msec=50", ...(device ? [`--device=${device}`] : [])] },
     { argv: ["arecord", "-q", "-t", "raw", "-f", "S16_LE", "-r", "16000", "-c", "1", ...(device ? ["-D", device] : [])] },
@@ -45,11 +56,11 @@ export function recordTools(platform: string, device?: string): Tool[] {
 
 export function installHint(platform: string): string {
   return platform === "darwin"
-    ? "recording needs sox or ffmpeg: brew install sox"
+    ? "Another recorder may work: brew install sox"
     : "recording needs one of parecord (pulseaudio-utils), arecord (alsa-utils), sox or ffmpeg: install one with your package manager"
 }
 
-/** Why no recorder got a sound, from the last one's own words. */
+/** Why no recorder got a sound, from their own words. */
 export function recordProblem(said: string, platform: string, env: Record<string, string | undefined> = process.env): string {
   if (env.SSH_CONNECTION || env.SSH_TTY) return "this session runs over SSH, so the microphone is on the other computer: dictate in a local terminal"
   if (/permission|not authori[sz]ed|denied|not permitted/i.test(said))
@@ -71,20 +82,25 @@ export function toolRecorder(
   return {
     async start(o) {
       const found = tools(platform, o.device).flatMap((t) => {
-        const bin = find(t.argv[0] as string)
+        const bin = t.argv[0] === process.execPath ? process.execPath : find(t.argv[0] as string)
         return bin ? [{ ...t, argv: [bin, ...t.argv.slice(1)] }] : []
       })
       if (!found.length) throw new Error(installHint(platform))
-      let said = ""
+      const said: string[] = []
       for (const t of found) {
-        const r = await run(t, o, firstSoundMs)
+        const r = await run(t, o, t.firstSoundMs ?? firstSoundMs)
         if (typeof r !== "string") return r
-        said = r || said
+        if (r && !said.includes(r)) said.push(r)
       }
-      throw new Error(recordProblem(said, platform))
+      const problem = recordProblem(said.join("; "), platform)
+      const only = platform === "darwin" && found.every((t) => t.argv[0] === process.execPath)
+      throw new Error(only && problem.startsWith("no microphone could") ? `${problem}. ${installHint(platform)}` : problem)
     },
     async devices() {
-      if (platform === "darwin") return []
+      if (platform === "darwin") {
+        const p = Bun.spawn(macRecorderCommand(["--list"]), { stdin: "ignore", stdout: "pipe", stderr: "ignore", windowsHide: true })
+        return (await new Response(p.stdout).text()).split("\n").filter(Boolean)
+      }
       const pactl = find("pactl")
       const arecord = find("arecord")
       const [cmd, parse] = pactl

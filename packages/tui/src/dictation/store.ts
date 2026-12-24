@@ -6,6 +6,7 @@
  */
 import { type DictationStatus, placeSpeech, rms, SPEECH_RATE, SPEECH_SILENCE, type SpokenText, speechWav } from "@batonsh/protocol"
 import { createSignal } from "solid-js"
+import { keyText } from "../keymap.ts"
 import type { Seg } from "../lines.ts"
 import type { UiState } from "../state.ts"
 import { type Recorder, systemRecorder } from "./recorder.ts"
@@ -335,9 +336,18 @@ export class DictationStore {
     }
   }
 
+  /** The key as shown. What option+v types depends on a Mac's keyboard language, so there the ctrl key shows too. */
+  private key(): string {
+    const { keymap } = this.ui
+    const keys = keymap.keysFor("input.dictate")
+    const first = keys[0]
+    if (!first) return "/dictate"
+    const any = keyText("alt+") !== "alt+" && first.startsWith("alt+") ? keys.find((k) => k.startsWith("ctrl+")) : undefined
+    return any ? `${keymap.display(first)} or ${keymap.display(any)}` : keymap.display(first)
+  }
+
   private ready(): void {
-    const key = this.ui.keymap.keysFor("input.dictate")[0]
-    this.ui.toast(`dictation is ready: ${key ? this.ui.keymap.display(key) : "/dictate"}, speak, and the same again`)
+    this.ui.toast(`dictation is ready: ${this.key()}, speak, and the same again`)
   }
 
   /** Watch a download until it ends. */
@@ -357,8 +367,7 @@ export class DictationStore {
   line(): Seg[] | undefined {
     const t = this.ui.theme()
     const p = this.phase
-    const key = this.ui.keymap.keysFor("input.dictate")[0]
-    const again = key ? this.ui.keymap.display(key) : "/dictate"
+    const again = this.key()
     if (p.kind === "opening")
       return [
         { text: "● ", fg: t.textMuted },
@@ -370,7 +379,15 @@ export class DictationStore {
         { text: "● ", fg: t.error, bold: true },
         { text: "listening", fg: t.text, bold: true },
         ...(quiet
-          ? [{ text: "  nothing heard: is the microphone on?", fg: t.warning }]
+          ? [
+              {
+                text:
+                  process.platform === "darwin"
+                    ? "  nothing heard: allow your terminal in System Settings › Privacy & Security › Microphone, then restart it"
+                    : "  nothing heard: is the microphone on?",
+                fg: t.warning,
+              },
+            ]
           : p.loading
             ? [{ text: "  loading the speech model, keep talking", fg: t.textMuted }]
             : []),

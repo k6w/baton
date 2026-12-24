@@ -1443,6 +1443,8 @@ async function main() {
       return (await import("./dictation.ts")).cmdDictation(sub._[0], sub.flags, findProjectRoot(process.cwd()))
     case "dictation-worker": // not for people: the process that holds the speech model (daemon/src/dictation)
       return (await import("@batonsh/daemon")).dictationWorker()
+    case "dictation-record": // not for people: the microphone on a Mac (tui/src/dictation/mac.ts)
+      return (await import("@batonsh/tui/record-mac")).recordOnMac(process.argv.slice(process.argv.indexOf("dictation-record") + 1))
     case "mcp":
       return cmdMcp(sub)
     case "acp": // logic in acp-server.ts

@@ -5,13 +5,13 @@ Speak a message instead of typing it. The words appear in the message box while 
 
 | In the terminal app | |
 |---|---|
-| Start, and stop again | <kbd>alt</kbd>+<kbd>v</kbd> or <kbd>f8</kbd> (`input.dictate`), or `/dictate` |
+| Start, and stop again | <kbd>alt</kbd>+<kbd>v</kbd>, <kbd>f8</kbd> or <kbd>ctrl</kbd>+<kbd>f</kbd> (`input.dictate`), or `/dictate` |
 | Cancel | <kbd>esc</kbd>: the words of this recording go away again |
 | Install it, choose or change the model | `/dictate install` (or `/dictate setup`); the one in use keeps working while another downloads |
 | List microphones | `/dictate devices` |
 | Delete what was downloaded | `/dictate remove` |
 
-On a Mac these are <kbd>option</kbd>+<kbd>v</kbd> ([the option key](keybindings.md#the-option-key-on-a-mac)).
+On a Mac, <kbd>alt</kbd> is <kbd>option</kbd>; <kbd>ctrl</kbd>+<kbd>f</kbd> works with every keyboard language ([the option key](keybindings.md#the-option-key-on-a-mac)).
 While it listens, the line above the message box says so.
 
 | In the web app | |
@@ -103,8 +103,9 @@ meanwhile is not lost. `parakeet` uses about 1 GB of memory until ten minutes af
 ## Recording in the terminal
 
 - **Windows:** nothing to install.
-- **macOS:** `sox` (`brew install sox`) or `ffmpeg`. macOS asks once whether your terminal may use the microphone; if you
-  said no, allow it in System Settings › Privacy & Security › Microphone and restart the terminal.
+- **macOS:** nothing to install (if macOS's own way fails, `sox` or `ffmpeg` are tried). macOS asks once whether your
+  terminal may use the microphone; if you said no, or nothing is heard, allow it in System Settings › Privacy &
+  Security › Microphone and restart the terminal.
 - **Linux:** the first that works of `parecord`, `arecord`, `sox` and `ffmpeg`.
 - **Over SSH** the microphone is on the other computer, so dictate in a local terminal or in the web app.
 
